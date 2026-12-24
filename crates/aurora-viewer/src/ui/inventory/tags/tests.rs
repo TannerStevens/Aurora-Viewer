@@ -69,7 +69,7 @@ impl Window {
     fn frame(&mut self, events: Vec<egui::Event>) -> Vec<Text> {
         let p = crate::theme::Theme::default().palette();
         let Self { frames, inv, st, prefs } = self;
-        frames.run(events, |ui| show(ui.ctx(), &p, inv, st, prefs))
+        frames.run(events, |ui| show(ui.ctx(), &p, inv, st, prefs, &mut Vec::new()))
     }
 
     fn key(&mut self, key: Key) {
@@ -105,7 +105,7 @@ impl Window {
     fn click_at(&mut self, pos: egui::Pos2) {
         let p = crate::theme::Theme::default().palette();
         let Self { frames, inv, st, prefs } = self;
-        frames.click(pos, |ui| show(ui.ctx(), &p, inv, st, prefs));
+        frames.click(pos, |ui| show(ui.ctx(), &p, inv, st, prefs, &mut Vec::new()));
         self.frame(Vec::new());
     }
 
@@ -274,7 +274,7 @@ fn escape_closes_the_list_and_nothing_else() {
         };
         let Window { frames, inv, st, prefs } = &mut window;
         frames.run(vec![escape], |ui| {
-            show(ui.ctx(), &p, inv, st, prefs);
+            show(ui.ctx(), &p, inv, st, prefs, &mut Vec::new());
             left = ui.input(|i| i.key_pressed(Key::Escape));
         });
         left
@@ -532,7 +532,7 @@ fn the_window_keeps_its_size() {
             st.tag_editor = Some(Editor::new(Target::Selection));
             (inv, st, InventoryPreferences::default())
         },
-        |(inv, st, prefs), ctx, p| show(ctx, p, inv, st, prefs),
+        |(inv, st, prefs), ctx, p| show(ctx, p, inv, st, prefs, &mut Vec::new()),
     );
 }
 
@@ -926,4 +926,31 @@ fn a_page_and_a_sibling_count_the_rows_shown() {
     assert_eq!((beside(11, true), beside(13, false)), (Some(13), Some(11)));
     assert_eq!((beside(13, true), beside(12, true), beside(14, false)), (None, None, None));
     assert_eq!(beside(15, false), None);
+}
+
+/// "All tags" shows a tag's items, in this window or, where it has no list,
+/// in the main one.
+#[test]
+fn the_editor_shows_the_items_of_a_tag() {
+    let mut window = Window::new(inventory(), &[]);
+    window.st.was_open = true;
+    // the first tag's row, its first button
+    let at = window.at("animation");
+    let right = window.at(aurora_i18n::tr!("inventory-tags-private"));
+    window.frame(vec![egui::Event::PointerMoved(at)]);
+    let mut x = at.x;
+    while window.st.tag_view.is_none() && x < right.x + 400.0 {
+        x += 12.0;
+        if window
+            .st
+            .tag_editor
+            .as_ref()
+            .is_none_or(|editor| editor.delete.is_some() || editor.rename.is_some())
+        {
+            break;
+        }
+        window.click_at(egui::pos2(x, at.y));
+    }
+    assert_eq!(window.st.tag_view, Some(path("animation")));
+    assert!(window.st.tag_editor.is_some(), "the window stays");
 }

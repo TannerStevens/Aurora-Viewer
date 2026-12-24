@@ -16580,6 +16580,7 @@ inventory-tags-remove = Retirer cette étiquette
 inventory-tags-edit = Modifier les étiquettes
 inventory-tags-search = Afficher les éléments qui ont cette étiquette
 inventory-tags-leave = Ne plus afficher cette étiquette
+inventory-tags-drop-none = Les dossiers et les éléments de la corbeille ne prennent pas d’étiquette.
 inventory-tags-add-hint = Ajouter une étiquette, par exemple object.prim
 inventory-tags-create = Créer « { $tag } »
 inventory-tags-all = Toutes les étiquettes

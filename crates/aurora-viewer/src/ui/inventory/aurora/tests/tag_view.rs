@@ -215,3 +215,74 @@ fn a_tag_browsed_takes_no_drop() {
         assert!(h.st.takes_drops());
     }
 }
+
+fn side_tag(h: &Harness, tag: &str) -> Option<Rect> {
+    h.ctx
+        .data(|data| data.get_temp(egui::Id::unique(("aurora_side_tag", tag.to_owned()))))
+}
+
+fn tags_of(h: &Harness, item: u128) -> Vec<&str> {
+    let tags = &h.inv.tags;
+    tags.of(id(item)).iter().map(|tag| tags.path(*tag).as_str()).collect()
+}
+
+#[test]
+fn the_column_lists_the_tags_and_browses_one() {
+    for width in [800.0, WIDE_SIZE] {
+        let mut h = Harness::new(width);
+        h.frames(2);
+        assert!(side_tag(&h, "object").is_none(), "no tag, no section");
+        crate::world::inventory::demo::seed_tags(&mut h.inv);
+        h.frames(3);
+        assert!(side_tag(&h, "object.prim").is_none(), "closed at first");
+        let row = side_tag(&h, "object").expect("the tag's row");
+        h.click(egui::pos2(row.left() + 10.0, row.center().y), Default::default());
+        assert!(h.st.tag_view.is_none(), "the caret only opens it");
+        let row = side_tag(&h, "object.prim").expect("opened");
+        h.click(row.center(), Default::default());
+        assert_eq!(h.st.tag_view, Some(path("object.prim")), "at {width} px");
+        assert_eq!(h.st.result_tree.order.len(), 3);
+        // the open tag follows a rename
+        let (tag, to) = (path("object"), path("thing"));
+        h.st.rename_tag(&tag, &to);
+        h.inv.tags.apply(Change::Rename { tag, to }).unwrap();
+        h.frames(2);
+        assert!(side_tag(&h, "thing.prim").is_some());
+    }
+    // turned off, or in a folder's own window
+    let mut h = Harness::new(WIDE_SIZE);
+    crate::world::inventory::demo::seed_tags(&mut h.inv);
+    h.prefs.tags_enabled = false;
+    h.frames(3);
+    assert!(side_tag(&h, "object").is_none());
+}
+
+#[test]
+fn items_dropped_on_a_tag_of_the_column_take_it() {
+    let mut h = explorer();
+    crate::world::inventory::demo::seed_tags(&mut h.inv);
+    h.frames(3);
+    let wishlist = side_tag(&h, "wishlist").expect("the tag's row").center();
+    // a selection, its folder left out
+    let from = name(h.row(8103));
+    h.click(from, Default::default());
+    for other in [8104, 8001] {
+        let at = name(h.row(other));
+        h.click(at, egui::Modifiers::COMMAND);
+    }
+    assert_eq!(h.st.selection.len(), 3);
+    assert!(press_and_move(&mut h, from, wishlist));
+    assert!(tags_of(&h, 8103).contains(&"wishlist"));
+    assert!(tags_of(&h, 8104).contains(&"wishlist"));
+    assert!(tags_of(&h, 8001).is_empty());
+    assert!(!dropped(&h) && h.st.tag_view.is_none(), "neither moved nor browsed");
+    assert!(h.st.message.is_empty());
+
+    // a folder alone is refused, and says so
+    let revision = h.inv.tags.revision();
+    let folder = name(h.row(8001));
+    h.click(blank(h.row(8103)), Default::default());
+    assert!(press_and_move(&mut h, folder, wishlist));
+    assert_eq!(h.inv.tags.revision(), revision);
+    assert_eq!(h.st.message, aurora_i18n::tr!("inventory-tags-drop-none"));
+}

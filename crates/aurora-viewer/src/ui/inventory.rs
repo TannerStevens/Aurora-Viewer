@@ -2347,6 +2347,7 @@ impl InventoryUi {
         }
         let views = self.tab_filters.iter_mut().map(|tab| &mut tab.tag_view);
         self.result_tree.rename_tag(from, to);
+        self.side.rename_tag(from, to);
         for tag in views.chain([&mut self.tag_view, &mut self.tag_shown]).flatten() {
             if let Some(renamed) = tag.renamed(from, to) {
                 *tag = renamed;
@@ -4814,7 +4815,7 @@ pub fn show(
     st.was_open = *open && !super::widgets::floater_minimized(ctx, "inventory");
     controls::dialogs(ctx, p, &inv.tags, st, prefs);
     folder_colors::show(ctx, p, inv, st, prefs);
-    tags::show(ctx, p, inv, st, prefs);
+    tags::show(ctx, p, inv, st, prefs, &mut actions);
     finish_hidden_rename(inv, st, &mut actions);
     dialogs::show(ctx, p, icons, inv, st, prefs, &facts, images, &mut actions);
     move_to::show(ctx, p, icons, inv, st, prefs, &facts, &mut actions);
@@ -4854,7 +4855,7 @@ pub fn show(
         dual.was_open = *open && !super::widgets::floater_minimized(ctx, "inventory");
         controls::dialogs(ctx, p, &world.inventory.tags, dual, prefs);
         folder_colors::show(ctx, p, &world.inventory, dual, prefs);
-        tags::show(ctx, p, &mut world.inventory, dual, prefs);
+        tags::show(ctx, p, &mut world.inventory, dual, prefs, &mut dual_actions);
         finish_hidden_rename(&world.inventory, dual, &mut dual_actions);
         dialogs::show(ctx, p, icons, &world.inventory, dual, prefs, &facts, images, &mut dual_actions);
         move_to::show(ctx, p, icons, &mut world.inventory, dual, prefs, &facts, &mut dual_actions);
@@ -5069,7 +5070,7 @@ pub fn show(
         }
         controls::dialogs(ctx, p, &world.inventory.tags, &mut w.state, prefs);
         folder_colors::show(ctx, p, &world.inventory, &mut w.state, prefs);
-        tags::show(ctx, p, &mut world.inventory, &mut w.state, prefs);
+        tags::show(ctx, p, &mut world.inventory, &mut w.state, prefs, &mut actions);
         context_catalog::process_deferred(&mut world.inventory, &mut w.state, prefs, &facts, &mut actions);
         delete::finish_detach(&world.inventory, &mut w.state, prefs, &facts, &mut actions);
         dialogs::show(ctx, p, icons, &world.inventory, &mut w.state, prefs, &facts, images, &mut actions);

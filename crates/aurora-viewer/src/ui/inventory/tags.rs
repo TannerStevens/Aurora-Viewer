@@ -94,15 +94,15 @@ struct Summary {
     tags: Vec<(TagPath, usize)>,
 }
 
-/// A row of "All tags".
-struct Node {
-    path: TagPath,
-    depth: usize,
+/// A row of "All tags", and of the tags of Aurora's column.
+pub(super) struct Node {
+    pub(super) path: TagPath,
+    pub(super) depth: usize,
     /// The items that have it or a tag under it, each once: what a search of
     /// the tag finds, and what deleting it asks about.
-    items: usize,
+    pub(super) items: usize,
     /// It has tags under it.
-    branch: bool,
+    pub(super) branch: bool,
 }
 
 struct Rename {
@@ -143,6 +143,8 @@ enum Ask {
     Rename(TagPath, TagPath),
     Delete(TagPath),
     Undo,
+    /// Its items in the list, not a change.
+    Show(TagPath),
 }
 
 impl Editor {
@@ -204,6 +206,7 @@ impl Editor {
                 inv.tags.undo();
                 return;
             }
+            Ask::Show(_) => return,
             Ask::Give(tag) => Change::Assign {
                 items: self.summary.items.iter().filter_map(|(entry, _)| snapshot(inv, *entry)).collect(),
                 tag,
@@ -274,7 +277,7 @@ fn summary(inv: &Inventory, entries: &HashSet<Uuid>) -> Summary {
 }
 
 /// Every tag, each right before what is under it.
-fn tree(tags: &Tags) -> Vec<Node> {
+pub(super) fn tree(tags: &Tags) -> Vec<Node> {
     let mut rows = Vec::new();
     let totals = tags.branch_totals();
     // (a stack: the next one is its last)
@@ -304,7 +307,7 @@ fn invalid(error: PathError) -> Option<String> {
     })
 }
 
-fn refusal(refused: Refused, tag: &TagPath) -> String {
+pub(super) fn refusal(refused: Refused, tag: &TagPath) -> String {
     match refused {
         Refused::NotReady => aurora_i18n::tr!("inventory-tags-loading").to_owned(),
         Refused::ReadOnly => aurora_i18n::tr!("inventory-tags-read-only").to_owned(),
@@ -321,7 +324,14 @@ fn window_id(ui_id: Uuid) -> String {
 }
 
 /// The "Tags" window of this inventory window, while it is open.
-pub(super) fn show(ctx: &egui::Context, p: &Palette, inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences) {
+pub(super) fn show(
+    ctx: &egui::Context,
+    p: &Palette,
+    inv: &mut Inventory,
+    st: &mut InventoryUi,
+    prefs: &InventoryPreferences,
+    actions: &mut Vec<InvAction>,
+) {
     let Some(mut editor) = st.tag_editor.take().filter(|_| prefs.tags_enabled) else {
         return;
     };
@@ -340,8 +350,10 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, inv: &mut Inventory, st: &m
     if std::mem::take(&mut editor.raise) {
         widgets::bring_floater_front(ctx, &id);
     }
-    if let Some(ask) = ask {
-        editor.perform(inv, ask);
+    match ask {
+        Some(Ask::Show(tag)) => browse_from(inv, st, prefs, tag, actions),
+        Some(ask) => editor.perform(inv, ask),
+        None => {}
     }
     if open {
         st.tag_editor = Some(editor);
@@ -575,7 +587,7 @@ impl Editor {
         offered
     }
 
-    /// Every tag, to rename and delete them.
+    /// Every tag, to show its items, rename and delete it.
     fn all_tags(&mut self, ui: &mut egui::Ui, p: &Palette, editable: bool) -> Option<Ask> {
         let mut ask = None;
         widgets::collapsing(ui, p, "inventory_tags_all", aurora_i18n::tr!("inventory-tags-all"), true, |ui| {
@@ -614,7 +626,12 @@ impl Editor {
         if hot {
             ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
         }
-        let buttons = if hot && editable { 52.0 } else { 0.0 };
+        // (showing the items changes nothing: read-only tags have it too)
+        let buttons = match (hot, editable) {
+            (false, _) => 0.0,
+            (true, false) => 28.0,
+            (true, true) => 76.0,
+        };
         let mut x = rect.left() + 12.0 + node.depth as f32 * 14.0;
         widgets::paint_glyph(ui.painter(), "tags-filled", egui::pos2(x, rect.center().y), 13.0, p.muted);
         x += 12.0;
@@ -643,7 +660,7 @@ impl Editor {
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         ui.spacing_mut().item_spacing.x = GAP;
-        if widgets::icon_button(&mut ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), true) {
+        if editable && widgets::icon_button(&mut ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), true) {
             if node.items == 0 && !node.branch {
                 ask = Some(Ask::Delete(node.path.clone()));
             } else {
@@ -651,7 +668,7 @@ impl Editor {
                 self.delete = Some(node.path.clone());
             }
         }
-        if widgets::icon_button(&mut ui, p, "pencil-filled", aurora_i18n::tr!("common-rename"), true) {
+        if editable && widgets::icon_button(&mut ui, p, "pencil-filled", aurora_i18n::tr!("common-rename"), true) {
             self.delete = None;
             self.rename = Some(Rename {
                 from: node.path.clone(),
@@ -659,6 +676,9 @@ impl Editor {
                 focus: true,
                 error: None,
             });
+        }
+        if widgets::icon_button(&mut ui, p, "search-filled", aurora_i18n::tr!("inventory-tags-search"), true) {
+            ask = Some(Ask::Show(node.path.clone()));
         }
         ask
     }

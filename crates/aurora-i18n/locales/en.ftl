@@ -16563,6 +16563,7 @@ inventory-tags-remove = Remove this tag
 inventory-tags-edit = Edit tags
 inventory-tags-search = Show the items with this tag
 inventory-tags-leave = Stop showing this tag
+inventory-tags-drop-none = Folders and items in the Trash take no tags.
 inventory-tags-add-hint = Add a tag, such as object.prim
 inventory-tags-create = Create “{ $tag }”
 inventory-tags-all = All tags

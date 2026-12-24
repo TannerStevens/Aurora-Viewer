@@ -16328,6 +16328,7 @@ inventory-tags-remove = このタグを外す
 inventory-tags-edit = タグを編集
 inventory-tags-search = このタグのアイテムを表示
 inventory-tags-leave = このタグの表示を終了
+inventory-tags-drop-none = フォルダとゴミ箱の中のアイテムにはタグを付けられません。
 inventory-tags-add-hint = タグを追加（例：object.prim）
 inventory-tags-create = 「{ $tag }」を作成
 inventory-tags-all = すべてのタグ
