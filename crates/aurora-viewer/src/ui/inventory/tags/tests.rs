@@ -309,7 +309,7 @@ fn without_an_item_a_tag_can_still_be_made() {
     window.key(Key::ArrowDown);
     window.key(Key::Enter);
     let tag = window.inv.tags.find(&path("later")).expect("made");
-    assert!(window.inv.tags.items(tag).is_empty());
+    assert_eq!(window.inv.tags.branch_totals()[&tag], 0);
 }
 
 #[test]
@@ -350,13 +350,31 @@ fn a_tag_is_renamed_in_its_row_and_a_refusal_is_said_there() {
 }
 
 #[test]
+fn the_tree_counts_what_a_search_of_the_tag_finds() {
+    let mut inv = inventory();
+    let items = vec![snapshot(&inv, id(8100)).unwrap()];
+    let tag = path("object.mesh");
+    inv.tags.apply(Change::Assign { items, tag }).unwrap();
+    let (editor, _) = editor(&inv, &[]);
+    let shown = |tag: &str| editor.tree.iter().find(|node| node.path.as_str() == tag).unwrap().items;
+    // 8100 has "object.prim" and "object.mesh", 8109 two of the branch: each once
+    let under = inv.tags.subtree(inv.tags.find(&path("object")).unwrap());
+    let held: Vec<Uuid> = inv
+        .items
+        .keys()
+        .copied()
+        .filter(|item| inv.tags.of(*item).iter().any(|tag| under.contains(tag)))
+        .collect();
+    assert!(held.contains(&id(8100)) && held.contains(&id(8109)));
+    assert_eq!(shown("object"), held.len());
+    assert_eq!(shown("clothing"), 2);
+    assert_eq!(shown("clothing.shirt"), 1);
+}
+
+#[test]
 fn deleting_asks_first_and_undo_brings_the_branch_back() {
     let mut window = Window::new(inventory(), &[8111]);
-    window.st.tag_editor.as_mut().unwrap().delete = Some(Delete {
-        tag: path("clothing"),
-        branch: true,
-        items: held(&window.inv.tags, &path("clothing")),
-    });
+    window.st.tag_editor.as_mut().unwrap().delete = Some(path("clothing"));
     let question = aurora_i18n::tr!("inventory-tags-delete-branch", tag = "clothing", count = 2usize);
     assert!(window.shows(&question));
     window.click(aurora_i18n::tr!("common-delete"));

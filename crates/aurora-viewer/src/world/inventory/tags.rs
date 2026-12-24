@@ -16,7 +16,7 @@
 use super::Inventory;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use uuid::Uuid;
@@ -212,9 +212,10 @@ impl Tags {
         self.index.children(tag)
     }
 
-    /// The items holding this very tag.
-    pub fn items(&self, tag: TagId) -> &HashSet<Uuid> {
-        self.index.items(tag)
+    /// For every tag, how many items hold it or a tag under it, each item
+    /// once. The whole tree in one pass: to be kept until the next revision.
+    pub fn branch_totals(&self) -> HashMap<TagId, usize> {
+        self.index.branch_totals()
     }
 
     /// The tag and all that is under it, by path.

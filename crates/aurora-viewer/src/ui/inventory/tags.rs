@@ -89,7 +89,8 @@ struct Summary {
 struct Node {
     path: TagPath,
     depth: usize,
-    /// The items that have this very tag.
+    /// The items that have it or a tag under it, each once: what a search of
+    /// the tag finds, and what deleting it asks about.
     items: usize,
     /// It has tags under it.
     branch: bool,
@@ -101,13 +102,6 @@ struct Rename {
     /// The field takes the keyboard this frame.
     focus: bool,
     error: Option<String>,
-}
-
-struct Delete {
-    tag: TagPath,
-    branch: bool,
-    /// The items that have it or a tag under it.
-    items: usize,
 }
 
 /// The state of the "Tags" window of an inventory window.
@@ -128,7 +122,7 @@ pub(super) struct Editor {
     listed: bool,
     error: Option<String>,
     rename: Option<Rename>,
-    delete: Option<Delete>,
+    delete: Option<TagPath>,
 }
 
 /// What the window asked for, done once it is drawn.
@@ -187,7 +181,7 @@ impl Editor {
             if self.rename.as_ref().is_some_and(|rename| gone(&rename.from)) {
                 self.rename = None;
             }
-            if self.delete.as_ref().is_some_and(|delete| gone(&delete.tag)) {
+            if self.delete.as_ref().is_some_and(gone) {
                 self.delete = None;
             }
         }
@@ -273,6 +267,7 @@ fn summary(inv: &Inventory, entries: &HashSet<Uuid>) -> Summary {
 /// Every tag, each right before what is under it.
 fn tree(tags: &Tags) -> Vec<Node> {
     let mut rows = Vec::new();
+    let totals = tags.branch_totals();
     // (a stack: the next one is its last)
     let mut left: Vec<_> = tags.roots().iter().rev().map(|tag| (*tag, 0)).collect();
     while let Some((tag, depth)) = left.pop() {
@@ -280,7 +275,7 @@ fn tree(tags: &Tags) -> Vec<Node> {
         rows.push(Node {
             path: tags.path(tag).clone(),
             depth,
-            items: tags.items(tag).len(),
+            items: totals.get(&tag).copied().unwrap_or(0),
             branch: !children.is_empty(),
         });
         left.extend(children.iter().rev().map(|child| (*child, depth + 1)));
@@ -364,7 +359,7 @@ impl Editor {
             }
             ask = self.pills(ui, p, editable);
             ask = self.add_field(ui, p, tags, editable).or(ask);
-            ask = self.all_tags(ui, p, tags, editable).or(ask);
+            ask = self.all_tags(ui, p, editable).or(ask);
         }
         footer.show(ui, |ui| note(ui, aurora_i18n::tr!("inventory-tags-private"), p.muted));
         ask
@@ -572,7 +567,7 @@ impl Editor {
     }
 
     /// Every tag, to rename and delete them.
-    fn all_tags(&mut self, ui: &mut egui::Ui, p: &Palette, tags: &Tags, editable: bool) -> Option<Ask> {
+    fn all_tags(&mut self, ui: &mut egui::Ui, p: &Palette, editable: bool) -> Option<Ask> {
         let mut ask = None;
         widgets::collapsing(ui, p, "inventory_tags_all", aurora_i18n::tr!("inventory-tags-all"), true, |ui| {
             if self.tree.is_empty() {
@@ -588,10 +583,10 @@ impl Editor {
                     for node in &tree {
                         if self.rename.as_ref().is_some_and(|rename| rename.from == node.path) {
                             ask = self.rename_row(ui, p).or(ask.take());
-                        } else if self.delete.as_ref().is_some_and(|delete| delete.tag == node.path) {
-                            ask = self.delete_row(ui, p).or(ask.take());
+                        } else if self.delete.as_ref().is_some_and(|tag| *tag == node.path) {
+                            ask = self.delete_row(ui, p, node).or(ask.take());
                         } else {
-                            ask = self.node_row(ui, p, tags, node, editable).or(ask.take());
+                            ask = self.node_row(ui, p, node, editable).or(ask.take());
                         }
                     }
                     self.tree = tree;
@@ -601,7 +596,7 @@ impl Editor {
     }
 
     /// A tag, its number of items, and its buttons under the pointer.
-    fn node_row(&mut self, ui: &mut egui::Ui, p: &Palette, tags: &Tags, node: &Node, editable: bool) -> Option<Ask> {
+    fn node_row(&mut self, ui: &mut egui::Ui, p: &Palette, node: &Node, editable: bool) -> Option<Ask> {
         let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::hover());
         if !ui.is_rect_visible(rect) {
             return None;
@@ -644,11 +639,7 @@ impl Editor {
                 ask = Some(Ask::Delete(node.path.clone()));
             } else {
                 self.rename = None;
-                self.delete = Some(Delete {
-                    tag: node.path.clone(),
-                    branch: node.branch,
-                    items: held(tags, &node.path),
-                });
+                self.delete = Some(node.path.clone());
             }
         }
         if widgets::icon_button(&mut ui, p, "pencil-filled", aurora_i18n::tr!("common-rename"), true) {
@@ -706,10 +697,9 @@ impl Editor {
         ask
     }
 
-    fn delete_row(&mut self, ui: &mut egui::Ui, p: &Palette) -> Option<Ask> {
-        let delete = self.delete.as_ref()?;
-        let (tag, count) = (delete.tag.as_str(), delete.items);
-        let question = if delete.branch {
+    fn delete_row(&mut self, ui: &mut egui::Ui, p: &Palette, node: &Node) -> Option<Ask> {
+        let (tag, count) = (node.path.as_str(), node.items);
+        let question = if node.branch {
             aurora_i18n::tr!("inventory-tags-delete-branch", tag = tag, count = count)
         } else {
             aurora_i18n::tr!("inventory-tags-delete-confirm", tag = tag, count = count)
@@ -721,7 +711,7 @@ impl Editor {
         ui.horizontal(|ui| {
             let size = Vec2::new(0.0, ROW);
             if widgets::action_button(ui, p, "", aurora_i18n::tr!("common-delete"), ActionKind::Danger, size).clicked() {
-                ask = Some(Ask::Delete(delete.tag.clone()));
+                ask = Some(Ask::Delete(node.path.clone()));
             }
             cancel = widgets::action_button(ui, p, "", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked();
         });
@@ -731,12 +721,6 @@ impl Editor {
         }
         ask
     }
-}
-
-/// How many items have `tag` or a tag under it.
-fn held(tags: &Tags, tag: &TagPath) -> usize {
-    let under = tags.find(tag).map(|tag| tags.subtree(tag)).unwrap_or_default();
-    under.into_iter().flat_map(|tag| tags.items(tag)).collect::<HashSet<_>>().len()
 }
 
 /// Puts the caret of the field `id` after its text, or selects all of it.

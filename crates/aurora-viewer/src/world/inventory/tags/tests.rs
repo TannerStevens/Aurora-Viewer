@@ -4,6 +4,7 @@ use crate::atomic_file::Published;
 use crate::save_retry::Backoff;
 use crate::world::inventory::undo::tests_support::fixture;
 use aurora_net::inventory::InvItem;
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -122,9 +123,47 @@ fn a_tag_is_made_with_its_ancestors_and_listed_by_name() {
     assert_eq!(paths(&tags, tags.children(object)), ["object.mesh", "object.prim"]);
     assert_eq!(paths(&tags, tags.of(id(1))), ["demo", "object.mesh", "object.prim"]);
     assert!(tags.of(id(9)).is_empty());
-    assert_eq!(tags.items(prim).len(), 2);
-    assert!(tags.items(object).is_empty(), "an item holds the tag it was given only");
+    assert_eq!(tags.index.items(prim).len(), 2);
+    assert!(tags.index.items(object).is_empty(), "an item holds the tag it was given only");
     assert_eq!(paths(&tags, &tags.subtree(object)), ["object", "object.mesh", "object.prim"]);
+}
+
+#[test]
+fn a_branch_counts_each_item_under_it_once() {
+    let mut tags = Tags::memory();
+    // 1 has two tags of the branch, 4 the branch's own tag and one far below
+    assign(&mut tags, &[1, 2], "object.prim");
+    assign(&mut tags, &[1, 3], "object.mesh");
+    assign(&mut tags, &[4], "object");
+    assign(&mut tags, &[4, 5], "object.mesh.rigged.body");
+    assign(&mut tags, &[1], "demo");
+    tags.apply(Change::Create { tag: path("empty.tag") }).unwrap();
+    let totals = |tags: &Tags| {
+        let totals = tags.branch_totals();
+        let all = tags.index.all();
+        assert_eq!(totals.len(), all.len());
+        all.into_iter()
+            .map(|tag| {
+                let held: HashSet<Uuid> = tags.subtree(tag).into_iter().flat_map(|t| tags.index.items(t).clone()).collect();
+                assert_eq!(totals[&tag], held.len());
+                (tags.path(tag).to_string(), totals[&tag])
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        ("demo", 1),
+        ("empty", 0),
+        ("empty.tag", 0),
+        ("object", 5),
+        ("object.mesh", 4),
+        ("object.mesh.rigged", 2),
+        ("object.mesh.rigged.body", 2),
+        ("object.prim", 2),
+    ];
+    assert_eq!(totals(&tags), expected.map(|(tag, n)| (tag.to_owned(), n)));
+    tags.apply(Change::Delete { tag: path("object.mesh") }).unwrap();
+    let left = totals(&tags);
+    assert!(left.contains(&("object".into(), 3)), "{left:?}");
 }
 
 #[test]
@@ -193,7 +232,7 @@ fn an_undo_brings_back_a_deleted_subtree_with_its_items() {
     assert!(!text(&tags).contains(&id(3).to_string()), "nothing kept of an item without a tag");
     // the id still held names nothing, and one never given neither
     for gone in [old, TagId(9999)] {
-        assert!(tags.items(gone).is_empty() && tags.children(gone).is_empty() && tags.subtree(gone).is_empty());
+        assert!(tags.index.items(gone).is_empty() && tags.children(gone).is_empty() && tags.subtree(gone).is_empty());
         let _ = tags.path(gone);
     }
     assert!(tags.undo());
@@ -502,7 +541,7 @@ fn an_entry_not_understood_costs_itself_and_a_copy_is_kept() {
     let tags = loaded(Tags::open(folder.file()));
     assert!(!tags.read_only());
     assert_eq!(paths(&tags, &tags.glob("*")), ["demo", "x", "x.y"], "one tag of the two spellings");
-    assert_eq!(tags.items(tags.roots()[0]).len(), 2);
+    assert_eq!(tags.index.items(tags.roots()[0]).len(), 2);
     assert!(text(&tags).contains("Ring"));
     let names = folder.names();
     assert!(names.len() == 2 && names[1].starts_with("inventory-tags.unreadable-"), "{names:?}");
@@ -644,6 +683,12 @@ fn the_demo_seeds_its_tags() {
     crate::world::inventory::demo::seed_tags(&mut inv);
     assert!(count(&inv.tags) > 5);
     assert!(inv.tags.of(id(8100)).len() > 1);
-    let tagged: HashSet<Uuid> = inv.tags.glob("*").iter().flat_map(|tag| inv.tags.items(*tag)).copied().collect();
+    let tagged: HashSet<Uuid> = inv
+        .tags
+        .glob("*")
+        .iter()
+        .flat_map(|tag| inv.tags.index.items(*tag))
+        .copied()
+        .collect();
     assert!(!tagged.is_empty() && tagged.iter().all(|item| inv.items.contains_key(item)));
 }

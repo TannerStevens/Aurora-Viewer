@@ -102,6 +102,29 @@ impl Index {
         out
     }
 
+    /// How many items hold each tag or one under it, each item once: from the
+    /// leaves up, a tag handing its items on to the one above it.
+    pub fn branch_totals(&self) -> HashMap<TagId, usize> {
+        let mut totals = HashMap::new();
+        let mut under: HashMap<TagId, HashSet<Uuid>> = HashMap::new();
+        // (`all` has a tag before what is under it)
+        for tag in self.all().into_iter().rev() {
+            let mut items = under.remove(&tag).unwrap_or_default();
+            items.extend(self.items(tag));
+            totals.insert(tag, items.len());
+            let Some(parent) = self.node(tag).parent else {
+                continue;
+            };
+            let above = under.entry(parent).or_default();
+            // the smaller set goes into the larger one
+            if above.len() < items.len() {
+                std::mem::swap(above, &mut items);
+            }
+            above.extend(items);
+        }
+        totals
+    }
+
     /// Every tag, by path.
     pub fn all(&self) -> Vec<TagId> {
         self.roots.iter().flat_map(|root| self.subtree(*root)).collect()
