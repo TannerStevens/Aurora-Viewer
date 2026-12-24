@@ -30,6 +30,7 @@
 use super::smart::{Field as SmartField, Matcher, Subject};
 use super::{Facts, Inventory, folder_name, rules};
 use crate::natural_order::cmp_folded;
+use crate::world::inventory::tags::TagPath;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -441,6 +442,11 @@ impl Filters {
             filters.links = Links::Exclude;
         }
         filters
+    }
+
+    /// Rewrites the tag rules after the tag `from` became `to`.
+    pub(crate) fn rename_tag(&mut self, from: &TagPath, to: &TagPath) -> bool {
+        self.smart.as_mut().is_some_and(|query| query.rename_tag(from, to))
     }
 
     /// Something filters the main inventory tab's list.
@@ -894,6 +900,16 @@ impl InventoryPreferences {
         }
     }
 
+    /// Rewrites the tag rules of the saved filters after a tag was renamed,
+    /// without marking a tab's filters as saved; true when one changed.
+    pub(crate) fn rename_tag(&mut self, from: &TagPath, to: &TagPath) -> bool {
+        let mut changed = false;
+        for filters in std::iter::once(&mut self.filter_defaults).chain(&mut self.tab_filter_defaults) {
+            changed |= filters.rename_tag(from, to);
+        }
+        changed
+    }
+
     pub(super) fn filters_for(&self, tab: usize) -> &Filters {
         if tab == 0 {
             &self.filter_defaults
@@ -1015,6 +1031,9 @@ struct Query {
     /// is searched: " (worn on left hand)", " (active)"…
     worn_tags: HashMap<Uuid, String>,
     names: HashMap<Uuid, String>,
+    /// The tags' revision when the rules ask about them, else 0 (no revision
+    /// is 0).
+    tags_revision: u64,
 }
 
 /// What the sorts by creator and by worn read beside the inventory: the
@@ -1793,7 +1812,9 @@ impl ViewCache {
         } else {
             HashMap::new()
         };
+        let uses_tags = smart.is_some_and(|q| q.uses_tags());
         let query = Query {
+            tags_revision: if uses_tags { inv.tags.revision() } else { 0 },
             root,
             text,
             field: prefs.search_field,
@@ -1853,7 +1874,7 @@ impl ViewCache {
         // (LLInventoryFilter::setHoursAgo resets the date range).
         let recent = recent_cutoff(prefs, time);
         let recent_limit = tab == 2 && !smart.is_some_and(|q| q.uses(SmartField::Date));
-        let matcher = smart.map(|q| Matcher::new(q, &query.names, recent, time));
+        let matcher = smart.map(|q| Matcher::new(q, &query.names, recent, time, &inv.tags));
         // The rules replace the quick filters, but the Worn tab keeps its
         // links filter (by default leaving them out, `Filters::for_tab`), so
         // an empty query or a name rule does not list the links again; a
@@ -1923,6 +1944,7 @@ impl ViewCache {
                             linked: false,
                             coalesced: false,
                             date: e.date,
+                            tag_subject: None,
                         });
                     }
                     return !filters.active()
@@ -1968,6 +1990,7 @@ impl ViewCache {
                         linked,
                         coalesced: original.asset_type == 6 && original.flags & super::OBJECT_HAS_MULTIPLE_ITEMS != 0,
                         date: e.date,
+                        tag_subject: uses_tags.then(|| crate::world::inventory::tags::subject(inv, e.id)).flatten(),
                     });
                 }
                 if (filters.links == Links::Only && !linked) || (filters.links == Links::Exclude && linked) {
@@ -4276,6 +4299,30 @@ mod tests {
         assert!(run(&by_alice, &facts).contains(&id(10)), "a name arriving refreshes the results");
         let by_bob = smart(vec![Node::Rule(Rule::text(Field::Creator, Op::Contains, "bob"))], false);
         assert!(run(&by_bob, &facts).is_empty(), "a changed rule refreshes the results");
+    }
+
+    #[test]
+    fn advanced_search_refreshes_when_the_tags_change() {
+        use super::super::smart::SmartQuery;
+        use crate::world::inventory::tags::{Change, snapshot};
+        let (mut inv, facts) = fixture();
+        let prefs = InventoryPreferences::default();
+        let tag = TagPath::parse("clothing.hat").unwrap();
+        let filters = Filters {
+            smart: Some(SmartQuery::tagged_under(&TagPath::parse("clothing").unwrap())),
+            ..Filters::default()
+        };
+        let mut cache = ViewCache::default();
+        let mut run = |inv: &Inventory| {
+            cache.search(inv, inv.root, "", &prefs, &filters, 0, None, &facts, facts.agent, 1000);
+            cache.results.clone()
+        };
+        assert!(run(&inv).is_empty());
+        let items = vec![snapshot(&inv, id(10)).unwrap()];
+        inv.tags.apply(Change::Assign { items, tag }).unwrap();
+        assert!(run(&inv).contains(&id(10)), "a tag put on an item refreshes the results");
+        assert!(inv.tags.undo());
+        assert!(run(&inv).is_empty());
     }
 
     /// The order, the folders' lists and dates, and a search, as a cache

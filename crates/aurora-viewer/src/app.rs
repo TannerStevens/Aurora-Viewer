@@ -23920,6 +23920,8 @@ impl App {
                     }
                 }
                 self.panels.inventory = open;
+                // before the preferences are compared and saved below
+                self.follow_tag_renames();
                 ui::inventory::default_permissions::show(
                     &ctx,
                     &p,

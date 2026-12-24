@@ -232,7 +232,7 @@ fn search(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi,
         aurora_i18n::tr!("inventory-search-advanced-tip")
     };
     if st.advanced {
-        smart_bar::show(ui, p, st, width);
+        smart_bar::show(ui, p, &inv.tags, st, width);
     } else {
         quick_search(ui, p, inv, st, prefs, width, layout);
     }

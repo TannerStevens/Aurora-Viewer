@@ -12,6 +12,7 @@
 
 use super::smart::SmartQuery;
 use crate::atomic_file::{Published, read_published, set_aside};
+use crate::world::inventory::tags::TagPath;
 use crossbeam_channel::{self as mpsc, Sender};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -251,6 +252,27 @@ pub fn update(id: u64, query: SmartQuery) {
     });
 }
 
+/// The tag `from` became `to`: the rules of the searches that name it follow.
+/// Those this build cannot read stay as they are.
+pub fn rename_tag(from: &TagPath, to: &TagPath) {
+    with(|store| {
+        if rename_in(&mut store.lists.saved, from, to) {
+            store.revision += 1;
+            if let Some(writer) = &store.writer {
+                let _ = writer.send(store.lists.clone());
+            }
+        }
+    });
+}
+
+fn rename_in(saved: &mut [Saved], from: &TagPath, to: &TagPath) -> bool {
+    let mut changed = false;
+    for search in saved {
+        changed |= search.query.rename_tag(from, to);
+    }
+    changed
+}
+
 pub fn delete(id: u64) {
     change(|store| store.lists.saved.retain(|s| s.id != id));
 }
@@ -302,6 +324,20 @@ mod tests {
         let ids: Vec<u64> = lists.saved.iter().map(|s| s.id).collect();
         assert_eq!(ids, [3, 1, 2]);
         assert_eq!(lists.unread, [(1, newer(4))], "only its id changed");
+    }
+
+    #[test]
+    fn saved_searches_follow_a_renamed_tag() {
+        let path = |text: &str| TagPath::parse(text).unwrap();
+        let tagged = |id, name: &str, tag: &str| Saved {
+            id,
+            name: name.into(),
+            query: SmartQuery::tagged_under(&path(tag)),
+        };
+        let mut saved = [search(1, "boots"), tagged(2, "shirts", "clothing.shirt")];
+        assert!(rename_in(&mut saved, &path("clothing"), &path("wear")));
+        assert_eq!(saved, [search(1, "boots"), tagged(2, "shirts", "wear.shirt")]);
+        assert!(!rename_in(&mut saved, &path("clothing"), &path("wear")), "nothing left to write");
     }
 
     #[test]

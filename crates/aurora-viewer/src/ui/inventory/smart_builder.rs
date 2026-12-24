@@ -4,8 +4,9 @@
 //! edit here takes effect on the next frame.
 use super::smart::{Field, Group, Node, Op, Rule, SmartQuery};
 use super::view::{Age, types};
-use super::{InventoryUi, Palette, smart_store};
+use super::{InventoryUi, Palette, smart_store, tag_complete};
 use crate::ui::widgets::{self, ActionKind};
+use crate::world::inventory::tags::Tags;
 use egui::{Align, Layout, RichText, Vec2};
 
 /// Groups nest this deep below the root in the UI (the matcher has no limit).
@@ -33,11 +34,15 @@ fn field_label(field: Field) -> &'static str {
         Field::Link => aurora_i18n::tr!("inventory-smart-field-link"),
         Field::Coalesced => aurora_i18n::tr!("inventory-smart-field-coalesced"),
         Field::Date => aurora_i18n::tr!("inventory-smart-field-date"),
+        Field::Tag => aurora_i18n::tr!("inventory-smart-field-tag"),
+        Field::Tagged => aurora_i18n::tr!("inventory-smart-field-tagged"),
     }
 }
 
-fn op_label(op: Op) -> &'static str {
+fn op_label(field: Field, op: Op) -> &'static str {
     match op {
+        // a tag is not a word of a text
+        Op::Is if field == Field::Tag => aurora_i18n::tr!("inventory-smart-op-tag-under"),
         Op::Contains => aurora_i18n::tr!("inventory-smart-op-contains"),
         Op::Is => aurora_i18n::tr!("inventory-smart-op-is"),
         Op::StartsWith => aurora_i18n::tr!("inventory-smart-op-starts-with"),
@@ -94,18 +99,19 @@ fn types_text(bits: u32) -> String {
     }
 }
 
-fn rule_summary(rule: &Rule) -> String {
+fn rule_summary(rule: &Rule, tags: &Tags) -> String {
     let field = field_label(rule.field);
+    let op = op_label(rule.field, rule.effective_op());
     let body = match rule.field {
-        f if f.is_text() && rule.op.needs_value() => {
-            aurora_i18n::tr!(
-                "inventory-smart-chip",
-                field = field,
-                op = op_label(rule.op),
-                value = rule.text.as_str()
-            )
+        f if f.is_text() && rule.effective_op().needs_value() => {
+            let value = match f {
+                Field::Tag => tag_complete::shown_value(rule, tags),
+                _ => rule.text.clone(),
+            };
+            aurora_i18n::tr!("inventory-smart-chip", field = field, op = op, value = value.as_str())
         }
-        f if f.is_text() => aurora_i18n::tr!("inventory-smart-chip-bare", field = field, op = op_label(rule.op)),
+        f if f.is_text() => aurora_i18n::tr!("inventory-smart-chip-bare", field = field, op = op),
+        Field::Tagged => aurora_i18n::tr!("inventory-smart-tagged").to_owned(),
         Field::Type => aurora_i18n::tr!("inventory-chip-type", types = types_text(rule.bits)),
         Field::Permissions => rights()
             .iter()
@@ -129,15 +135,15 @@ fn rule_summary(rule: &Rule) -> String {
     }
 }
 
-fn group_summary(group: &Group, nested: bool) -> String {
+fn group_summary(group: &Group, nested: bool, tags: &Tags) -> String {
     // Blank rules are left out of the search, so they are left out here.
     let parts: Vec<String> = group
         .nodes
         .iter()
         .filter_map(|node| match node {
-            Node::Rule(rule) => (!rule.is_blank()).then(|| rule_summary(rule)),
+            Node::Rule(rule) => (!rule.is_blank()).then(|| rule_summary(rule, tags)),
             Node::Group(inner) => {
-                let text = group_summary(inner, true);
+                let text = group_summary(inner, true, tags);
                 (!text.is_empty()).then_some(text)
             }
         })
@@ -152,8 +158,8 @@ fn group_summary(group: &Group, nested: bool) -> String {
 }
 
 /// One line for the rules of the search field in advanced mode.
-pub(super) fn summary(query: &SmartQuery) -> String {
-    let text = group_summary(&query.root, false);
+pub(super) fn summary(query: &SmartQuery, tags: &Tags) -> String {
+    let text = group_summary(&query.root, false, tags);
     if text.is_empty() {
         aurora_i18n::tr!("inventory-smart-add-hint").to_owned()
     } else {
@@ -162,7 +168,7 @@ pub(super) fn summary(query: &SmartQuery) -> String {
 }
 
 /// The body of the Filters floater in advanced mode.
-pub(super) fn show(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
+pub(super) fn show(ui: &mut egui::Ui, p: &Palette, tags: &Tags, st: &mut InventoryUi) {
     let ui_id = st.ui_id;
     let mut active = st.active_smart;
     let query = st.filters.smart.get_or_insert_with(SmartQuery::default);
@@ -171,7 +177,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
         // menus, fields and buttons share one height; rows breathe a little
         ui.spacing_mut().interact_size.y = CONTROL;
         ui.spacing_mut().item_spacing.y = 6.0;
-        group_ui(ui, p, &mut query.root, 0);
+        group_ui(ui, p, tags, &mut query.root, 0);
         if query.root.nodes.is_empty() {
             ui.label(RichText::new(aurora_i18n::tr!("inventory-smart-empty")).color(p.muted));
         }
@@ -335,17 +341,17 @@ fn rule_not(rule: &mut Rule) -> &mut bool {
 
 /// A group. The root lies on the floater; a nested group is a card of its
 /// own, so its rules read as one block.
-fn group_ui(ui: &mut egui::Ui, p: &Palette, group: &mut Group, depth: usize) -> bool {
+fn group_ui(ui: &mut egui::Ui, p: &Palette, tags: &Tags, group: &mut Group, depth: usize) -> bool {
     if depth == 0 {
-        group_body(ui, p, group, depth)
+        group_body(ui, p, tags, group, depth)
     } else {
-        widgets::surface(ui, p, |ui| group_body(ui, p, group, depth))
+        widgets::surface(ui, p, |ui| group_body(ui, p, tags, group, depth))
     }
 }
 
 /// A group's All / Any choice, Not and remove, its nodes, then the add
 /// buttons.
-fn group_body(ui: &mut egui::Ui, p: &Palette, group: &mut Group, depth: usize) -> bool {
+fn group_body(ui: &mut egui::Ui, p: &Palette, tags: &Tags, group: &mut Group, depth: usize) -> bool {
     let remove_tip = (depth > 0).then(|| aurora_i18n::tr!("inventory-smart-remove-group"));
     let remove_self = row(
         ui,
@@ -369,12 +375,12 @@ fn group_body(ui: &mut egui::Ui, p: &Palette, group: &mut Group, depth: usize) -
     for (index, node) in group.nodes.iter_mut().enumerate() {
         ui.push_id(index, |ui| match node {
             Node::Rule(rule) => {
-                if rule_row(ui, p, rule) {
+                if rule_row(ui, p, tags, rule) {
                     remove = Some(index);
                 }
             }
             Node::Group(inner) => {
-                if group_ui(ui, p, inner, depth + 1) {
+                if group_ui(ui, p, tags, inner, depth + 1) {
                     remove = Some(index);
                 }
             }
@@ -416,7 +422,7 @@ fn group_body(ui: &mut egui::Ui, p: &Palette, group: &mut Group, depth: usize) -
 
 /// One rule: field, operator (or the choice that stands for it), value, Not,
 /// remove. True when removed.
-fn rule_row(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) -> bool {
+fn rule_row(ui: &mut egui::Ui, p: &Palette, tags: &Tags, rule: &mut Rule) -> bool {
     row(
         ui,
         p,
@@ -443,7 +449,7 @@ fn rule_row(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) -> bool {
             }
             op_editor(ui, p, rule);
         },
-        value_editor,
+        |ui, rule| value_editor(ui, p, tags, rule),
     )
 }
 
@@ -453,12 +459,14 @@ fn rule_row(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) -> bool {
 fn op_editor(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) {
     match rule.field {
         f if f.is_text() => {
+            // an operator the field does not offer would clear the value below
+            rule.op = rule.effective_op();
             egui::ComboBox::from_id_salt("op")
                 .width(OP_W)
-                .selected_text(op_label(rule.op))
+                .selected_text(op_label(f, rule.op))
                 .show_ui(ui, |ui| {
-                    for op in Op::ALL {
-                        ui.selectable_value(&mut rule.op, op, op_label(op));
+                    for &op in f.ops() {
+                        ui.selectable_value(&mut rule.op, op, op_label(f, op));
                     }
                 });
             // An op without a value hides the field: no hidden text may still match.
@@ -512,8 +520,9 @@ fn op_editor(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) {
 
 /// The third column, up to Not: the text to look for, or the span of a Date
 /// rule.
-fn value_editor(ui: &mut egui::Ui, rule: &mut Rule) {
+fn value_editor(ui: &mut egui::Ui, p: &Palette, tags: &Tags, rule: &mut Rule) {
     match rule.field {
+        Field::Tag => tag_editor(ui, p, tags, rule),
         f if f.is_text() => {
             if rule.op.needs_value() {
                 let edit = ui.add_sized(
@@ -545,5 +554,30 @@ fn value_editor(ui: &mut egui::Ui, rule: &mut Rule) {
             rule.hours = (days * 24 + hours).max(1);
         }
         _ => {}
+    }
+}
+
+/// The value of a Tag rule: the path or pattern, with completion; a mark
+/// when it names no tag.
+fn tag_editor(ui: &mut egui::Ui, p: &Palette, tags: &Tags, rule: &mut Rule) {
+    let unknown = super::smart::tag_unknown(rule, tags);
+    let room = if unknown { CONTROL } else { 0.0 };
+    let size = Vec2::new((ui.available_width() - room).max(40.0), CONTROL);
+    let field = tag_complete::value_field(
+        ui,
+        p,
+        tags,
+        &mut rule.text,
+        size,
+        field_label(rule.field),
+        tag_complete::List::Popup,
+    );
+    if rule.op == Op::Pattern {
+        field.on_hover_text(aurora_i18n::tr!("inventory-smart-tag-pattern-tip"));
+    }
+    if unknown {
+        let (mark, response) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+        widgets::paint_glyph(ui.painter(), "alert-triangle-filled", mark.center(), 14.0, p.warn);
+        response.on_hover_text(tag_complete::shown_value(rule, tags));
     }
 }

@@ -52,6 +52,7 @@
 use super::icons::Icons;
 use super::widgets;
 use crate::theme::Palette;
+use crate::world::inventory::tags::TagPath;
 use crate::world::inventory::{FetchState, Inventory};
 use crate::world::{World, inventory::actions as rules};
 use aurora_net::inventory::operations::{Mutation, NewItem};
@@ -124,6 +125,7 @@ mod single_folder;
 pub(crate) mod smart;
 mod smart_builder;
 pub(crate) mod smart_store;
+mod tag_complete;
 pub(crate) mod task_drop;
 pub(crate) mod task_selection;
 pub mod thumbnail;
@@ -2303,6 +2305,27 @@ impl InventoryUi {
     pub(crate) fn finding_similar(&self) -> bool {
         self.similar
     }
+    /// The tag `from` became `to`: the tag rules this window holds follow,
+    /// those of its other tabs, set aside and additional windows included.
+    pub(crate) fn rename_tag(&mut self, from: &TagPath, to: &TagPath) {
+        let tabs = self
+            .tab_filters
+            .iter_mut()
+            .flat_map(|tab| std::iter::once(&mut tab.filters).chain(&mut tab.saved_filters));
+        // `recent_remembered` too: left behind, the Recent tab would seem
+        // edited here and be written over what another window kept.
+        for filters in std::iter::once(&mut self.filters)
+            .chain(&mut self.saved_filters)
+            .chain(&mut self.recent_remembered)
+            .chain(tabs)
+        {
+            filters.rename_tag(from, to);
+        }
+        for window in &mut self.windows {
+            window.state.rename_tag(from, to);
+        }
+    }
+
     /// The rules of the advanced search, None in quick search.
     pub(crate) fn smart_query(&mut self) -> Option<&mut smart::SmartQuery> {
         self.filters.smart.as_mut()
@@ -4577,7 +4600,7 @@ pub fn show(
     }
     st.hover.show(p, inv, prefs, images, hover_images, &mut st.wanted_hover_images);
     st.was_open = *open && !super::widgets::floater_minimized(ctx, "inventory");
-    controls::dialogs(ctx, p, st, prefs);
+    controls::dialogs(ctx, p, &inv.tags, st, prefs);
     folder_colors::show(ctx, p, inv, st, prefs);
     finish_hidden_rename(inv, st, &mut actions);
     dialogs::show(ctx, p, icons, inv, st, prefs, &facts, images, &mut actions);
@@ -4616,7 +4639,7 @@ pub fn show(
         dual.hover
             .show(p, &world.inventory, prefs, images, hover_images, &mut dual.wanted_hover_images);
         dual.was_open = *open && !super::widgets::floater_minimized(ctx, "inventory");
-        controls::dialogs(ctx, p, dual, prefs);
+        controls::dialogs(ctx, p, &world.inventory.tags, dual, prefs);
         folder_colors::show(ctx, p, &world.inventory, dual, prefs);
         finish_hidden_rename(&world.inventory, dual, &mut dual_actions);
         dialogs::show(ctx, p, icons, &world.inventory, dual, prefs, &facts, images, &mut dual_actions);
@@ -4830,7 +4853,7 @@ pub fn show(
         if !w.hosted() {
             finish_hidden_rename(&world.inventory, &mut w.state, &mut actions);
         }
-        controls::dialogs(ctx, p, &mut w.state, prefs);
+        controls::dialogs(ctx, p, &world.inventory.tags, &mut w.state, prefs);
         folder_colors::show(ctx, p, &world.inventory, &mut w.state, prefs);
         context_catalog::process_deferred(&mut world.inventory, &mut w.state, prefs, &facts, &mut actions);
         delete::finish_detach(&world.inventory, &mut w.state, prefs, &facts, &mut actions);
@@ -7623,6 +7646,66 @@ mod tests {
         st.find_similar(smart::SmartQuery::default());
         st.leave_advanced();
         assert!(!st.advanced && st.filters.smart.is_none());
+    }
+
+    #[test]
+    fn a_renamed_tag_is_followed_wherever_rules_wait() {
+        use crate::world::inventory::tags::TagPath;
+        let path = |text: &str| TagPath::parse(text).unwrap();
+        let rules = |tag: &str| smart::SmartQuery::tagged_under(&path(tag));
+        let filters = |tag: &str| view::Filters {
+            smart: Some(rules(tag)),
+            ..Default::default()
+        };
+        let window = || {
+            let mut st = InventoryUi {
+                filters: filters("old"),
+                saved_filters: Some(filters("old.a")),
+                recent_remembered: Some(filters("old")),
+                ..Default::default()
+            };
+            st.tab_filters[2].filters = filters("old");
+            st.tab_filters[2].saved_filters = Some(filters("old"));
+            st
+        };
+        let mut st = window();
+        let mut extra = window();
+        extra.windows.push(InventoryWindow {
+            id: Uuid::from_u128(2),
+            root: Uuid::nil(),
+            additional: false,
+            state: Box::new(window()),
+            open: true,
+        });
+        st.windows.push(InventoryWindow {
+            id: Uuid::from_u128(1),
+            root: Uuid::nil(),
+            additional: true,
+            state: Box::new(extra),
+            open: true,
+        });
+        st.rename_tag(&path("old"), &path("new"));
+        let check = |st: &InventoryUi| {
+            assert_eq!(st.filters, filters("new"));
+            assert_eq!(st.saved_filters, Some(filters("new.a")));
+            assert_eq!(st.recent_remembered, Some(filters("new")));
+            assert_eq!(st.tab_filters[2].filters, filters("new"));
+            assert_eq!(st.tab_filters[2].saved_filters, Some(filters("new")));
+        };
+        check(&st);
+        check(&st.windows[0].state);
+        check(&st.windows[0].state.windows[0].state);
+
+        let mut prefs = InventoryPreferences {
+            filter_defaults: filters("old"),
+            ..Default::default()
+        };
+        prefs.tab_filter_defaults[1] = filters("old.b");
+        assert!(prefs.rename_tag(&path("old"), &path("new")));
+        assert_eq!(prefs.filter_defaults, filters("new"));
+        assert_eq!(prefs.tab_filter_defaults[1], filters("new.b"));
+        assert_eq!(prefs.tab_filters_saved, [false; 4], "nothing new counts as saved");
+        assert!(!prefs.rename_tag(&path("old"), &path("new")));
     }
 
     #[test]

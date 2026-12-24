@@ -3197,7 +3197,14 @@ quick-search checks. `ui/inventory/smart_builder.rs` edits the rules in the
 Filters floater, `ui/inventory/aurora/smart_bar.rs` shows them as chips in the
 Aurora toolbar, and `ui/inventory/smart_store.rs` keeps the account's saved
 smart searches, shared by every inventory window and written off the frame
-thread.
+thread. Two rules ask the user's own tags (`world/inventory/tags.rs`): Tag
+(a path, with all that is under it, or a whole-path pattern), resolved once
+per query to a set of tag ids, and Tagged; the view's query key holds the
+tags' revision only while such a rule is there. `ui/inventory/tag_complete.rs`
+completes their values. A renamed tag is followed once a frame
+(`App::follow_tag_renames`, from `Tags::take_renames`) by the Tag rules of
+the saved searches, of every inventory window and of the filters kept in the
+settings.
 
 `ui/inventory/key_order.rs` gives a focused inventory list its keys one at a
 time, as Firestorm handles each key in turn (`LLViewerWindow::handleKey`):

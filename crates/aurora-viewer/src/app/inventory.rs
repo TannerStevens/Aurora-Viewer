@@ -419,6 +419,18 @@ impl App {
         self.submit_inventory_edit(change, None, Uuid::nil(), Undo::Skip, None);
     }
 
+    /// Once a frame: the tags renamed since (`Tags::take_renames`) are
+    /// followed by the tag rules wherever a smart search waits: the saved
+    /// ones, every inventory window, and the filters kept in the settings.
+    pub(super) fn follow_tag_renames(&mut self) {
+        for (from, to) in self.world.inventory.tags.take_renames() {
+            crate::ui::inventory::smart_store::rename_tag(&from, &to);
+            self.inventory_ui.rename_tag(&from, &to);
+            self.dual_inventory_ui.rename_tag(&from, &to);
+            self.inventory_ui.preferences_dirty |= self.settings.inventory.rename_tag(&from, &to);
+        }
+    }
+
     pub(super) fn submit_marketplace_paste(&mut self, change: aurora_net::inventory::operations::Mutation, cut: bool, editor: Uuid) {
         self.inventory_ui.consume_clipboard = cut;
         self.submit_inventory_edit(change, None, editor, Undo::Skip, None);

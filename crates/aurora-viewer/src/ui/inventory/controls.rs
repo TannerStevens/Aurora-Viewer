@@ -13,6 +13,7 @@
 use super::view::{Age, Creator, Filters, InventoryPreferences, Links, SearchField, types};
 use super::{Inventory, InventoryUi, Palette};
 use crate::ui::widgets::{self, Floater, flat_button, switch, underlined_button};
+use crate::world::inventory::tags::Tags;
 use egui::{RichText, Vec2};
 
 fn check(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut bool) -> bool {
@@ -251,7 +252,7 @@ fn tree_actions(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
 
 pub fn search(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi, prefs: &mut InventoryPreferences, hint: &str) {
     if st.advanced {
-        advanced_search(ui, p, st);
+        advanced_search(ui, p, &inv.tags, st);
         return;
     }
     let searching = !st.search.trim().is_empty();
@@ -299,10 +300,15 @@ pub fn search(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut Inventor
 
 /// The search line in advanced mode: the rules in one line (a click opens
 /// the builder), the way back to quick search, and the saved searches.
-fn advanced_search(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
+fn advanced_search(ui: &mut egui::Ui, p: &Palette, tags: &Tags, st: &mut InventoryUi) {
     let saved = super::smart_store::list();
     ui.horizontal(|ui| {
-        let summary = st.filters.smart.as_ref().map(super::smart_builder::summary).unwrap_or_default();
+        let summary = st
+            .filters
+            .smart
+            .as_ref()
+            .map(|query| super::smart_builder::summary(query, tags))
+            .unwrap_or_default();
         let reserve = 150.0 + if saved.is_empty() { 0.0 } else { 112.0 };
         let width = (ui.available_width() - reserve).max(60.0);
         let line = ui
@@ -387,7 +393,7 @@ pub fn after_search(inv: &Inventory, st: &mut InventoryUi, searching: bool) {
     }
 }
 
-pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &mut InventoryPreferences) {
+pub fn dialogs(ctx: &egui::Context, p: &Palette, tags: &Tags, st: &mut InventoryUi, prefs: &mut InventoryPreferences) {
     let screen = ctx.content_rect();
     let preferences_size = Vec2::new(410.0, 600.0_f32.min((screen.height() - 90.0).max(180.0)));
     // the rule builder's rows hold a field, an operator, a value, Not and
@@ -431,7 +437,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 if st.advanced {
-                    super::smart_builder::show(ui, p, st);
+                    super::smart_builder::show(ui, p, tags, st);
                     return;
                 }
                 let f = &mut st.filters;
