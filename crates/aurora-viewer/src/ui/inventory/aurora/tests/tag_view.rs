@@ -286,3 +286,39 @@ fn items_dropped_on_a_tag_of_the_column_take_it() {
     assert_eq!(h.inv.tags.revision(), revision);
     assert_eq!(h.st.message, aurora_i18n::tr!("inventory-tags-drop-none"));
 }
+
+/// Back and Forward, by their buttons, through a tag browsed in the column.
+#[test]
+fn back_and_forward_go_through_the_tags_browsed() {
+    for width in [800.0, WIDE_SIZE] {
+        let mut h = explorer();
+        h.width = width;
+        crate::world::inventory::demo::seed_tags(&mut h.inv);
+        h.frames(3);
+        let folder = h.st.browse;
+        let button = |h: &Harness, icon: &'static str| -> egui::Pos2 {
+            let key = egui::Id::unique(("inventory_tool_button", icon));
+            h.ctx.data(|data| data.get_temp::<Rect>(key)).expect("drawn").center()
+        };
+        for tag in ["object", "wishlist"] {
+            let row = side_tag(&h, tag).expect("the tag's row");
+            h.click(row.center(), Default::default());
+            h.frames(2);
+        }
+        for (icon, tag) in [
+            ("arrow-left", Some("object")),
+            ("arrow-left", None),
+            ("arrow-right", Some("object")),
+            ("arrow-right", Some("wishlist")),
+        ] {
+            let at = button(&h, icon);
+            h.click(at, Default::default());
+            h.frames(2);
+            assert_eq!(h.st.tag_view, tag.map(path), "{icon} at {width} px");
+            match tag {
+                Some(_) => assert!(h.st.view.clusters.is_some()),
+                None => assert_eq!(h.st.browse, folder),
+            }
+        }
+    }
+}

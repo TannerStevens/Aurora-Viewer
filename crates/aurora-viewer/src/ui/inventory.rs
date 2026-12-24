@@ -1532,8 +1532,8 @@ impl InventoryUi {
             return;
         };
         let mode = mode.as_str();
-        self.history.observe(aurora::Place { tab: 0, folder: inv.root });
-        self.history.observe(aurora::Place { tab: 0, folder: here });
+        self.history.observe(aurora::Place::folder(inv.root));
+        self.history.observe(aurora::Place::folder(here));
         self.browse = here;
         match mode {
             "aurora-explorer-path" => {
@@ -1561,7 +1561,7 @@ impl InventoryUi {
             "aurora-explorer-split-right" => {
                 let sub = Uuid::from_u128(8001);
                 if inv.folders.contains_key(&sub) {
-                    self.history.observe(aurora::Place { tab: 0, folder: sub });
+                    self.history.observe(aurora::Place::folder(sub));
                     self.browse = sub;
                 }
             }
@@ -2348,6 +2348,8 @@ impl InventoryUi {
         let views = self.tab_filters.iter_mut().map(|tab| &mut tab.tag_view);
         self.result_tree.rename_tag(from, to);
         self.side.rename_tag(from, to);
+        self.history.rename_tag(from, to);
+        self.tabs.rename_tag(from, to);
         for tag in views.chain([&mut self.tag_view, &mut self.tag_shown]).flatten() {
             if let Some(renamed) = tag.renamed(from, to) {
                 *tag = renamed;
@@ -2359,7 +2361,8 @@ impl InventoryUi {
     }
 
     /// Leaves the tags browsed that are gone, or all of them once the tags
-    /// are turned off, on every tab and in every window. After the renames
+    /// are turned off, on every tab, in the places gone through and in every
+    /// window. After the renames
     /// (`rename_tag`): a tag renamed this frame is not gone.
     pub(crate) fn leave_lost_tags(&mut self, tags: &Tags, enabled: bool) {
         let lost = |tag: &TagPath| !enabled || (tags.ready() && tags.find(tag).is_none());
@@ -2369,6 +2372,9 @@ impl InventoryUi {
                 *tag = None;
             }
         }
+        let here = aurora::Place::of(self);
+        self.history.leave_tags(lost, here);
+        self.tabs.leave_tags(lost);
         for window in &mut self.windows {
             window.state.leave_lost_tags(tags, enabled);
         }

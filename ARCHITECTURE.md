@@ -3112,7 +3112,8 @@ entry, the pills and the column's tags, and keeps the tags.
 
 The tag browsed is `InventoryUi::tag_view`, one per tab, never saved: each way
 to another list clears it, `rename_tag` and `leave_lost_tags` follow the tags'
-changes. `ViewCache::search` keeps the items of the tag and of those under it,
+changes, in the explorer's history and its tabs behind too: a tag is a place
+there (`aurora/history.rs`, `Place`), which Back and Forward browse again. `ViewCache::search` keeps the items of the tag and of those under it,
 under the other filters, and lists them by tag instead of by folder
 (`view::Clustered`). `TreeState` makes rows of them: a header per tag, the
 first row in sight of an item (`RowKind::Entry`, the one in `order`: keys,

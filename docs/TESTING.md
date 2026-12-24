@@ -9978,7 +9978,9 @@ Viewer's upload window.
   one, that the chip's cross (the search field's in the Legacy list and the
   narrow windows) or a folder of the column leaves the tag, that nothing can
   be dropped in the list, and that items dropped on a tag of the column take
-  it.
+  it. In Aurora's inventory, Back, Forward and their right-click lists go
+  through the tags browsed as through the folders, and Up goes to the tag
+  above.
 - **`AURORA_DEMO_INVENTORY=bulk-multi|bulk-folder|bulk-permissions`**: selected items
   and folder context menus expose Bulk permissions; the last mode opens the
   shared type/permission controls directly. Apply/OK use synthetic inventory

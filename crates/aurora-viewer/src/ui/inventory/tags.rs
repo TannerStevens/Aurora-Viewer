@@ -36,14 +36,20 @@ pub(super) fn taggable(inv: &Inventory, id: Uuid) -> Option<Uuid> {
 pub(crate) fn browse(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, tag: &TagPath) {
     // first: the search to leave is the main tab's
     aurora::browse(st, prefs, aurora::base(inv, st));
+    enter(st, prefs, tag.clone());
+    // (after: leaving the advanced search puts back the text typed before)
+    st.search.clear();
+}
+
+/// `tag` shown in the main tab, out of the advanced search and an item's
+/// links; the text typed narrows it.
+pub(super) fn enter(st: &mut InventoryUi, prefs: &InventoryPreferences, tag: TagPath) {
     controls::init_filters(st, prefs);
     st.leave_advanced();
-    // (leaving it puts back the text typed before)
-    st.search.clear();
     if st.links_filter.take().is_some() {
         st.restore_saved_filters();
     }
-    st.tag_view = Some(tag.clone());
+    st.tag_view = Some(tag);
     st.fetch_all = true;
 }
 

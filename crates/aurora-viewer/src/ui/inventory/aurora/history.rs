@@ -18,7 +18,8 @@
 //! Aurora differences: the history is read from where the explorer is
 //! each frame rather than kept by each caller, so every way of going
 //! somewhere (a double-click, the column, the breadcrumb, Enter, a
-//! revealed item, a shortcut such as Recent) is a step; it holds at most
+//! revealed item, a shortcut such as Recent, a tag browsed or left) is a
+//! step; Up from a tag is the tag above it; it holds at most
 //! `LIMIT` places; the keys of Windows Explorer and Dolphin (Alt+←/→/↑,
 //! the mouse's back and forward buttons, Backspace; all rebindable) and a
 //! right-click on Back or Forward listing the places, as in Explorer; Up
@@ -37,19 +38,46 @@ const LIMIT: usize = 50;
 const LISTED: usize = 12;
 
 /// A place the explorer shows: a folder, or one of the shortcuts (Recent,
-/// Worn, Favorites, Received) whatever folder was last browsed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Worn, Favorites, Received) or a tag browsed, whatever folder was last
+/// browsed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Place {
     pub tab: usize,
     pub folder: Uuid,
+    /// The tag browsed there (`InventoryUi::tag_view`).
+    pub tag: Option<TagPath>,
 }
 
 impl Place {
-    pub(crate) fn of(st: &InventoryUi) -> Self {
+    pub(crate) fn folder(folder: Uuid) -> Self {
         Self {
-            tab: st.tab,
-            // a shortcut is the same place from any folder
-            folder: if st.tab == 0 { st.browse } else { Uuid::nil() },
+            folder,
+            ..Default::default()
+        }
+    }
+
+    fn tag(tag: TagPath) -> Self {
+        Self {
+            tag: Some(tag),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn of(st: &InventoryUi) -> Self {
+        match &st.tag_view {
+            // a shortcut or a tag is the same place from any folder
+            _ if st.tab != 0 => Self {
+                tab: st.tab,
+                ..Default::default()
+            },
+            Some(tag) => Self::tag(tag.clone()),
+            None => Self::folder(st.browse),
+        }
+    }
+
+    pub(super) fn rename_tag(&mut self, from: &TagPath, to: &TagPath) {
+        if let Some(renamed) = self.tag.as_ref().and_then(|tag| tag.renamed(from, to)) {
+            self.tag = Some(renamed);
         }
     }
 }
@@ -66,19 +94,14 @@ impl History {
     /// The explorer is at `place` this frame: a new place pushes the last
     /// one behind and forgets what was ahead. True when the place changed.
     pub(crate) fn observe(&mut self, place: Place) -> bool {
-        match self.current {
-            Some(current) if current == place => false,
-            Some(current) => {
-                push(&mut self.back, current);
-                self.forward.clear();
-                self.current = Some(place);
-                true
-            }
-            None => {
-                self.current = Some(place);
-                true
-            }
+        if self.current.as_ref() == Some(&place) {
+            return false;
         }
+        if let Some(left) = self.current.replace(place) {
+            push(&mut self.back, left);
+            self.forward.clear();
+        }
+        true
     }
 
     pub(crate) fn can_back(&self) -> bool {
@@ -100,21 +123,43 @@ impl History {
     }
 
     /// The places behind, the last one first.
-    pub(crate) fn behind(&self) -> impl Iterator<Item = Place> + '_ {
-        self.back.iter().rev().copied()
+    pub(crate) fn behind(&self) -> impl Iterator<Item = &Place> + '_ {
+        self.back.iter().rev()
     }
 
     /// The places ahead, the next one first.
-    pub(crate) fn ahead(&self) -> impl Iterator<Item = Place> + '_ {
-        self.forward.iter().rev().copied()
+    pub(crate) fn ahead(&self) -> impl Iterator<Item = &Place> + '_ {
+        self.forward.iter().rev()
     }
 
     /// Forgets the folders that are gone (deleted, purged): Back never
-    /// lands on nothing. Two equal places brought together become one.
+    /// lands on nothing.
     pub(crate) fn retain(&mut self, exists: impl Fn(Uuid) -> bool) {
-        let keep = |place: &Place| place.tab != 0 || exists(place.folder);
+        self.keep(|place| place.tab != 0 || place.tag.is_some() || exists(place.folder));
+    }
+
+    /// Forgets the tags that are `lost`. The one shown gives way to
+    /// `instead`, where the explorer is without it.
+    pub(crate) fn leave_tags(&mut self, lost: impl Fn(&TagPath) -> bool, instead: Place) {
+        let lost = |place: &Place| place.tag.as_ref().is_some_and(&lost);
+        if self.current.as_ref().is_some_and(lost) {
+            self.current = Some(instead);
+        }
+        self.keep(|place| !lost(place));
+    }
+
+    /// The tag `from` became `to`.
+    pub(crate) fn rename_tag(&mut self, from: &TagPath, to: &TagPath) {
+        for place in self.back.iter_mut().chain(&mut self.forward).chain(&mut self.current) {
+            place.rename_tag(from, to);
+        }
+        self.keep(|_| true);
+    }
+
+    /// Two equal places brought together become one.
+    fn keep(&mut self, keep: impl Fn(&Place) -> bool) {
         for list in [&mut self.back, &mut self.forward] {
-            list.retain(keep);
+            list.retain(&keep);
             list.dedup();
         }
         if self.back.last() == self.current.as_ref() {
@@ -145,7 +190,7 @@ fn step(from: &mut Vec<Place>, to: &mut Vec<Place>, current: &mut Option<Place>,
             push(to, here);
         }
     }
-    *current
+    current.clone()
 }
 
 /// The folder above the explorer's, within its window (a folder window
@@ -157,8 +202,25 @@ pub(crate) fn parent(inv: &Inventory, st: &InventoryUi) -> Option<Uuid> {
     rules::parent(inv, st.browse).filter(|id| inv.folders.contains_key(id))
 }
 
+/// What Up shows: from a tag the one above it, or from a tag under no other
+/// the folder it was browsed over.
+fn above(inv: &Inventory, st: &InventoryUi) -> Option<Place> {
+    let Some(tag) = st.tag_view.as_ref().filter(|_| st.tab == 0) else {
+        return parent(inv, st).map(Place::folder);
+    };
+    let above = tag.parent().filter(|tag| inv.tags.find(tag).is_some());
+    Some(above.map_or_else(|| Place::folder(st.browse), Place::tag))
+}
+
 /// Shows `place`; the folder left is selected when it is in sight there.
 fn go(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, place: Place) {
+    if let Some(tag) = &place.tag {
+        tags::browse(inv, st, prefs, tag);
+        st.selection.clear();
+        st.focus = None;
+        st.selected = None;
+        return;
+    }
     let left = st.browse;
     set_tab(st, prefs, place.tab);
     if place.tab == 0 && inv.folders.contains_key(&place.folder) {
@@ -205,14 +267,14 @@ pub(crate) fn go_forward(inv: &Inventory, st: &mut InventoryUi, prefs: &Inventor
 }
 
 pub(crate) fn go_up(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences) {
-    if let Some(folder) = parent(inv, st) {
-        go_new(inv, st, prefs, Place { tab: 0, folder });
+    if let Some(place) = above(inv, st) {
+        go_new(inv, st, prefs, place);
     }
 }
 
 pub(crate) fn go_root(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences) {
     let folder = super::base(inv, st);
-    go_new(inv, st, prefs, Place { tab: 0, folder });
+    go_new(inv, st, prefs, Place::folder(folder));
 }
 
 /// Asks the server for the explorer's folder again (F5), as "Reload
@@ -288,8 +350,10 @@ pub(crate) fn input(
 }
 
 /// The name of a place in the lists of Back and Forward.
-pub(super) fn place_name(inv: &Inventory, place: Place) -> String {
-    if place.tab == 0 {
+pub(super) fn place_name(inv: &Inventory, place: &Place) -> String {
+    if let Some(tag) = &place.tag {
+        tag.as_str().to_owned()
+    } else if place.tab == 0 {
         folder_name(inv, place.folder)
     } else {
         super::toolbar::tab_name(place.tab).to_owned()
@@ -349,7 +413,7 @@ pub(crate) fn buttons(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut 
         p,
         "arrow-up",
         shortcuts::tip(&ctx, aurora_i18n::tr!("inventory-up"), Command::Up),
-        parent(inv, st).is_some(),
+        above(inv, st).is_some(),
     );
     if back.clicked() {
         go_back(inv, st, prefs, 1);
@@ -362,9 +426,9 @@ pub(crate) fn buttons(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut 
     }
     for (response, behind) in [(&back, true), (&forward, false)] {
         let places: Vec<Place> = if behind {
-            st.history.behind().take(LISTED).collect()
+            st.history.behind().take(LISTED).cloned().collect()
         } else {
-            st.history.ahead().take(LISTED).collect()
+            st.history.ahead().take(LISTED).cloned().collect()
         };
         if places.is_empty() {
             continue;
@@ -372,8 +436,12 @@ pub(crate) fn buttons(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut 
         let mut chosen = None;
         menu::context_menu(response, p, |ui| {
             for (n, place) in places.iter().enumerate() {
-                let icon = if place.tab == 0 { "folder-filled" } else { "history" };
-                if menu::item(ui, p, icon, &place_name(inv, *place)) {
+                let icon = match place {
+                    Place { tag: Some(_), .. } => "tags-filled",
+                    Place { tab: 0, .. } => "folder-filled",
+                    _ => "history",
+                };
+                if menu::item(ui, p, icon, &place_name(inv, place)) {
                     chosen = Some(n + 1);
                 }
             }
@@ -391,12 +459,14 @@ pub(crate) fn buttons(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::inventory::tags::Change;
 
     fn at(n: u128) -> Place {
-        Place {
-            tab: 0,
-            folder: Uuid::from_u128(n),
-        }
+        Place::folder(Uuid::from_u128(n))
+    }
+
+    fn tag(path: &str) -> TagPath {
+        TagPath::parse(path).unwrap()
     }
 
     #[test]
@@ -411,7 +481,7 @@ mod tests {
         assert_eq!(h.forward(1), Some(at(2)));
         h.observe(at(9));
         assert!(!h.can_forward());
-        assert_eq!(h.behind().collect::<Vec<_>>(), vec![at(2), at(1)]);
+        assert_eq!(h.behind().cloned().collect::<Vec<_>>(), vec![at(2), at(1)]);
     }
 
     #[test]
@@ -421,7 +491,7 @@ mod tests {
         h.observe(at(1));
         assert!(!h.can_back());
         h.observe(at(2));
-        assert_eq!(h.behind().collect::<Vec<_>>(), vec![at(1)]);
+        assert_eq!(h.behind().cloned().collect::<Vec<_>>(), vec![at(1)]);
     }
 
     #[test]
@@ -431,7 +501,7 @@ mod tests {
             h.observe(at(n));
         }
         assert_eq!(h.back(3), Some(at(2)));
-        assert_eq!(h.ahead().collect::<Vec<_>>(), vec![at(3), at(4), at(5)]);
+        assert_eq!(h.ahead().cloned().collect::<Vec<_>>(), vec![at(3), at(4), at(5)]);
         assert_eq!(h.forward(3), Some(at(5)));
         assert_eq!(h.back(9), None, "past the oldest place");
         assert_eq!(h.current, Some(at(5)));
@@ -444,7 +514,7 @@ mod tests {
             h.observe(at(n));
         }
         assert_eq!(h.behind().count(), LIMIT);
-        assert_eq!(h.behind().last(), Some(at(19)));
+        assert_eq!(h.behind().last(), Some(&at(19)));
     }
 
     #[test]
@@ -463,7 +533,7 @@ mod tests {
             &prefs,
             Place {
                 tab: 2,
-                folder: Uuid::nil(),
+                ..Default::default()
             },
         );
         assert!(st.tag_view.is_none());
@@ -471,6 +541,110 @@ mod tests {
         assert!(st.tag_view.is_some());
         go_new(&inv, &mut st, &prefs, at(2));
         assert!(st.tag_view.is_none());
+    }
+
+    /// `tree` with tags, a window in its folder 3, and what a frame does.
+    fn tagged() -> (Inventory, InventoryUi, InventoryPreferences) {
+        let mut inv = tree();
+        for path in ["object.prim", "object.mesh", "wishlist"] {
+            inv.tags.apply(Change::Create { tag: tag(path) }).unwrap();
+        }
+        let mut st = InventoryUi {
+            browse: Uuid::from_u128(3),
+            ..Default::default()
+        };
+        frame(&mut st);
+        (inv, st, InventoryPreferences::default())
+    }
+
+    fn frame(st: &mut InventoryUi) -> bool {
+        st.history.observe(Place::of(st))
+    }
+
+    fn shown(st: &InventoryUi) -> Option<&str> {
+        st.tag_view.as_ref().map(TagPath::as_str)
+    }
+
+    #[test]
+    fn a_tag_browsed_is_a_place_of_its_own() {
+        let (inv, mut st, prefs) = tagged();
+        for (path, step) in [("object", true), ("object", false), ("wishlist", true)] {
+            tags::browse(&inv, &mut st, &prefs, &tag(path));
+            assert_eq!(frame(&mut st), step, "{path}");
+        }
+        // from one tag to the other, then to the folder, and there again
+        go_back(&inv, &mut st, &prefs, 1);
+        assert_eq!(shown(&st), Some("object"));
+        assert!(!frame(&mut st), "Back is no new place");
+        go_back(&inv, &mut st, &prefs, 1);
+        assert_eq!((shown(&st), st.browse), (None, Uuid::from_u128(3)));
+        assert!(!frame(&mut st));
+        go_forward(&inv, &mut st, &prefs, 2);
+        assert_eq!(shown(&st), Some("wishlist"));
+        assert!(!st.history.can_forward());
+        // left by its chip: the folder under it, and Back returns to the tag
+        st.tag_view = None;
+        assert!(frame(&mut st));
+        assert_eq!(st.browse, inv.root);
+        go_back(&inv, &mut st, &prefs, 1);
+        assert_eq!(shown(&st), Some("wishlist"));
+        // a smart search is no place: Back from it shows the tag again
+        st.open_smart(None, Default::default());
+        frame(&mut st);
+        go_back(&inv, &mut st, &prefs, 1);
+        assert_eq!(shown(&st), Some("wishlist"));
+        assert!(!st.advanced && st.filters.smart.is_none());
+    }
+
+    #[test]
+    fn up_from_a_tag_is_the_tag_above_it_then_the_folder() {
+        let (inv, mut st, prefs) = tagged();
+        tags::browse(&inv, &mut st, &prefs, &tag("object.prim"));
+        frame(&mut st);
+        go_up(&inv, &mut st, &prefs);
+        assert_eq!(shown(&st), Some("object"));
+        go_up(&inv, &mut st, &prefs);
+        assert_eq!((shown(&st), st.browse), (None, inv.root));
+        assert!(above(&inv, &st).is_none());
+        go_back(&inv, &mut st, &prefs, 2);
+        assert_eq!(shown(&st), Some("object.prim"));
+    }
+
+    #[test]
+    fn a_tag_deleted_leaves_the_history_and_a_renamed_one_follows() {
+        let (mut inv, mut st, prefs) = tagged();
+        for path in ["object.prim", "wishlist", "object.mesh"] {
+            tags::browse(&inv, &mut st, &prefs, &tag(path));
+            frame(&mut st);
+        }
+        st.rename_tag(&tag("object"), &tag("thing"));
+        inv.tags
+            .apply(Change::Rename {
+                tag: tag("object"),
+                to: tag("thing"),
+            })
+            .unwrap();
+        st.leave_lost_tags(&inv.tags, true);
+        assert!(!frame(&mut st), "a rename is no move");
+        // deleted behind: skipped
+        inv.tags.apply(Change::Delete { tag: tag("wishlist") }).unwrap();
+        st.leave_lost_tags(&inv.tags, true);
+        go_back(&inv, &mut st, &prefs, 1);
+        assert_eq!(shown(&st), Some("thing.prim"));
+        assert_eq!(st.history.ahead().count(), 1);
+        // deleted while shown: its folder takes its place
+        inv.tags.apply(Change::Delete { tag: tag("thing.prim") }).unwrap();
+        st.leave_lost_tags(&inv.tags, true);
+        assert!(shown(&st).is_none() && !frame(&mut st));
+        assert_eq!(st.history.behind().cloned().collect::<Vec<_>>(), [at(3)]);
+        go_forward(&inv, &mut st, &prefs, 1);
+        assert_eq!(shown(&st), Some("thing.mesh"));
+        // the tags turned off: only folders are left
+        st.leave_lost_tags(&inv.tags, false);
+        frame(&mut st);
+        assert!(st.history.behind().chain(st.history.ahead()).all(|place| place.tag.is_none()));
+        go_back(&inv, &mut st, &prefs, 1);
+        assert_eq!((shown(&st), st.browse), (None, Uuid::from_u128(3)));
     }
 
     #[test]
@@ -481,7 +655,7 @@ mod tests {
         }
         h.retain(|id| id != Uuid::from_u128(2));
         // 1, 2, 1 → 1 once
-        assert_eq!(h.behind().collect::<Vec<_>>(), vec![at(1)]);
+        assert_eq!(h.behind().cloned().collect::<Vec<_>>(), vec![at(1)]);
         assert_eq!(h.back(1), Some(at(1)));
     }
 
