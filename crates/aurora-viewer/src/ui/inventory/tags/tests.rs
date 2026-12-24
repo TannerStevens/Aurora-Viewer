@@ -710,3 +710,160 @@ fn the_tag_browsed_follows_a_rename_and_closes_once_gone() {
     st.leave_lost_tags(&inv.tags, false);
     assert_eq!(views(&st.windows[0].state), (None, None));
 }
+
+/// The rows of the tag browsed, indented by their depth: `+` or `-` and the
+/// tag for a cluster (and its count), `*` before another row of an item.
+fn rows(st: &InventoryUi) -> Vec<String> {
+    let clusters = st.view.clusters.as_ref().expect("a tag is browsed");
+    st.result_tree
+        .rows
+        .iter()
+        .map(|row| {
+            let text = match row.kind {
+                view::RowKind::Cluster(index) => {
+                    let cluster = clusters.get(index).unwrap();
+                    format!("{}{} {}", if row.open { '-' } else { '+' }, cluster.path.leaf(), cluster.count)
+                }
+                view::RowKind::Entry => row.id.as_u128().to_string(),
+                view::RowKind::Proxy(_) => format!("*{}", row.id.as_u128()),
+            };
+            format!("{}{text}", " ".repeat(row.depth))
+        })
+        .collect()
+}
+
+fn order(st: &InventoryUi) -> Vec<u128> {
+    st.result_tree.order.iter().map(|id| id.as_u128()).collect()
+}
+
+fn list(inv: &Inventory, st: &mut InventoryUi) {
+    listed(inv, st);
+    prepare_result_tree(st, inv, inv.root);
+}
+
+fn assign(inv: &mut Inventory, items: &[u128], tag: &str) {
+    let items = items.iter().filter_map(|n| tags::snapshot(inv, id(*n))).collect();
+    inv.tags.apply(Change::Assign { items, tag: path(tag) }).unwrap();
+}
+
+/// A few items named so that they sort by number, tagged under `a`.
+fn clustered() -> (Inventory, InventoryUi) {
+    let mut inv = Inventory {
+        root: id(1),
+        ..Default::default()
+    };
+    inv.created_folders(vec![aurora_net::inventory::InvFolder {
+        id: id(1),
+        type_default: 8,
+        ..Default::default()
+    }]);
+    inv.add_items(
+        (10..20)
+            .map(|n| InvItem {
+                id: id(n),
+                parent: id(1),
+                name: format!("item {n}"),
+                asset_type: 6,
+                inv_type: 6,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    assign(&mut inv, &[12, 11], "a.b");
+    assign(&mut inv, &[11, 13], "a.b.deep");
+    assign(&mut inv, &[12, 14], "a.c");
+    assign(&mut inv, &[15, 11], "a");
+    assign(&mut inv, &[16], "z");
+    inv.tags.apply(Change::Create { tag: path("a.empty") }).unwrap();
+    let mut st = browsing(&inv, "a");
+    list(&inv, &mut st);
+    (inv, st)
+}
+
+#[test]
+fn a_tag_browsed_lists_its_tags_then_its_items_each_under_all_its_tags() {
+    let (mut inv, mut st) = clustered();
+    assert_eq!(
+        rows(&st),
+        [
+            "-b 3", " -deep 2", "  11", "  13", " *11", " 12", "-c 2", " *12", " 14", "*11", "15"
+        ]
+    );
+    assert_eq!(order(&st), [11, 13, 12, 14, 15], "each item once");
+    assert_eq!(st.result_tree.row_of(id(14)), Some(8), "not its place in the order");
+    assert_eq!(st.result_tree.row_of(Uuid::nil()), None, "a cluster has no id");
+    assert!(!st.result_tree.folds(Uuid::nil()));
+
+    // the search box still narrows it, and an empty cluster goes
+    st.search = "14".into();
+    list(&inv, &mut st);
+    assert_eq!(rows(&st), ["-c 1", " 14"]);
+    st.search.clear();
+    // nothing browsed any more: the folders again
+    st.tag_view = None;
+    st.search = "14".into();
+    list(&inv, &mut st);
+    assert!(st.view.clusters.is_none());
+    assert!(st.result_tree.rows.iter().all(|row| row.kind == view::RowKind::Entry));
+    // a tag that is gone lists nothing
+    st.tag_view = Some(path("a"));
+    st.search.clear();
+    inv.tags.apply(Change::Delete { tag: path("a") }).unwrap();
+    list(&inv, &mut st);
+    assert!(rows(&st).is_empty());
+}
+
+#[test]
+fn closing_a_cluster_moves_an_items_place_to_the_next_one_in_sight() {
+    let (inv, mut st) = clustered();
+    st.selection = [11, 13].map(id).into();
+    st.selected = Some(id(13));
+    st.anchor = Some(id(13));
+    st.toggle_cluster(&path("a.b.deep"));
+    assert_eq!(rows(&st)[..4], ["-b 3", " +deep 2", " 11", " 12"]);
+    assert_eq!(st.selection, HashSet::from([id(11)]), "13 has no row left");
+    assert_eq!((st.selected, st.anchor), (None, None));
+    st.toggle_cluster(&path("a.b"));
+    assert_eq!(rows(&st), ["+b 3", "-c 2", " 12", " 14", "11", "15"]);
+    assert_eq!(st.selection, HashSet::from([id(11)]));
+
+    // a reveal opens the way to an item hidden, and to that one only
+    st.reveal = Some(id(12));
+    list(&inv, &mut st);
+    assert_eq!(rows(&st)[0], "+b 3", "12 is in sight under c");
+    st.reveal = Some(id(13));
+    list(&inv, &mut st);
+    assert_eq!(rows(&st)[..4], ["-b 3", " -deep 2", "  11", "  13"]);
+
+    // Collapse all, Expand all
+    st.reveal = None;
+    st.selection = [11, 14].map(id).into();
+    st.expand_all = Some(false);
+    list(&inv, &mut st);
+    assert_eq!(rows(&st), ["+b 3", "+c 2", "11", "15"]);
+    assert_eq!(st.selection, HashSet::from([id(11)]));
+    st.expand_all = Some(true);
+    list(&inv, &mut st);
+    assert_eq!(st.result_tree.rows.len(), 11);
+}
+
+#[test]
+fn a_closed_cluster_follows_a_rename_and_another_tag_starts_at_the_top() {
+    let (mut inv, mut st) = clustered();
+    st.toggle_cluster(&path("a.b"));
+    st.scroll_restore = None;
+    inv.tags
+        .apply(Change::Rename {
+            tag: path("a"),
+            to: path("n"),
+        })
+        .unwrap();
+    st.rename_tag(&path("a"), &path("n"));
+    list(&inv, &mut st);
+    assert_eq!(rows(&st)[..2], ["+b 3", "-c 2"]);
+    assert_eq!(st.scroll_restore, None, "the same tag keeps its place");
+    st.tag_view = Some(path("n.b"));
+    list(&inv, &mut st);
+    assert!(st.scroll_restore.is_some());
+    assert_eq!(rows(&st), ["-deep 2", " 11", " 13", "*11", "12"]);
+}

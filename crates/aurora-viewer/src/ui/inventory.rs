@@ -2346,6 +2346,7 @@ impl InventoryUi {
             filters.rename_tag(from, to);
         }
         let views = self.tab_filters.iter_mut().map(|tab| &mut tab.tag_view);
+        self.result_tree.rename_tag(from, to);
         for tag in views.chain([&mut self.tag_view, &mut self.tag_shown]).flatten() {
             if let Some(renamed) = tag.renamed(from, to) {
                 *tag = renamed;
@@ -2422,6 +2423,33 @@ impl InventoryUi {
     }
 
     fn select(&mut self, ui: &egui::Ui, id: Uuid, secondary: bool) {
+        self.select_row(ui, id, secondary, false);
+    }
+
+    /// Opens or closes a tag's cluster. The items left with no row are
+    /// deselected; those still under another tag stay.
+    fn toggle_cluster(&mut self, path: &TagPath) {
+        let before = std::mem::take(&mut self.result_tree.order);
+        self.result_tree.toggle_tag(path);
+        self.result_tree.refresh(&self.view);
+        self.result_width = 0.0;
+        self.deselect_hidden(&before);
+    }
+
+    /// Deselects what the result tree listed `before` and no longer does.
+    fn deselect_hidden(&mut self, before: &[Uuid]) {
+        let shown: HashSet<Uuid> = self.result_tree.order.iter().copied().collect();
+        for id in before.iter().filter(|id| !shown.contains(id)) {
+            self.selection.remove(id);
+            for place in [&mut self.selected, &mut self.anchor, &mut self.focus] {
+                place.take_if(|place| *place == *id);
+            }
+        }
+    }
+
+    /// [`Self::select`] from a row that may be a `proxy`, which has no place
+    /// in the order: Shift with it does as Ctrl.
+    fn select_row(&mut self, ui: &egui::Ui, id: Uuid, secondary: bool, proxy: bool) {
         // the user's own choice, even of the row already selected: a copied
         // folder still waiting is not selected over it (`PendingSelect`)
         self.drop_copied();
@@ -2432,7 +2460,10 @@ impl InventoryUi {
             self.selected = Some(id);
             return;
         }
-        let mods = ui.input(|i| i.modifiers);
+        let mut mods = ui.input(|i| i.modifiers);
+        if proxy && mods.shift {
+            mods = egui::Modifiers::COMMAND;
+        }
         if mods.shift && !secondary {
             let order = if self.result_view() {
                 &self.result_tree.order
@@ -2768,26 +2799,29 @@ fn item_row(
     icons: &Icons,
     inv: &Inventory,
     id: &Uuid,
+    proxy: bool,
     st: &mut InventoryUi,
     prefs: &mut InventoryPreferences,
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
     if st.aurora.is_some() {
-        aurora::rows::item(ui, p, icons, inv, *id, st, prefs, facts, actions);
+        aurora::rows::item(ui, p, icons, inv, *id, proxy, st, prefs, facts, actions);
         return;
     }
     tree_spacing(ui);
     let Some(it) = inv.items.get(id) else {
         return;
     };
-    st.visible.push(*id);
+    if !proxy {
+        st.visible.push(*id);
+    }
     ui.horizontal(|ui| {
         let opacity = ui.opacity();
-        ui.multiply_opacity(clipboard::opacity(inv, st, *id));
+        ui.multiply_opacity(clipboard::opacity(inv, st, *id) * if proxy { aurora::rows::PROXY_OPACITY } else { 1.0 });
         ui.spacing_mut().item_spacing.x = 4.0;
         resolved_item_type_icon(ui, icons, inv, it, p);
-        if rename_row(ui, p, inv, *id, st, actions) {
+        if !proxy && rename_row(ui, p, inv, *id, st, actions) {
             return;
         }
         let worn = facts.worn_label(inv, *id);
@@ -2831,12 +2865,14 @@ fn item_row(
             })
             .inner;
         ui.set_opacity(opacity);
-        item_response(ui, p, inv, it, r, permissions, st, prefs, facts, actions);
+        item_response(ui, p, inv, it, r, permissions, proxy, st, prefs, facts, actions);
     });
 }
 
 /// What an item's row does, whichever window draws it: drag and drop, its
-/// tooltip, selection, double-click and right-click menu.
+/// tooltip, selection, double-click and right-click menu. A `proxy`
+/// (`view::RowKind::Proxy`) leaves the tooltip and all that needs the
+/// item's one place to its first row.
 #[allow(clippy::too_many_arguments)]
 fn item_response(
     ui: &mut egui::Ui,
@@ -2845,6 +2881,7 @@ fn item_response(
     it: &aurora_net::inventory::InvItem,
     r: egui::Response,
     permissions: Option<permissions::Permissions>,
+    proxy: bool,
     st: &mut InventoryUi,
     prefs: &mut InventoryPreferences,
     facts: &Facts,
@@ -2853,8 +2890,15 @@ fn item_response(
     let id = it.id;
     // One response handles clicks and dragging; a separate drag-source
     // interaction overlay used to consume secondary clicks on the label.
-    drag::source(ui, &r, it.id, false, st);
-    clipboard::demo_row(&r, st, it.id);
+    if proxy {
+        drag::pick_up(ui, &r, it.id, false, st);
+    } else {
+        drag::source(ui, &r, it.id, false, st);
+        clipboard::demo_row(&r, st, it.id);
+        super::widgets::demo::rez_row(&r, it.id);
+        super::widgets::demo::worn_row(&r, it.id);
+        st.hover.record(&r, id, permissions);
+    }
     task_drop::target(ui, p, &r, inv, it.parent, actions);
     // An item's row takes a drop for the folder holding it, as Firestorm's
     // LLFolderViewItem::handleDragAndDrop hands it to mParentFolder
@@ -2862,18 +2906,17 @@ fn item_response(
     // or the one above it in a tree. A drop from that same folder moves
     // nothing and is refused (`drag::changes`).
     drag::target(ui, p, &r, inv, it.parent, st, prefs, facts, actions);
-    super::widgets::demo::rez_row(&r, it.id);
-    super::widgets::demo::worn_row(&r, it.id);
-    st.hover.record(&r, id, permissions);
     // A drop that stayed within egui's click distance is no click: the
     // dragged selection stays selected.
     let click = (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked();
     row_click_sound(&r, click, st.selection.contains(&id));
     if click {
-        st.select(ui, id, r.secondary_clicked());
+        st.select_row(ui, id, r.secondary_clicked(), proxy);
         reveal_clicked_row(ui, &r, st, id);
     }
-    revealed_row(ui, &r, st, it.id);
+    if !proxy {
+        revealed_row(ui, &r, st, it.id);
+    }
     if r.double_clicked() {
         context::double_click(inv, id, st, prefs, facts, actions);
     }
@@ -3084,10 +3127,14 @@ fn folder_window_contents(
 use tree::spacing as tree_spacing;
 
 fn prepare_result_tree(st: &mut InventoryUi, inv: &Inventory, root: Uuid) {
+    let mut collapsed = Vec::new();
     if let Some(open) = st.expand_all.take() {
         st.result_tree.set_all(&st.view, root, st.tab, open);
         if !open {
             st.scroll_restore = Some(rows::top_after_collapse(st));
+            if st.tag_view.is_some() {
+                collapsed.clone_from(&st.result_tree.order);
+            }
         }
     }
     // Another tag, or none any more: from the top.
@@ -3103,7 +3150,7 @@ fn prepare_result_tree(st: &mut InventoryUi, inv: &Inventory, root: Uuid) {
     if let Some(id) = st.reveal
         && (!st.pending_select.as_ref().is_some_and(|pending| pending.id == id) || st.view.lists(inv, root, id))
     {
-        st.result_tree.reveal(inv, id, st.tab);
+        st.result_tree.reveal(&st.view, inv, id, st.tab);
     }
     if st.result_tree.prepare(
         &st.view,
@@ -3113,6 +3160,8 @@ fn prepare_result_tree(st: &mut InventoryUi, inv: &Inventory, root: Uuid) {
     ) {
         st.result_width = 0.0;
     }
+    // as closing one cluster does
+    st.deselect_hidden(&collapsed);
 }
 
 // LLFolderView::arrange/reshape (indra/llui/llfolderview.cpp): long labels
@@ -3400,25 +3449,20 @@ fn search_scroll(
     if navigated {
         st.scroll_hold = None;
     }
-    if navigated && let Some(index) = st.selected.and_then(|id| st.result_tree.order.iter().position(|row| *row == id)) {
+    if navigated && let Some(index) = st.selected.and_then(|id| st.result_tree.row_of(id)) {
         let pitch = row_height + ui.spacing().item_spacing.y;
         scroll = scroll.vertical_scroll_offset(keyboard::scroll_offset(st, index, row_height, pitch, height));
     }
     let pitch = row_height + ui.spacing().item_spacing.y;
     let room = list_room(st, height);
     let end = list_end(0..total, pitch, ui.spacing().item_spacing.y, room);
-    if let Some(index) = st.reveal.and_then(|id| st.result_tree.order.iter().position(|row| *row == id)) {
+    if let Some(index) = st.reveal.and_then(|id| st.result_tree.row_of(id)) {
         scroll = scroll.vertical_scroll_offset((index as f32 * pitch - room / 2.0).clamp(0.0, end));
     }
     // a restored place, the keys and a reveal set the offset first; a
     // place only held through an update gives way (`held_place`)
     let stamp = st.result_tree.stamp();
-    let pinned = pin_copied_folder(
-        st,
-        stamp,
-        |st, id| st.result_tree.order.iter().position(|row| *row == id),
-        (pitch, row_height),
-    );
+    let pinned = pin_copied_folder(st, stamp, |st, id| st.result_tree.row_of(id), (pitch, row_height));
     if let Some(offset) = pinned.filter(|_| (!restored || held) && !navigated) {
         st.scroll_hold = None;
         scroll = scroll.vertical_scroll_offset(offset.min(end));
@@ -3432,9 +3476,41 @@ fn search_scroll(
             );
         })
     } else {
-        scroll.show_rows(ui, row_height, total, |ui, range| {
+        // As the plain tree (`rows::scroll`): ScrollArea::show_rows, with the
+        // renamed row added when out of sight so that its field keeps the
+        // keyboard.
+        scroll.show_viewport(ui, |ui, viewport| {
+            ui.set_height((pitch * total as f32 - ui.spacing().item_spacing.y).max(0.0));
             ui.set_min_width(st.result_width);
-            search_rows(ui, p, icons, inv, st, prefs, facts, actions, range);
+            let origin = ui.max_rect().min;
+            let first = ((viewport.min.y / pitch).floor().max(0.0) as usize).min(total);
+            let last = ((viewport.max.y / pitch).ceil().max(0.0) as usize + 1).min(total);
+            let x_range = ui.max_rect().x_range();
+            let rect = |range: &std::ops::Range<usize>| {
+                egui::Rect::from_x_y_ranges(x_range, origin.y + range.start as f32 * pitch..=origin.y + range.end as f32 * pitch)
+            };
+            let range = first..last;
+            // (a cluster closed by its header lists fewer rows from there on)
+            let renamed = st
+                .rename
+                .as_ref()
+                .map(|edit| edit.id)
+                .or_else(|| {
+                    st.selected
+                        .filter(|_| st.rename.is_none() && ui.input(|i| i.key_pressed(egui::Key::F2)))
+                })
+                .and_then(|id| st.result_tree.row_of(id))
+                .filter(|index| !range.contains(index));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect(&range)), |ui| {
+                ui.skip_ahead_auto_ids(first);
+                search_rows(ui, p, icons, inv, st, prefs, facts, actions, range);
+            });
+            if let Some(index) = renamed.filter(|index| *index < st.result_tree.rows.len()) {
+                let one = index..index + 1;
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect(&one)), |ui| {
+                    search_rows(ui, p, icons, inv, st, prefs, facts, actions, one);
+                });
+            }
             ui.set_min_width(st.result_width);
         })
     };
@@ -3465,6 +3541,27 @@ fn search_rows(
         // Measure only viewport rows. Retain their natural width while scrolling
         // vertically, so the horizontal range doesn't vanish with a long label.
         // A rebuilt tree clears it; the viewport width itself is never retained.
+        if let view::RowKind::Cluster(index) = row.kind {
+            let Some(cluster) = st.view.clusters.as_ref().and_then(|clusters| clusters.get(index)) else {
+                continue;
+            };
+            let indent = row.depth.min(24) as f32 * ui.spacing().indent;
+            if st.aurora.is_none() {
+                st.result_width = st.result_width.max(indent + aurora::rows::cluster_width(ui, p, cluster));
+            }
+            let clicked = ui
+                .horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(indent);
+                    aurora::rows::cluster_header(ui, p, cluster, row.open, row_height)
+                })
+                .inner;
+            if clicked {
+                let path = cluster.path.clone();
+                st.toggle_cluster(&path);
+            }
+            continue;
+        }
         if st.aurora.is_none() {
             let width = row_width(
                 ui,
@@ -3483,6 +3580,14 @@ fn search_rows(
         // the top, so the row is as tall as it. Centred here, a row that starts
         // at the theme's interact height sits lower and grows past `row_height`.
         let legacy = st.aurora.is_none();
+        // the ids of another row of an item are not those of its first one
+        let salt = match row.kind {
+            view::RowKind::Proxy(index) => {
+                let cluster = st.view.clusters.as_ref().and_then(|clusters| clusters.get(index));
+                Some(("inventory_proxy", cluster.map(|cluster| cluster.path.as_str().to_owned()), row.id))
+            }
+            _ => None,
+        };
         let draw = |ui: &mut egui::Ui| {
             ui.set_min_height(row_height);
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -3494,13 +3599,20 @@ fn search_rows(
                     st.result_tree.toggle(row.id, st.tab);
                 }
             } else {
-                item_row(ui, p, icons, inv, &row.id, st, prefs, facts, actions);
+                let proxy = matches!(row.kind, view::RowKind::Proxy(_));
+                item_row(ui, p, icons, inv, &row.id, proxy, st, prefs, facts, actions);
             }
         };
-        if legacy {
-            ui.horizontal_top(draw);
-        } else {
-            ui.horizontal(draw);
+        let row_ui = |ui: &mut egui::Ui| {
+            if legacy {
+                ui.horizontal_top(draw);
+            } else {
+                ui.horizontal(draw);
+            }
+        };
+        match salt {
+            Some(salt) => ui.push_id(salt, row_ui).inner,
+            None => row_ui(ui),
         }
     }
 }
@@ -10770,6 +10882,7 @@ mod tests {
                     &Icons::default(),
                     inv,
                     &Uuid::from_u128(8100),
+                    false,
                     state,
                     &mut InventoryPreferences::default(),
                     &Facts {
@@ -10906,6 +11019,7 @@ mod tests {
                     &Icons::default(),
                     inv,
                     &Uuid::from_u128(8100),
+                    false,
                     state,
                     &mut InventoryPreferences::default(),
                     &Facts {

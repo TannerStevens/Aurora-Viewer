@@ -869,6 +869,8 @@ fn explorer_list(
 mod tests {
     use super::*;
 
+    mod tag_view;
+
     #[test]
     fn the_status_line_reports_folders_that_could_not_be_loaded() {
         let mut h = Harness::new(800.0);

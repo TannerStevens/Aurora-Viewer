@@ -81,7 +81,7 @@ impl Picker {
             self.initialized = true;
         }
         if let Some(item) = self.reveal.take() {
-            self.tree.reveal(inv, item, 0);
+            self.tree.reveal(&self.view, inv, item, 0);
         }
         let prefs = InventoryPreferences {
             sort: view::picker_sort(ctx),

@@ -1,0 +1,147 @@
+//! A tag browsed, in real frames: its clusters, the rows of an item under
+//! several tags, and what they answer to.
+
+use super::*;
+use crate::world::inventory::tags::{Change, TagPath, snapshot};
+
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+fn path(tag: &str) -> TagPath {
+    TagPath::parse(tag).unwrap()
+}
+
+/// The inventory `width` wide on the demo's tag `object`: 8109 is under
+/// `object.no-copy`, then again under `object.prim`.
+fn browsing(width: f32) -> Harness {
+    let mut h = Harness::new(width);
+    crate::world::inventory::demo::seed_tags(&mut h.inv);
+    h.frames(2);
+    tags::browse(&h.inv, &mut h.st, &h.prefs, &path("object"));
+    h.frames(4);
+    h
+}
+
+fn cluster(h: &Harness, tag: &str) -> Rect {
+    let key = egui::Id::unique(("inventory_tag_cluster", tag.to_owned()));
+    h.ctx.data(|data| data.get_temp(key)).unwrap_or_else(|| panic!("{tag} is drawn"))
+}
+
+/// Where the second row of `item` is drawn.
+fn proxy(h: &Harness, item: u128) -> Rect {
+    let tree = &h.st.result_tree;
+    let at = |row: usize| tree.rows[row].id;
+    let entry = tree.row_of(id(item)).expect("listed");
+    let second = (entry + 1..tree.rows.len()).find(|row| at(*row) == id(item)).expect("a second row");
+    let first = h.row(item);
+    // the rows are one height apart, whatever they are
+    let header = cluster(h, "object.no-copy");
+    let pitch = first.top() - header.top();
+    first.translate(egui::vec2(0.0, pitch * (second - entry) as f32))
+}
+
+/// Over a row's name, which carries it and is clicked at every width.
+fn name(row: Rect) -> egui::Pos2 {
+    egui::pos2(row.left() + 40.0, row.center().y)
+}
+
+#[test]
+fn a_cluster_opens_and_closes_by_its_header() {
+    for width in [420.0, 800.0, WIDE_SIZE] {
+        let mut h = browsing(width);
+        let rows = h.st.result_tree.rows.len();
+        let entry = h.row(8109);
+        let second = proxy(&h, 8109);
+        assert!(second.top() > entry.bottom());
+        let header = cluster(&h, "object.no-copy");
+        h.click(header.center(), Default::default());
+        assert_eq!(h.st.result_tree.rows.len(), rows - 1, "at {width} px");
+        assert_eq!(
+            h.st.result_tree.row_of(id(8109)).map(|row| h.st.result_tree.rows[row].depth),
+            Some(1)
+        );
+        assert!(
+            h.row(8109).top() > cluster(&h, "object.prim").top(),
+            "its place is under its other tag"
+        );
+        let header = cluster(&h, "object.no-copy");
+        h.click(header.center(), Default::default());
+        assert_eq!(h.st.result_tree.rows.len(), rows);
+    }
+}
+
+#[test]
+fn a_second_row_of_an_item_acts_on_the_item() {
+    for width in [420.0, WIDE_SIZE] {
+        let mut h = browsing(width);
+        let second = name(proxy(&h, 8109));
+        h.click(second, Default::default());
+        assert_eq!((h.st.selected, h.st.selection.len()), (Some(id(8109)), 1), "at {width} px");
+        // Shift does as Ctrl: no range from a row with no place in the order
+        let other = name(h.row(8110));
+        h.click(other, Default::default());
+        h.click(second, egui::Modifiers::SHIFT);
+        assert_eq!(h.st.selection, HashSet::from([id(8109), id(8110)]));
+        h.click(second, egui::Modifiers::SHIFT);
+        assert_eq!(h.st.selection, HashSet::from([id(8110)]));
+        // it is carried like the first
+        h.click(second, Default::default());
+        assert!(press_and_move(&mut h, second, second - egui::vec2(0.0, 30.0)));
+    }
+}
+
+/// Renaming from a second row, or with F2, happens in the item's first row,
+/// brought in sight.
+#[test]
+fn a_rename_from_a_second_row_is_in_the_first_one() {
+    let mut h = browsing(WIDE_SIZE);
+    // enough items between the two for the first to leave the view
+    let mut items = Vec::new();
+    for n in 0..60u128 {
+        let mut item = h.inv.items[&id(8109)].clone();
+        item.id = id(9_000 + n);
+        item.name = format!("Between {n:02}");
+        items.push(item);
+    }
+    h.inv.add_items(items);
+    let items = (0..60).filter_map(|n| snapshot(&h.inv, id(9_000 + n))).collect();
+    h.inv
+        .tags
+        .apply(Change::Assign {
+            items,
+            tag: path("object.no-transfer"),
+        })
+        .unwrap();
+    h.frames(3);
+    let pitch = h.row(8109).top() - cluster(&h, "object.no-copy").top();
+    h.run(vec![
+        egui::Event::PointerMoved(h.row(8109).center()),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -pitch * 30.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Default::default(),
+        },
+    ]);
+    h.frames(60);
+    assert!(!h.st.visible.contains(&id(8109)), "its first row is out of sight");
+    // as a click on the second row, then F2
+    h.st.selected = Some(id(8109));
+    h.st.selection = [id(8109)].into();
+    clipboard::return_focus(&h.ctx, &mut h.st);
+    h.frames(4);
+    h.run(vec![egui::Event::Key {
+        key: egui::Key::F2,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+    // (the scroll to it is animated)
+    h.frames(60);
+    assert_eq!(h.st.rename.as_ref().map(|edit| edit.id), Some(id(8109)));
+    let (offset, _) = h.st.list_viewport.unwrap();
+    assert!(offset < pitch * 3.0, "brought in sight: {offset}");
+}

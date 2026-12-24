@@ -526,6 +526,7 @@ mod tests {
         st.result_tree.order = vec![id(10), id(11), id(12)];
         st.result_tree.rows = [(10, true), (11, true), (12, false)]
             .map(|(n, folder)| view::TreeRow {
+                kind: view::RowKind::Entry,
                 id: id(n),
                 depth: 0,
                 folder,

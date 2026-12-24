@@ -1145,6 +1145,8 @@ pub struct ViewCache {
     /// With Always show folders, the folders that hold a matching item: the
     /// others it lists start closed (`TreeState::prepare`).
     holding: Option<IdSet>,
+    /// The results by tag, while one is browsed.
+    pub clusters: Option<Clustered>,
 }
 
 impl ViewCache {
@@ -2083,6 +2085,16 @@ impl ViewCache {
             })
             .map(|e| e.id)
             .collect();
+        if let (Some(path), Some(browsed)) = (tag, &browsed) {
+            // The items under their tags, not under their folders.
+            self.clusters = Some(Clustered::new(inv, path, browsed, &self.results));
+            self.holding = None;
+            self.result_children.clear();
+            self.revision = self.revision.wrapping_add(1);
+            self.query = Some(query);
+            return;
+        }
+        self.clusters = None;
         // Keep the Marketplace container even when it is empty or filtered.
         // These are presentation parents only; server membership stays intact.
         let inbox = received.then(|| rules::system(inv, 50)).flatten();
@@ -2113,7 +2125,7 @@ impl ViewCache {
         // (indra/newview/llinventoryfunctions.cpp), a folder with no matching
         // item below it is shown closed, the folders of the matches open.
         // Advanced search keeps its own folder rules.
-        self.holding = (filters.always_folders && smart.is_none() && tag.is_none()).then(|| {
+        self.holding = (filters.always_folders && smart.is_none()).then(|| {
             let mut holding = IdSet::default();
             for id in self.results.iter().filter(|id| !self.folders.contains(*id)) {
                 let mut parent = rules::parent(inv, *id);
@@ -2180,15 +2192,115 @@ impl ViewCache {
     }
 
     /// Whether the result tree lists `id`: under its parent, or at the top
-    /// (`root`, where Favorites' flat list and Received Items put theirs).
+    /// (`root`, where Favorites' flat list and Received Items put theirs),
+    /// or under a tag browsed.
     pub fn lists(&self, inv: &Inventory, root: Uuid, id: Uuid) -> bool {
+        if self.clusters.is_some() {
+            return self.results.contains(&id);
+        }
         let under = |parent: Uuid| self.result_children.get(&parent).is_some_and(|children| children.contains(&id));
         rules::parent(inv, id).is_some_and(under) || under(root)
     }
 }
 
+/// A tag under the one browsed, with the results it holds.
+pub struct Cluster {
+    pub path: TagPath,
+    pub depth: usize,
+    /// The results tagged exactly so, in the list's order.
+    items: Vec<Uuid>,
+    /// The tags under it that hold results, by name.
+    children: Vec<u32>,
+    /// The results it and the tags under it hold, each once.
+    pub count: usize,
+}
+
+/// The results of a tag browsed: a cluster for each tag under it, tags
+/// inside tags, those with no result left out. An item is in the cluster of
+/// every tag it has. Aurora's own, no Legacy Viewer source.
+pub struct Clustered {
+    tag: TagPath,
+    /// A tag before the ones under it.
+    list: Vec<Cluster>,
+    top: Vec<u32>,
+    /// The results tagged with the browsed tag itself.
+    own: Vec<Uuid>,
+}
+
+impl Clustered {
+    fn new(inv: &Inventory, tag: &TagPath, browsed: &HashSet<TagId>, results: &[Uuid]) -> Self {
+        let mut items: HashMap<TagId, Vec<Uuid>> = HashMap::new();
+        for id in results {
+            let Some(subject) = tags::subject(inv, *id) else { continue };
+            for tag in inv.tags.of(subject).iter().filter(|tag| browsed.contains(tag)) {
+                items.entry(*tag).or_default().push(*id);
+            }
+        }
+        let mut clustered = Clustered {
+            tag: tag.clone(),
+            list: Vec::new(),
+            top: Vec::new(),
+            own: Vec::new(),
+        };
+        if let Some(root) = inv.tags.find(tag) {
+            clustered.own = items.remove(&root).unwrap_or_default();
+            for child in inv.tags.children(root) {
+                if let Some((index, _)) = clustered.add(inv, *child, 0, &mut items) {
+                    clustered.top.push(index);
+                }
+            }
+        }
+        clustered
+    }
+
+    /// `tag`'s cluster, as deep as a path has segments (`MAX_SEGMENTS`), and
+    /// the results in it; None when it has none.
+    fn add(&mut self, inv: &Inventory, tag: TagId, depth: usize, items: &mut HashMap<TagId, Vec<Uuid>>) -> Option<(u32, HashSet<Uuid>)> {
+        let index = self.list.len();
+        self.list.push(Cluster {
+            path: inv.tags.path(tag).clone(),
+            depth,
+            items: items.remove(&tag).unwrap_or_default(),
+            children: Vec::new(),
+            count: 0,
+        });
+        let mut held: HashSet<Uuid> = self.list[index].items.iter().copied().collect();
+        for child in inv.tags.children(tag) {
+            if let Some((child, below)) = self.add(inv, *child, depth + 1, items) {
+                self.list[index].children.push(child);
+                held.extend(below);
+            }
+        }
+        if held.is_empty() {
+            // (nothing was kept after it)
+            self.list.truncate(index);
+            return None;
+        }
+        self.list[index].count = held.len();
+        Some((index as u32, held))
+    }
+
+    pub fn get(&self, index: u32) -> Option<&Cluster> {
+        self.list.get(index as usize)
+    }
+}
+
+/// What a row of the result tree stands for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowKind {
+    /// A folder or an item: the row the keys, the selection's range and the
+    /// renaming follow.
+    #[default]
+    Entry,
+    /// A tag's header (`Clustered::get`); the row has no id.
+    Cluster(u32),
+    /// An item listed above already, under another of its tags.
+    Proxy(u32),
+}
+
 #[derive(Clone, Copy)]
 pub struct TreeRow {
+    pub kind: RowKind,
     pub id: Uuid,
     pub depth: usize,
     pub folder: bool,
@@ -2218,10 +2330,128 @@ pub struct TreeState {
     /// closed because no matching item was below them.
     seen: [HashSet<Uuid>; 5],
     hollow_closed: [HashSet<Uuid>; 5],
+    /// The tags whose cluster is closed, on every tab.
+    closed_tags: HashSet<TagPath>,
+    /// What `prepare` listed last (`refresh`).
+    listed: (Uuid, usize, bool),
     pub rows: Vec<TreeRow>,
+    /// The ids of the `RowKind::Entry` rows. In a tag browsed it has fewer
+    /// entries than `rows`: a row's place is `row_of`, never a place here.
     pub order: Vec<Uuid>,
 }
 impl TreeState {
+    /// The row of a folder or an item, the first of an item listed under
+    /// several tags.
+    pub fn row_of(&self, id: Uuid) -> Option<usize> {
+        self.rows.iter().position(|row| row.id == id && row.kind == RowKind::Entry)
+    }
+
+    /// The rows of `clusters`: a tag's clusters, then its items. An item's
+    /// first row in sight is its entry, so that closing the cluster it is in
+    /// makes an entry of the next one.
+    fn place(&mut self, clusters: &Clustered) {
+        enum Step {
+            Tag(u32),
+            Items(Option<u32>),
+        }
+        let mut todo = vec![Step::Items(None)];
+        todo.extend(clusters.top.iter().rev().map(|tag| Step::Tag(*tag)));
+        let mut placed = HashSet::new();
+        while let Some(step) = todo.pop() {
+            match step {
+                Step::Tag(index) => {
+                    let Some(cluster) = clusters.get(index) else { continue };
+                    let open = !self.closed_tags.contains(&cluster.path);
+                    self.rows.push(TreeRow {
+                        kind: RowKind::Cluster(index),
+                        id: Uuid::nil(),
+                        depth: cluster.depth,
+                        folder: false,
+                        open,
+                        branches: true,
+                    });
+                    if open {
+                        todo.push(Step::Items(Some(index)));
+                        todo.extend(cluster.children.iter().rev().map(|tag| Step::Tag(*tag)));
+                    }
+                }
+                Step::Items(index) => {
+                    let cluster = index.and_then(|index| clusters.get(index));
+                    let (items, depth) = cluster.map_or((&clusters.own, 0), |cluster| (&cluster.items, cluster.depth + 1));
+                    for id in items {
+                        let first = placed.insert(*id);
+                        if first {
+                            self.order.push(*id);
+                        }
+                        self.rows.push(TreeRow {
+                            // (the browsed tag's own items come last)
+                            kind: if first {
+                                RowKind::Entry
+                            } else {
+                                RowKind::Proxy(index.unwrap_or(u32::MAX))
+                            },
+                            id: *id,
+                            depth,
+                            folder: false,
+                            open: false,
+                            branches: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lists the rows again after a change of what is open, for what
+    /// `prepare` listed last.
+    pub fn refresh(&mut self, view: &ViewCache) {
+        let (root, tab, show_root) = self.listed;
+        self.prepare(view, root, tab, show_root);
+    }
+
+    pub fn toggle_tag(&mut self, path: &TagPath) {
+        if !self.closed_tags.remove(path) {
+            self.closed_tags.insert(path.clone());
+        }
+        self.key = None;
+    }
+
+    /// The closed clusters follow a renamed tag.
+    pub fn rename_tag(&mut self, from: &TagPath, to: &TagPath) {
+        self.closed_tags = std::mem::take(&mut self.closed_tags)
+            .into_iter()
+            .map(|path| path.renamed(from, to).unwrap_or(path))
+            .collect();
+        self.key = None;
+    }
+
+    /// Opens the clusters of `id`'s first place, unless a place of it is in
+    /// sight.
+    fn reveal_tagged(&mut self, clusters: &Clustered, id: Uuid) {
+        if clusters.own.contains(&id) {
+            return;
+        }
+        // the clusters around a place, the browsed tag left out
+        let around = |cluster: &Cluster| {
+            let root = clusters.tag.clone();
+            std::iter::successors(Some(cluster.path.clone()), TagPath::parent)
+                .take_while(move |path| *path != root)
+                .collect::<Vec<_>>()
+        };
+        let mut first = None;
+        for cluster in clusters.list.iter().filter(|cluster| cluster.items.contains(&id)) {
+            let around = around(cluster);
+            if !around.iter().any(|path| self.closed_tags.contains(path)) {
+                return;
+            }
+            first.get_or_insert(around);
+        }
+        for path in first.into_iter().flatten() {
+            self.closed_tags.remove(&path);
+            self.key = None;
+        }
+    }
+
     pub fn collapse_folders(&mut self, folders: impl IntoIterator<Item = Uuid>, tab: usize) {
         self.closed[tab.min(4)].extend(folders);
         self.key = None;
@@ -2253,8 +2483,14 @@ impl TreeState {
             return false;
         }
         self.stamp = rebuild_stamp();
+        self.listed = (root, tab, show_root);
         self.rows.clear();
         self.order.clear();
+        if let Some(clusters) = &view.clusters {
+            self.place(clusters);
+            self.key = Some(key);
+            return true;
+        }
         let mut todo = vec![(root, 0)];
         let mut seen = HashSet::new();
         while let Some((id, depth)) = todo.pop() {
@@ -2282,6 +2518,7 @@ impl TreeState {
             let open = branches && !self.closed[tab].contains(&id);
             if id != root || show_root {
                 self.rows.push(TreeRow {
+                    kind: RowKind::Entry,
                     id,
                     depth,
                     folder,
@@ -2316,7 +2553,9 @@ impl TreeState {
 
     /// Whether the folder's row is listed with a caret.
     pub fn folds(&self, id: Uuid) -> bool {
-        self.rows.iter().any(|row| row.id == id && row.branches)
+        self.rows
+            .iter()
+            .any(|row| row.id == id && row.kind == RowKind::Entry && row.branches)
     }
 
     pub fn set_open(&mut self, id: Uuid, tab: usize, open: bool) {
@@ -2333,7 +2572,11 @@ impl TreeState {
         self.key = None;
     }
 
-    pub fn reveal(&mut self, inv: &Inventory, id: Uuid, tab: usize) {
+    pub fn reveal(&mut self, view: &ViewCache, inv: &Inventory, id: Uuid, tab: usize) {
+        if let Some(clusters) = &view.clusters {
+            self.reveal_tagged(clusters, id);
+            return;
+        }
         let closed = &mut self.closed[tab.min(4)];
         let mut parent = rules::parent(inv, id);
         let mut seen = HashSet::new();
@@ -2351,6 +2594,17 @@ impl TreeState {
     }
 
     pub fn set_all(&mut self, view: &ViewCache, root: Uuid, tab: usize, open: bool) {
+        if let Some(clusters) = &view.clusters {
+            for cluster in &clusters.list {
+                if open {
+                    self.closed_tags.remove(&cluster.path);
+                } else {
+                    self.closed_tags.insert(cluster.path.clone());
+                }
+            }
+            self.key = None;
+            return;
+        }
         // Expand all or Collapse all is the user's choice for every folder.
         self.hollow_closed[tab.min(4)].clear();
         let closed = &mut self.closed[tab.min(4)];
@@ -3696,7 +3950,7 @@ mod tests {
         tree.toggle(id(2), 0);
         tree.prepare(&view, inv.root, 0, true);
         assert_eq!(tree.order, [id(1), id(2), id(7)]);
-        tree.reveal(&inv, id(20), 0);
+        tree.reveal(&view, &inv, id(20), 0);
         tree.prepare(&view, inv.root, 0, true);
         assert!(tree.order.contains(&id(20)));
         tree.prepare(&view, id(2), 0, false);

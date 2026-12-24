@@ -20,7 +20,7 @@
 //! with the Legacy Viewer's window.
 
 use super::super::permissions::{Permissions, Rights};
-use super::super::view::{COLUMNS, ColumnId};
+use super::super::view::{COLUMNS, Cluster, ColumnId};
 use super::super::*;
 use super::columns::{ColumnFit, Columns, GAP, PAD};
 use super::{Frame, Layout, rights};
@@ -36,6 +36,8 @@ const ICON: f32 = 16.0;
 const CARET: f32 = 14.0;
 const NAME: f32 = 13.0;
 const SMALL: f32 = 12.0;
+/// A second row of an item, under another of its tags.
+pub const PROXY_OPACITY: f32 = 0.6;
 
 /// The compact tree retains its inline rights; expanded views use a column.
 fn rights_in_name(frame: Frame) -> bool {
@@ -88,6 +90,7 @@ fn name_handle(
     frame: Frame,
     st: &mut InventoryUi,
     id: Uuid,
+    proxy: bool,
     rect: Rect,
     name_left: f32,
     name: &str,
@@ -109,7 +112,11 @@ fn name_handle(
     // click as well as drag: egui starts a drag-only widget's drag at the
     // press, which would take the click from the row above it
     let response = ui.interact(handle, ui.make_persistent_id(("inv_name_drag", id)), Sense::click_and_drag());
-    drag::source(ui, &response, id, folder, st);
+    if proxy {
+        drag::pick_up(ui, &response, id, folder, st);
+    } else {
+        drag::source(ui, &response, id, folder, st);
+    }
 }
 
 /// The keyboard's place when it is not the selection (Ctrl+↑/↓).
@@ -503,7 +510,9 @@ fn paint_columns(
     }
 }
 
-/// An item's row.
+/// An item's row; a `proxy` is another row of an item listed above
+/// (`view::RowKind::Proxy`), dimmed, without what belongs to the item's one
+/// place: the renaming, the keyboard's ring, the hover's buttons.
 #[allow(clippy::too_many_arguments)]
 pub(in super::super) fn item(
     ui: &mut egui::Ui,
@@ -511,6 +520,7 @@ pub(in super::super) fn item(
     icons: &Icons,
     inv: &Inventory,
     id: Uuid,
+    proxy: bool,
     st: &mut InventoryUi,
     prefs: &mut InventoryPreferences,
     facts: &Facts,
@@ -521,14 +531,20 @@ pub(in super::super) fn item(
     };
     let opacity = ui.opacity();
     ui.multiply_opacity(clipboard::opacity(inv, st, id));
-    st.visible.push(id);
     let (rect, full) = row_rects(ui);
-    st.note_row_rect(ui, id, rect);
+    if proxy {
+        ui.multiply_opacity(PROXY_OPACITY);
+    } else {
+        st.visible.push(id);
+        st.note_row_rect(ui, id, rect);
+    }
     let selected = st.selection.contains(&id);
     let cols = Columns::new(frame, full);
     #[cfg(test)]
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(egui::Id::unique(("inventory_row_columns", id)), cols));
+    if !proxy {
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(egui::Id::unique(("inventory_row_columns", id)), cols));
+    }
     let icon_center = Pos2::new(rect.left() + 4.0 + ICON / 2.0, rect.center().y);
     let name_left = icon_center.x + ICON / 2.0 + 8.0;
     let (icon_name, tint) = inventory_item_icon(inv, it, p);
@@ -536,29 +552,46 @@ pub(in super::super) fn item(
     let name_rect = Rect::from_x_y_ranges(name_left..=cols.name_end, rect.y_range().shrink(2.0));
     let mut field = ui.new_child(egui::UiBuilder::new().max_rect(name_rect).id_salt(("inventory_rename_row", id)));
     field.set_clip_rect(Rect::from_x_y_ranges(name_rect.x_range(), rect.y_range()).intersect(ui.clip_rect()));
-    if rename_row(&mut field, p, inv, id, st, actions) {
+    if !proxy && rename_row(&mut field, p, inv, id, st, actions) {
         background(ui, p, full, selected);
         paint_icon(ui, icons, icon_name, icon_center, tint);
         ui.advance_cursor_after_rect(rect);
         ui.set_opacity(opacity);
         return;
     }
-    name_handle(ui, frame, st, id, rect, name_left, &it.name, cols.name_end, false, true, selected);
+    name_handle(
+        ui,
+        frame,
+        st,
+        id,
+        proxy,
+        rect,
+        name_left,
+        &it.name,
+        cols.name_end,
+        false,
+        true,
+        selected,
+    );
     let r = ui.interact(rect, ui.make_persistent_id(("inv_item", id)), row_sense(frame, true, selected));
     ui.advance_cursor_after_rect(rect);
-    #[cfg(test)]
-    tests::record(ui, id, rect);
-    // the band notes the rows only while it is drawn
-    super::marquee::record(ui, st, id, rect);
-    if st.selected == Some(id) {
-        st.selected_rect = Some(rect);
+    if !proxy {
+        #[cfg(test)]
+        tests::record(ui, id, rect);
+        // the band notes the rows only while it is drawn
+        super::marquee::record(ui, st, id, rect);
+        if st.selected == Some(id) {
+            st.selected_rect = Some(rect);
+        }
     }
     background(ui, p, full, selected);
-    focus_ring(ui, p, full, st, id);
+    if !proxy {
+        focus_ring(ui, p, full, st, id);
+    }
     paint_icon(ui, icons, icon_name, icon_center, tint);
     let permissions = Permissions::inventory(inv, id);
     let hovered = ui.rect_contains_pointer(full) && ui.ctx().dragged_id().is_none();
-    let quick = if hovered {
+    let quick = if hovered && !proxy {
         quick_buttons(inv, id, facts, frame.layout)
     } else {
         Vec::new()
@@ -637,7 +670,7 @@ pub(in super::super) fn item(
         selected,
     );
     ui.set_opacity(opacity);
-    item_response(ui, p, inv, it, r, permissions, st, prefs, facts, actions);
+    item_response(ui, p, inv, it, r, permissions, proxy, st, prefs, facts, actions);
     if !quick.is_empty() {
         let right = cols.name_end - trailing - if trailing > 0.0 { 8.0 } else { 0.0 };
         ui.set_clip_rect(clip.intersect(Rect::from_x_y_ranges(name_rect.x_range(), rect.y_range())));
@@ -699,6 +732,7 @@ pub(in super::super) fn folder(
         frame,
         st,
         id,
+        false,
         rect,
         name_left,
         &folder_name(inv, id),
@@ -840,24 +874,58 @@ pub fn group_header(ui: &mut egui::Ui, p: &Palette, name: &str, count: usize, op
     #[cfg(test)]
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique(("inventory_group", name.to_owned())), rect));
-    let ink = if response.hovered() { p.ink } else { p.muted };
+    section_head(ui, p, rect, response.hovered(), name, count, open);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// The width a cluster's header takes with its whole name.
+pub(in super::super) fn cluster_width(ui: &egui::Ui, p: &Palette, cluster: &Cluster) -> f32 {
+    let name = ui.painter().layout_job(sheet::semibold(ui, cluster.path.leaf(), SMALL, p.ink));
+    let count = aurora_i18n::integer(cluster.count as i64);
+    let count = ui.painter().layout_no_wrap(count, egui::FontId::proportional(SMALL), p.muted_dim);
+    PAD + CARET + 6.0 + name.size().x.ceil() + 8.0 + count.size().x.ceil() + PAD
+}
+
+/// The header of a tag's cluster in the result list, `height` tall: a
+/// group's, with the tag's last segment (the ones above it are the headers
+/// it is under). It ends with the viewport: the Legacy list is as wide as
+/// its longest row. True when it is clicked.
+pub(in super::super) fn cluster_header(ui: &mut egui::Ui, p: &Palette, cluster: &Cluster, open: bool, height: f32) -> bool {
+    let left = ui.cursor().left();
+    let width = ui.available_width().min(ui.clip_rect().right() - left).max(0.0);
+    let (_, rect) = ui.allocate_space(Vec2::new(width, height));
+    // by its path: the rows drawn before it change as the list scrolls
+    let id = ui.make_persistent_id(("inventory_tag_cluster", cluster.path.as_str()));
+    let response = ui.interact(rect, id, Sense::click());
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| {
+        let path = cluster.path.as_str().to_owned();
+        data.insert_temp(egui::Id::unique(("inventory_tag_cluster", path)), rect)
+    });
+    section_head(ui, p, rect, response.hovered(), cluster.path.leaf(), cluster.count, open);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn section_head(ui: &egui::Ui, p: &Palette, rect: Rect, hovered: bool, name: &str, count: usize, open: bool) {
+    let ink = if hovered { p.ink } else { p.muted };
     let caret = Pos2::new(rect.left() + PAD + CARET / 2.0, rect.center().y);
     widgets::paint_glyph(ui.painter(), widgets::disclosure_caret(open), caret, CARET, ink);
-    let label = sheet::semibold(ui, name, SMALL, ink);
-    let galley = ui.painter().layout_job(label);
     let left = caret.x + CARET / 2.0 + 6.0;
-    let mut right = left + galley.size().x;
-    widgets::paint_row_text(ui.painter(), galley, left, rect.center().y, ink);
     let count = ui
         .painter()
         .layout_no_wrap(aurora_i18n::integer(count as i64), egui::FontId::proportional(SMALL), p.muted_dim);
+    let mut label = sheet::semibold(ui, name, SMALL, ink);
+    let room = rect.right() - PAD - left - 8.0 - count.size().x;
+    label.wrap = egui::text::TextWrapping::truncate_at_width(room.max(24.0));
+    let galley = ui.painter().layout_job(label);
+    let mut right = left + galley.size().x;
+    widgets::paint_row_text(ui.painter(), galley, left, rect.center().y, ink);
     widgets::paint_row_text(ui.painter(), count.clone(), right + 8.0, rect.center().y, p.muted_dim);
     right += 8.0 + count.size().x + 10.0;
     if right < rect.right() - PAD {
         ui.painter()
             .hline(right..=rect.right() - PAD, rect.center().y, widgets::divider_stroke(p));
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// The titles of the details' columns above a list whose scroll area is

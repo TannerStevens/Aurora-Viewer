@@ -831,7 +831,7 @@ fn rows(
                         st.plain.set_open(row.id, now);
                     }
                 }
-                Kind::Item => item_row(ui, p, icons, inv, &row.id, st, prefs, facts, actions),
+                Kind::Item => item_row(ui, p, icons, inv, &row.id, false, st, prefs, facts, actions),
                 Kind::Group { index, open } => {
                     if let Some((name, count)) = st.plain.groups.get(index).cloned()
                         && super::aurora::rows::group_header(ui, p, &name, count, open)

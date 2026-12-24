@@ -842,7 +842,7 @@ fn tile(
     ui.set_opacity(opacity);
     match (item, folder) {
         (Some(it), _) => {
-            item_response(ui, p, inv, it, r, permissions, st, prefs, facts, actions);
+            item_response(ui, p, inv, it, r, permissions, false, st, prefs, facts, actions);
             if !quick.is_empty() {
                 ui.set_clip_rect(clip.intersect(picture));
                 row::show_quick(
@@ -1053,7 +1053,7 @@ fn small_tile(
     match (item, folder) {
         (Some(it), _) => {
             let permissions = Permissions::inventory(inv, id);
-            item_response(ui, p, inv, it, r, permissions, st, prefs, facts, actions);
+            item_response(ui, p, inv, it, r, permissions, false, st, prefs, facts, actions);
         }
         (_, Some(_)) => {
             let mut open = false;
