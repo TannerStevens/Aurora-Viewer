@@ -345,7 +345,10 @@ pub fn seed(inv: &mut Inventory, agent: Uuid) {
 /// (`AURORA_DEMO_INVENTORY=tags|aurora-tags`).
 pub fn seed_tags(inv: &mut Inventory) {
     use super::tags::{Change, TagPath, snapshot};
-    let tagged: [(&str, &[u128]); 9] = [
+    // (two in other scripts: a tag is the user's own word, in their language)
+    let tagged: [(&str, &[u128]); 11] = [
+        ("vêtements.été", &[8114]),
+        ("服.アクセサリー", &[8112]),
         ("object.prim", &[8100, 8109]),
         ("object.no-copy", &[8109]),
         ("object.no-transfer", &[8110]),

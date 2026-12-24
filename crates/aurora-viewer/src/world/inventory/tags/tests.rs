@@ -63,6 +63,11 @@ fn typed_paths_are_normalized_or_refused_with_a_reason() {
         ("very \t old  thing", "very-old-thing"),
         ("a_b-c.2", "a_b-c.2"),
         ("服.ネックレス", "服.ネックレス"),
+        // the dot key of a Japanese keyboard, and its wide space
+        ("服。アクセサリー．指輪", "服.アクセサリー.指輪"),
+        ("夏\u{3000}の 服｡*", "夏-の-服"),
+        ("Vêtements.Été", "vêtements.été"),
+        ("ŒUVRE.Ça", "œuvre.ça"),
         // a virama and vowel signs, a tone mark, an accent typed apart
         ("हिन्दी", "हिन्दी"),
         ("ที่", "ที่"),
@@ -80,6 +85,8 @@ fn typed_paths_are_normalized_or_refused_with_a_reason() {
         ("a. .b", PathError::EmptySegment),
         ("a*", PathError::BadChar('*')),
         ("a/b", PathError::BadChar('/')),
+        ("l'été", PathError::BadChar('\'')),
+        ("服、靴", PathError::BadChar('、')),
         ("\u{301}a", PathError::BadChar('\u{301}')),
         (long.as_str(), PathError::SegmentTooLong),
         ("a.b.c.d.e.f.g.h.i", PathError::TooDeep),

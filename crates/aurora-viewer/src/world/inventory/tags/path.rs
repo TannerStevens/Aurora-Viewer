@@ -40,8 +40,12 @@ fn is_mark(c: char) -> bool {
 impl TagPath {
     /// The tag `typed` names. Case, the spaces around segments and one
     /// trailing `.` or `.*` (`object.*` is `object` and what is under it) do
-    /// not count; spaces inside a segment become one `-`.
+    /// not count; spaces inside a segment become one `-`. The full stops a
+    /// Japanese or Chinese keyboard types for the dot key (`。`, `．`, `｡`)
+    /// separate segments like `.`: no word holds one, and refusing them
+    /// would refuse every path typed without leaving the input method.
     pub fn parse(typed: &str) -> Result<TagPath, PathError> {
+        let typed = typed.replace(['。', '．', '｡'], ".");
         let typed = typed.trim();
         let typed = typed.strip_suffix(".*").or_else(|| typed.strip_suffix('.')).unwrap_or(typed).trim();
         if typed.is_empty() {
