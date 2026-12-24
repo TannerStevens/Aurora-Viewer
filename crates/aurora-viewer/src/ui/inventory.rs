@@ -52,7 +52,7 @@
 use super::icons::Icons;
 use super::widgets;
 use crate::theme::Palette;
-use crate::world::inventory::tags::TagPath;
+use crate::world::inventory::tags::{TagPath, Tags};
 use crate::world::inventory::{FetchState, Inventory};
 use crate::world::{World, inventory::actions as rules};
 use aurora_net::inventory::operations::{Mutation, NewItem};
@@ -127,7 +127,7 @@ mod smart_builder;
 pub(crate) mod smart_store;
 mod tag_complete;
 mod tags;
-pub(crate) use tags::search as search_tag;
+pub(crate) use tags::browse as browse_tag;
 pub use tags::{demo as tags_demo, demo_frame as tags_demo_frame};
 pub(crate) mod task_drop;
 pub(crate) mod task_selection;
@@ -617,7 +617,7 @@ struct PendingSelect {
     id: Uuid,
     selected: Option<Uuid>,
     selection: HashSet<Uuid>,
-    view: (usize, String, view::Filters),
+    view: (usize, String, view::Filters, Option<TagPath>),
     /// The text the explorer's folder filter applies (`aurora::filter`).
     folder_filter: String,
     /// `InventoryUi::view_changes` then: the changes of the view the
@@ -648,7 +648,7 @@ impl PendingSelect {
             id,
             selected: st.selected,
             selection: st.selection.clone(),
-            view: (st.tab, st.search.clone(), st.filters.clone()),
+            view: (st.tab, st.search.clone(), st.filters.clone(), st.tag_view.clone()),
             folder_filter: st.folder_filter.clone().unwrap_or_default(),
             view_changes: st.view_changes,
             browse: st.browse,
@@ -665,6 +665,7 @@ impl PendingSelect {
             || self.view.0 != st.tab
             || self.view.1 != st.search
             || self.view.2 != st.filters
+            || self.view.3 != st.tag_view
             || self.folder_filter != st.folder_filter.as_deref().unwrap_or_default()
             || self.view_changes != st.view_changes
             || self.browse != st.browse
@@ -993,6 +994,7 @@ struct TabFilters {
     active_smart: Option<u64>,
     similar: bool,
     links_filter: Option<Uuid>,
+    tag_view: Option<TagPath>,
 }
 /// A search on the Recent tab, as `LLSaveFolderState` keeps it: the folders
 /// closed before it started, and those it has already opened.
@@ -1213,6 +1215,12 @@ pub struct InventoryUi {
     tag_editor: Option<tags::Editor>,
     move_to: Option<move_to::MoveTo>,
     pub links_filter: Option<Uuid>,
+    /// The tag browsed (`tags::browse`): the list holds the items tagged it
+    /// or under it, the other filters still on. Never with the advanced
+    /// search or Find links.
+    tag_view: Option<TagPath>,
+    /// The one the result tree listed last: another starts at its top.
+    tag_shown: Option<TagPath>,
     pub windows: Vec<InventoryWindow>,
     pub thumbnail: thumbnail::ThumbnailUi,
     hover: hover::State,
@@ -2145,6 +2153,7 @@ impl InventoryUi {
         self.saved_filters = None;
         self.filters_initialized = true;
         self.links_filter = None;
+        self.tag_view = None;
         self.expand_all = None;
         self.selected = Some(id);
         self.selection.clear();
@@ -2219,6 +2228,7 @@ impl InventoryUi {
         self.filters.always_folders = false;
         self.filters_initialized = true;
         self.links_filter = Some(id);
+        self.tag_view = None;
         self.fetch_all = true;
     }
     /// Advanced search on: what was typed in quick search becomes its rules
@@ -2228,6 +2238,7 @@ impl InventoryUi {
             return;
         }
         self.advanced = true;
+        self.tag_view = None;
         self.filters_initialized = true;
         self.quick_text = std::mem::take(&mut self.search);
         self.filters.smart = Some(smart::SmartQuery::from_quick(&self.quick_text, field));
@@ -2262,14 +2273,14 @@ impl InventoryUi {
     /// Firestorm is followed over Alchemy and the Second Life viewer, whose
     /// onClearSearch also resets the types and the links: a filter set on
     /// purpose should outlive a search. Find links mode gives back the
-    /// filters it set aside. With nothing typed, the button (shown while a
-    /// filter is on) resets the filters, as the finder's Reset does.
+    /// filters it set aside. With nothing typed, the button leaves the tag
+    /// browsed, then (shown while a filter is on) resets the filters, as the finder's Reset does.
     pub(crate) fn clear_search_field(&mut self) {
         if self.links_filter.take().is_some() {
             self.restore_saved_filters();
         } else if !self.search.is_empty() {
             self.search.clear();
-        } else {
+        } else if self.tag_view.take().is_none() {
             // The tab's own defaults: the Worn tab leaves the links out.
             self.filters = view::Filters::for_tab(self.tab);
             self.saved_filters = None;
@@ -2293,6 +2304,7 @@ impl InventoryUi {
         self.filters.smart = Some(query);
         self.filters_initialized = true;
         self.links_filter = None;
+        self.tag_view = None;
         self.active_smart = id;
         self.fetch_all = true;
     }
@@ -2333,8 +2345,30 @@ impl InventoryUi {
         {
             filters.rename_tag(from, to);
         }
+        let views = self.tab_filters.iter_mut().map(|tab| &mut tab.tag_view);
+        for tag in views.chain([&mut self.tag_view, &mut self.tag_shown]).flatten() {
+            if let Some(renamed) = tag.renamed(from, to) {
+                *tag = renamed;
+            }
+        }
         for window in &mut self.windows {
             window.state.rename_tag(from, to);
+        }
+    }
+
+    /// Leaves the tags browsed that are gone, or all of them once the tags
+    /// are turned off, on every tab and in every window. After the renames
+    /// (`rename_tag`): a tag renamed this frame is not gone.
+    pub(crate) fn leave_lost_tags(&mut self, tags: &Tags, enabled: bool) {
+        let lost = |tag: &TagPath| !enabled || (tags.ready() && tags.find(tag).is_none());
+        let views = self.tab_filters.iter_mut().map(|tab| &mut tab.tag_view);
+        for tag in views.chain([&mut self.tag_view]) {
+            if tag.as_ref().is_some_and(lost) {
+                *tag = None;
+            }
+        }
+        for window in &mut self.windows {
+            window.state.leave_lost_tags(tags, enabled);
         }
     }
 
@@ -2356,6 +2390,7 @@ impl InventoryUi {
         std::mem::swap(&mut self.active_smart, &mut next.active_smart);
         std::mem::swap(&mut self.similar, &mut next.similar);
         std::mem::swap(&mut self.links_filter, &mut next.links_filter);
+        std::mem::swap(&mut self.tag_view, &mut next.tag_view);
         self.tab_filters[self.tab.min(4)] = next;
         self.tab = tab;
         self.fetch_generation = None;
@@ -2367,7 +2402,11 @@ impl InventoryUi {
     /// inventory — Received Items included, whose purchases pile up into
     /// thousands of rows.
     fn result_view(&self) -> bool {
-        !self.search.trim().is_empty() || self.filters.active_in(self.tab) || self.links_filter.is_some() || self.tab >= RECEIVED_TAB
+        !self.search.trim().is_empty()
+            || self.filters.active_in(self.tab)
+            || self.links_filter.is_some()
+            || self.tag_view.is_some()
+            || self.tab >= RECEIVED_TAB
     }
 
     /// The list shows one folder flat, the Legacy Viewer's single folder
@@ -3004,7 +3043,7 @@ fn folder_window_contents(
     next_owner_control(ui, p, st);
     ui.add_space(3.0);
     let q = st.search.trim().to_lowercase();
-    let filtered = !q.is_empty() || st.links_filter.is_some() || st.filters.active_in(st.tab);
+    let filtered = !q.is_empty() || st.links_filter.is_some() || st.tag_view.is_some() || st.filters.active_in(st.tab);
     if filtered {
         request_search(inv, root, st, prefs);
     } else if st.fetch_all {
@@ -3019,6 +3058,7 @@ fn folder_window_contents(
             &st.filters,
             0,
             st.links_filter,
+            st.tag_view.as_ref(),
             facts,
             facts.agent,
             view::now(),
@@ -3049,6 +3089,11 @@ fn prepare_result_tree(st: &mut InventoryUi, inv: &Inventory, root: Uuid) {
         if !open {
             st.scroll_restore = Some(rows::top_after_collapse(st));
         }
+    }
+    // Another tag, or none any more: from the top.
+    if st.tag_shown != st.tag_view {
+        st.tag_shown.clone_from(&st.tag_view);
+        st.scroll_restore = Some(rows::top_after_collapse(st));
     }
     // "Copy to inventory"'s waiting folder opens its path only once the
     // results list it: left out by the search, it would open its parents
@@ -3747,6 +3792,7 @@ fn list_scope(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPrefer
             &st.filters,
             st.tab,
             st.links_filter,
+            st.tag_view.as_ref(),
             facts,
             facts.agent,
             view::now(),
@@ -4137,7 +4183,8 @@ fn selection_input(ctx: &egui::Context) -> bool {
 /// the window showing the whole inventory is closed, independently of
 /// search scopes.
 fn fetch_whole_inventory(inv: &mut Inventory, st: &mut InventoryUi) {
-    if st.fetch_all && st.search.trim().is_empty() && !st.filters.active() && st.links_filter.is_none() && st.tab == 0 {
+    let listed = !st.search.trim().is_empty() || st.filters.active() || st.links_filter.is_some() || st.tag_view.is_some();
+    if st.fetch_all && !listed && st.tab == 0 {
         let root = inv.root;
         load_tree(inv, root, st);
     }
@@ -5694,8 +5741,19 @@ mod tests {
             let mut frame = |inv: &mut Inventory, st: &mut InventoryUi| {
                 st.take_visible();
                 let (search, filters) = (st.search.clone(), st.filters.clone());
-                st.view
-                    .search(inv, root, &search, &prefs, &filters, RECENT_TAB, None, &facts, agent, view::now());
+                st.view.search(
+                    inv,
+                    root,
+                    &search,
+                    &prefs,
+                    &filters,
+                    RECENT_TAB,
+                    None,
+                    None,
+                    &facts,
+                    agent,
+                    view::now(),
+                );
                 headless_output(ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
@@ -5835,8 +5893,19 @@ mod tests {
         let mut frame = |inv: &mut Inventory, st: &mut InventoryUi| {
             st.take_visible();
             let (search, filters) = (st.search.clone(), st.filters.clone());
-            st.view
-                .search(inv, root, &search, &prefs, &filters, RECENT_TAB, None, &facts, agent, view::now());
+            st.view.search(
+                inv,
+                root,
+                &search,
+                &prefs,
+                &filters,
+                RECENT_TAB,
+                None,
+                None,
+                &facts,
+                agent,
+                view::now(),
+            );
             headless_output(ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
@@ -6138,8 +6207,19 @@ mod tests {
                 time += 1.0 / 60.0;
                 st.take_visible();
                 let (search, filters) = (st.search.clone(), st.filters.clone());
-                st.view
-                    .search(inv, root, &search, &prefs, &filters, RECENT_TAB, None, &facts, agent, view::now());
+                st.view.search(
+                    inv,
+                    root,
+                    &search,
+                    &prefs,
+                    &filters,
+                    RECENT_TAB,
+                    None,
+                    None,
+                    &facts,
+                    agent,
+                    view::now(),
+                );
                 crate::ui::login::test_output(ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
@@ -6787,8 +6867,19 @@ mod tests {
             let mut frame = |inv: &mut Inventory, st: &mut InventoryUi, events: Vec<egui::Event>, modifiers: egui::Modifiers| {
                 time += 1.0 / 60.0;
                 let (search, filters) = (st.search.clone(), st.filters.clone());
-                st.view
-                    .search(inv, root, &search, &prefs, &filters, RECENT_TAB, None, &facts, agent, view::now());
+                st.view.search(
+                    inv,
+                    root,
+                    &search,
+                    &prefs,
+                    &filters,
+                    RECENT_TAB,
+                    None,
+                    None,
+                    &facts,
+                    agent,
+                    view::now(),
+                );
                 crate::ui::login::test_output(ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
@@ -9337,8 +9428,19 @@ mod tests {
             search: aurora_i18n::tr!("world-inventory-demo-item", n = "").trim().into(),
             ..Default::default()
         };
-        st.view
-            .search(&inv, inv.root, &st.search, &prefs, &st.filters, 0, None, &facts, agent, view::now());
+        st.view.search(
+            &inv,
+            inv.root,
+            &st.search,
+            &prefs,
+            &st.filters,
+            0,
+            None,
+            None,
+            &facts,
+            agent,
+            view::now(),
+        );
         prepare_result_tree(&mut st, &inv, inv.root);
         let mut run = || {
             st.visible.clear();
@@ -10316,8 +10418,19 @@ mod tests {
             search: aurora_i18n::tr!("world-inventory-demo-item", n = "").trim().into(),
             ..Default::default()
         };
-        st.view
-            .search(&inv, inv.root, &st.search, &prefs, &st.filters, 0, None, &facts, agent, view::now());
+        st.view.search(
+            &inv,
+            inv.root,
+            &st.search,
+            &prefs,
+            &st.filters,
+            0,
+            None,
+            None,
+            &facts,
+            agent,
+            view::now(),
+        );
         assert_eq!(st.view.results.len(), 1500);
         prepare_result_tree(&mut st, &inv, inv.root);
         let last = *st.view.results.last().expect("last result");
@@ -11008,6 +11121,7 @@ mod tests {
                             &self.prefs,
                             &self.st.filters,
                             0,
+                            None,
                             None,
                             &facts,
                             facts.agent,

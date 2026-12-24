@@ -835,6 +835,7 @@ pub(super) fn execute(
             if inv.folders.contains_key(&id) {
                 st.browse = id;
                 st.search.clear();
+                st.tag_view = None;
                 st.selection.clear();
                 st.selected = None;
             }

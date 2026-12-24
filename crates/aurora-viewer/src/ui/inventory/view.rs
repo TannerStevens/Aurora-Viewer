@@ -30,7 +30,7 @@
 use super::smart::{Field as SmartField, Matcher, Subject};
 use super::{Facts, Inventory, folder_name, rules};
 use crate::natural_order::cmp_folded;
-use crate::world::inventory::tags::TagPath;
+use crate::world::inventory::tags::{self, TagId, TagPath};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -77,6 +77,7 @@ fn my_suitcase_sorts_with_the_system_folders() {
         &prefs,
         &Filters::default(),
         0,
+        None,
         None,
         &Facts::default(),
         Uuid::from_u128(9),
@@ -160,6 +161,7 @@ fn received_filing_view_pins_marketplace_and_scopes_sender_search_without_server
                     &prefs,
                     &Filters::default(),
                     super::RECEIVED_TAB,
+                    None,
                     None,
                     &Facts::default(),
                     agent,
@@ -1028,6 +1030,8 @@ struct Query {
     tab: usize,
     flat_favorites: bool,
     target: Option<Uuid>,
+    /// The tag browsed (`InventoryUi::tag_view`).
+    tag: Option<TagPath>,
     agent: Uuid,
     cutoff: i64,
     worn: HashSet<Uuid>,
@@ -1766,6 +1770,7 @@ impl ViewCache {
         filters: &Filters,
         tab: usize,
         target: Option<Uuid>,
+        tag: Option<&TagPath>,
         facts: &Facts,
         agent: Uuid,
         time: i64,
@@ -1818,7 +1823,7 @@ impl ViewCache {
         };
         let uses_tags = smart.is_some_and(|q| q.uses_tags());
         let query = Query {
-            tags_revision: if uses_tags { inv.tags.revision() } else { 0 },
+            tags_revision: if uses_tags || tag.is_some() { inv.tags.revision() } else { 0 },
             root,
             text,
             field: prefs.search_field,
@@ -1829,6 +1834,7 @@ impl ViewCache {
             tab,
             flat_favorites: tab == 4 && !prefs.favorites_show_parent_folders,
             target,
+            tag: tag.cloned(),
             agent,
             cutoff,
             worn,
@@ -1838,6 +1844,11 @@ impl ViewCache {
         if self.query.as_ref() == Some(&query) {
             return;
         }
+        // The tags at or under the one browsed; none for one that is gone.
+        let browsed: Option<HashSet<TagId>> = tag.map(|path| {
+            let tag = inv.tags.find(path);
+            tag.map(|tag| inv.tags.subtree(tag).into_iter().collect()).unwrap_or_default()
+        });
         // The scope by folder, once (`rules::under` for each entry walked its
         // ancestors again); an item is where its folder is.
         let received = tab == super::RECEIVED_TAB;
@@ -1920,7 +1931,7 @@ impl ViewCache {
                     return false;
                 }
                 if e.folder {
-                    if query.target.is_some() {
+                    if query.target.is_some() || browsed.is_some() {
                         return false;
                     }
                     // A folder filter must not reintroduce ordinary parents
@@ -1962,6 +1973,12 @@ impl ViewCache {
                 let Some(it) = inv.items.get(&e.id) else {
                     return false;
                 };
+                if let Some(browsed) = &browsed {
+                    let subject = tags::subject(inv, e.id);
+                    if !subject.is_some_and(|item| inv.tags.of(item).iter().any(|tag| browsed.contains(tag))) {
+                        return false;
+                    }
+                }
                 let linked = matches!(it.asset_type, 24 | 25);
                 if let Some(matcher) = &matcher {
                     if query.target.is_some_and(|target| !linked || it.asset_id != target) {
@@ -1994,7 +2011,7 @@ impl ViewCache {
                         linked,
                         coalesced: original.asset_type == 6 && original.flags & super::OBJECT_HAS_MULTIPLE_ITEMS != 0,
                         date: e.date,
-                        tag_subject: uses_tags.then(|| crate::world::inventory::tags::subject(inv, e.id)).flatten(),
+                        tag_subject: uses_tags.then(|| tags::subject(inv, e.id)).flatten(),
                     });
                 }
                 if (filters.links == Links::Only && !linked) || (filters.links == Links::Exclude && linked) {
@@ -2096,7 +2113,7 @@ impl ViewCache {
         // (indra/newview/llinventoryfunctions.cpp), a folder with no matching
         // item below it is shown closed, the folders of the matches open.
         // Advanced search keeps its own folder rules.
-        self.holding = (filters.always_folders && smart.is_none()).then(|| {
+        self.holding = (filters.always_folders && smart.is_none() && tag.is_none()).then(|| {
             let mut holding = IdSet::default();
             for id in self.results.iter().filter(|id| !self.folders.contains(*id)) {
                 let mut parent = rules::parent(inv, *id);
@@ -2548,6 +2565,7 @@ mod tests {
                 &Filters::default(),
                 0,
                 None,
+                None,
                 &facts,
                 facts.agent,
                 1000,
@@ -2564,7 +2582,19 @@ mod tests {
             ..Default::default()
         };
         let mut view = ViewCache::default();
-        view.search(inv, inv.root, text, &prefs, &Filters::default(), 0, None, facts, facts.agent, 1000);
+        view.search(
+            inv,
+            inv.root,
+            text,
+            &prefs,
+            &Filters::default(),
+            0,
+            None,
+            None,
+            facts,
+            facts.agent,
+            1000,
+        );
         view.results
     }
 
@@ -2769,7 +2799,7 @@ mod tests {
     }
     fn search(inv: &Inventory, facts: &Facts, prefs: &InventoryPreferences, filters: &Filters, tab: usize) -> Vec<Uuid> {
         let mut cache = ViewCache::default();
-        cache.search(inv, inv.root, "", prefs, filters, tab, None, facts, facts.agent, 1000);
+        cache.search(inv, inv.root, "", prefs, filters, tab, None, None, facts, facts.agent, 1000);
         cache.results
     }
 
@@ -3010,7 +3040,7 @@ mod tests {
             let mut cache = ViewCache::default();
             let mut tree = TreeState::default();
             let run = |cache: &mut ViewCache, prefs: &InventoryPreferences| {
-                cache.search(&inv, inv.root, "", prefs, &filters, 4, None, &facts, facts.agent, 1000);
+                cache.search(&inv, inv.root, "", prefs, &filters, 4, None, None, &facts, facts.agent, 1000);
             };
             run(&mut cache, &prefs);
             let top: HashSet<_> = cache.result_children[&inv.root].iter().copied().collect();
@@ -3049,6 +3079,7 @@ mod tests {
                 &Filters::default(),
                 0,
                 None,
+                None,
                 &facts,
                 facts.agent,
                 1000,
@@ -3078,6 +3109,7 @@ mod tests {
                 &InventoryPreferences::default(),
                 &filters,
                 4,
+                None,
                 None,
                 &facts,
                 facts.agent,
@@ -3652,7 +3684,7 @@ mod tests {
             ..Default::default()
         };
         let mut view = ViewCache::default();
-        view.search(&inv, inv.root, "", &prefs, &filters, 0, None, &facts, facts.agent, 1000);
+        view.search(&inv, inv.root, "", &prefs, &filters, 0, None, None, &facts, facts.agent, 1000);
         let mut tree = TreeState::default();
         tree.prepare(&view, inv.root, 0, true);
         assert_eq!(view.results, [id(20)]);
@@ -3680,29 +3712,89 @@ mod tests {
         };
         let mut view = ViewCache::default();
         let mut tree = TreeState::default();
-        view.search(&inv, inv.root, "", &prefs, &Filters::default(), 2, None, &facts, facts.agent, 1000);
+        view.search(
+            &inv,
+            inv.root,
+            "",
+            &prefs,
+            &Filters::default(),
+            2,
+            None,
+            None,
+            &facts,
+            facts.agent,
+            1000,
+        );
         tree.prepare(&view, inv.root, 2, true);
         assert_eq!(tree.order, [id(1), id(2), id(11)]);
         tree.toggle(id(2), 2);
         tree.prepare(&view, inv.root, 2, true);
         assert_eq!(tree.order, [id(1), id(2)]);
         inv.generation += 1;
-        view.search(&inv, inv.root, "", &prefs, &Filters::default(), 2, None, &facts, facts.agent, 1000);
+        view.search(
+            &inv,
+            inv.root,
+            "",
+            &prefs,
+            &Filters::default(),
+            2,
+            None,
+            None,
+            &facts,
+            facts.agent,
+            1000,
+        );
         tree.prepare(&view, inv.root, 2, true);
         assert_eq!(tree.order, [id(1), id(2)], "a Recent refresh keeps the user's collapse");
         facts.worn.insert(id(10));
-        view.search(&inv, inv.root, "", &prefs, &Filters::default(), 3, None, &facts, facts.agent, 1000);
+        view.search(
+            &inv,
+            inv.root,
+            "",
+            &prefs,
+            &Filters::default(),
+            3,
+            None,
+            None,
+            &facts,
+            facts.agent,
+            1000,
+        );
         tree.prepare(&view, inv.root, 3, true);
         assert_eq!(tree.order, [id(1), id(2), id(10)]);
         assert!(!tree.rows.last().unwrap().folder);
 
         inv.items.get_mut(&id(11)).expect("favorite item").favorite = true;
         inv.generation += 1;
-        view.search(&inv, inv.root, "", &prefs, &Filters::default(), 4, None, &facts, facts.agent, 1000);
+        view.search(
+            &inv,
+            inv.root,
+            "",
+            &prefs,
+            &Filters::default(),
+            4,
+            None,
+            None,
+            &facts,
+            facts.agent,
+            1000,
+        );
         tree.prepare(&view, inv.root, 4, true);
         assert_eq!(tree.order, [id(11)], "Favorites hides the parents by default");
         prefs.favorites_show_parent_folders = true;
-        view.search(&inv, inv.root, "", &prefs, &Filters::default(), 4, None, &facts, facts.agent, 1000);
+        view.search(
+            &inv,
+            inv.root,
+            "",
+            &prefs,
+            &Filters::default(),
+            4,
+            None,
+            None,
+            &facts,
+            facts.agent,
+            1000,
+        );
         tree.prepare(&view, inv.root, 4, true);
         assert_eq!(
             tree.order,
@@ -3713,7 +3805,19 @@ mod tests {
         tree.prepare(&view, inv.root, 4, true);
         assert_eq!(tree.order, [id(1), id(2)]);
         inv.generation += 1;
-        view.search(&inv, inv.root, "", &prefs, &Filters::default(), 4, None, &facts, facts.agent, 1000);
+        view.search(
+            &inv,
+            inv.root,
+            "",
+            &prefs,
+            &Filters::default(),
+            4,
+            None,
+            None,
+            &facts,
+            facts.agent,
+            1000,
+        );
         tree.prepare(&view, inv.root, 4, true);
         assert_eq!(tree.order, [id(1), id(2)], "a Favorites refresh keeps the user's collapse");
     }
@@ -3735,7 +3839,7 @@ mod tests {
         let mut view = ViewCache::default();
         let mut tree = TreeState::default();
         let open = |tree: &TreeState, n: u128| tree.rows.iter().find(|row| row.id == id(n)).map(|row| row.open);
-        view.search(&inv, inv.root, "", &prefs, &filters, 2, None, &facts, facts.agent, 1000);
+        view.search(&inv, inv.root, "", &prefs, &filters, 2, None, None, &facts, facts.agent, 1000);
         tree.prepare(&view, inv.root, 2, true);
         assert_eq!(open(&tree, 2), Some(true), "the folder of the recent item");
         assert!(tree.order.contains(&id(11)));
@@ -3744,7 +3848,7 @@ mod tests {
 
         // a recent item lands in it: it opens; its own empty folder stays closed
         inv.add_items(vec![item(13, id(4), "New gift", 900)]);
-        view.search(&inv, inv.root, "", &prefs, &filters, 2, None, &facts, facts.agent, 1000);
+        view.search(&inv, inv.root, "", &prefs, &filters, 2, None, None, &facts, facts.agent, 1000);
         tree.prepare(&view, inv.root, 2, true);
         assert_eq!(open(&tree, 4), Some(true));
         assert!(tree.order.contains(&id(13)));
@@ -3753,7 +3857,7 @@ mod tests {
         // what the user closes stays closed through a refresh
         tree.toggle(id(2), 2);
         inv.generation += 1;
-        view.search(&inv, inv.root, "", &prefs, &filters, 2, None, &facts, facts.agent, 1000);
+        view.search(&inv, inv.root, "", &prefs, &filters, 2, None, None, &facts, facts.agent, 1000);
         tree.prepare(&view, inv.root, 2, true);
         assert_eq!(open(&tree, 2), Some(false));
         // Expand all opens everything but Inner: nothing is under it, so it
@@ -3766,7 +3870,19 @@ mod tests {
         // without the option, nothing changes: only the folders of the matches
         let mut view = ViewCache::default();
         let mut tree = TreeState::default();
-        view.search(&inv, inv.root, "", &prefs, &Filters::default(), 2, None, &facts, facts.agent, 1000);
+        view.search(
+            &inv,
+            inv.root,
+            "",
+            &prefs,
+            &Filters::default(),
+            2,
+            None,
+            None,
+            &facts,
+            facts.agent,
+            1000,
+        );
         tree.prepare(&view, inv.root, 2, true);
         assert!(tree.rows.iter().all(|row| !row.folder || row.open));
         assert_eq!(open(&tree, 7), None);
@@ -3801,6 +3917,7 @@ mod tests {
             &filters,
             0,
             None,
+            None,
             &facts,
             facts.agent,
             1000,
@@ -3832,6 +3949,7 @@ mod tests {
             &Filters::default(),
             0,
             None,
+            None,
             &facts,
             facts.agent,
             1000,
@@ -3845,6 +3963,7 @@ mod tests {
             &prefs,
             &Filters::default(),
             0,
+            None,
             None,
             &facts,
             facts.agent,
@@ -3860,6 +3979,7 @@ mod tests {
             &Filters::default(),
             0,
             None,
+            None,
             &facts,
             facts.agent,
             1000,
@@ -3874,6 +3994,7 @@ mod tests {
                 &prefs,
                 &Filters::default(),
                 0,
+                None,
                 None,
                 &facts,
                 facts.agent,
@@ -3908,6 +4029,7 @@ mod tests {
             &InventoryPreferences::default(),
             &Filters::default(),
             0,
+            None,
             None,
             &facts,
             facts.agent,
@@ -4022,7 +4144,19 @@ mod tests {
 
     fn recent_tree_order(inv: &Inventory, facts: &Facts, prefs: &InventoryPreferences) -> Vec<Uuid> {
         let mut view = ViewCache::default();
-        view.search(inv, inv.root, "", prefs, &Filters::default(), 2, None, facts, facts.agent, 1000);
+        view.search(
+            inv,
+            inv.root,
+            "",
+            prefs,
+            &Filters::default(),
+            2,
+            None,
+            None,
+            facts,
+            facts.agent,
+            1000,
+        );
         let mut tree = TreeState::default();
         tree.prepare(&view, inv.root, 2, true);
         tree.order
@@ -4115,7 +4249,19 @@ mod tests {
         };
         let mut cache = ViewCache::default();
         let run = |cache: &mut ViewCache, prefs: &InventoryPreferences, tab| {
-            cache.search(&inv, inv.root, "", prefs, &Filters::default(), tab, None, &facts, facts.agent, 1000);
+            cache.search(
+                &inv,
+                inv.root,
+                "",
+                prefs,
+                &Filters::default(),
+                tab,
+                None,
+                None,
+                &facts,
+                facts.agent,
+                1000,
+            );
             cache
                 .results
                 .iter()
@@ -4150,7 +4296,19 @@ mod tests {
         let mut prefs = InventoryPreferences::default();
         let mut cache = ViewCache::default();
         let run = |cache: &mut ViewCache, prefs: &InventoryPreferences, tab| {
-            cache.search(&inv, root, "", prefs, &Filters::default(), tab, None, &facts, facts.agent, 1000);
+            cache.search(
+                &inv,
+                root,
+                "",
+                prefs,
+                &Filters::default(),
+                tab,
+                None,
+                None,
+                &facts,
+                facts.agent,
+                1000,
+            );
             cache
                 .results
                 .iter()
@@ -4193,6 +4351,7 @@ mod tests {
                 &Filters::default(),
                 super::super::RECEIVED_TAB,
                 None,
+                None,
                 &facts,
                 facts.agent,
                 now(),
@@ -4232,6 +4391,7 @@ mod tests {
                 &prefs,
                 &Filters::default(),
                 0,
+                None,
                 None,
                 &facts,
                 facts.agent,
@@ -4294,7 +4454,7 @@ mod tests {
         let prefs = InventoryPreferences::default();
         let mut cache = ViewCache::default();
         let mut run = |filters: &Filters, facts: &Facts| {
-            cache.search(&inv, inv.root, "", &prefs, filters, 0, None, facts, facts.agent, 1000);
+            cache.search(&inv, inv.root, "", &prefs, filters, 0, None, None, facts, facts.agent, 1000);
             cache.results.clone()
         };
         let by_alice = smart(vec![Node::Rule(Rule::text(Field::Creator, Op::Contains, "alice"))], false);
@@ -4318,7 +4478,7 @@ mod tests {
         };
         let mut cache = ViewCache::default();
         let mut run = |inv: &Inventory| {
-            cache.search(inv, inv.root, "", &prefs, &filters, 0, None, &facts, facts.agent, 1000);
+            cache.search(inv, inv.root, "", &prefs, &filters, 0, None, None, &facts, facts.agent, 1000);
             cache.results.clone()
         };
         assert!(run(&inv).is_empty());
@@ -4369,6 +4529,7 @@ mod tests {
                 &Filters::default(),
                 tab,
                 None,
+                None,
                 facts,
                 facts.agent,
                 1000,
@@ -4380,6 +4541,7 @@ mod tests {
                 &prefs,
                 &Filters::default(),
                 tab,
+                None,
                 None,
                 facts,
                 facts.agent,

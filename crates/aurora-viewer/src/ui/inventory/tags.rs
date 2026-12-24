@@ -6,7 +6,6 @@
 //! What a frame keeps names tags by their path: an id can go (a deleted tag
 //! an undo brings back has another).
 
-use super::smart::SmartQuery;
 use super::tag_complete;
 use super::*;
 use crate::ui::scroll_area::ScrollArea;
@@ -31,21 +30,31 @@ pub(super) fn taggable(inv: &Inventory, id: Uuid) -> Option<Uuid> {
     (!rules::in_type(inv, id, 14) && !rules::in_type(inv, subject, 14)).then_some(subject)
 }
 
-/// Shows in this window the items tagged `tag` or under it, as a click on a
-/// saved smart search shows its own: the other filters stay.
-pub(crate) fn search(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, tag: &TagPath) {
-    aurora::browse(st, prefs, inv.root);
-    st.open_smart(None, SmartQuery::tagged_under(tag));
+/// Browses `tag` in this window: the items tagged it or under it, in place
+/// of the search typed, the advanced search or an item's links. The types,
+/// rights and other quick filters stay.
+pub(crate) fn browse(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, tag: &TagPath) {
+    // first: the search to leave is the main tab's
+    aurora::browse(st, prefs, aurora::base(inv, st));
+    controls::init_filters(st, prefs);
+    st.leave_advanced();
+    // (leaving it puts back the text typed before)
+    st.search.clear();
+    if st.links_filter.take().is_some() {
+        st.restore_saved_filters();
+    }
+    st.tag_view = Some(tag.clone());
+    st.fetch_all = true;
 }
 
-/// [`search`] asked from a dialog: its window may have no list of its own (a
+/// [`browse`] asked from a dialog: its window may have no list of its own (a
 /// host's, one opened for the dialog alone) or be closed, and the main one
 /// then shows the items.
-pub(super) fn search_from(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, tag: TagPath, actions: &mut Vec<InvAction>) {
+pub(super) fn browse_from(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, tag: TagPath, actions: &mut Vec<InvAction>) {
     if hosted_panel(st.ui_id) || !st.was_open {
         actions.push(InvAction::SearchTag(tag));
     } else {
-        search(inv, st, prefs, &tag);
+        browse(inv, st, prefs, &tag);
     }
 }
 

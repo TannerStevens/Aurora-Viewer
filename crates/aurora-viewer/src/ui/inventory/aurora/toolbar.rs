@@ -639,16 +639,28 @@ pub(super) fn breadcrumb_row(
         Vec2::new(ui.available_width(), 26.0),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            let count = (st.tab == 0)
+            let tag = st.tag_view.as_ref().filter(|_| st.tab == 0).map(|tag| tag.as_str().to_owned());
+            let count = (st.tab == 0 && tag.is_none())
                 .then(|| inv.folders.get(&st.browse))
                 .flatten()
                 .filter(|f| f.state == FetchState::Fetched)
-                .map(|f| f.items.len() + f.children.len());
+                .map(|f| f.items.len() + f.children.len())
+                .or(tag.is_some().then_some(st.view.results.len()));
             let count_w = 110.0;
             ui.allocate_ui_with_layout(
                 Vec2::new((ui.available_width() - count_w).max(40.0), 26.0),
                 egui::Layout::left_to_right(egui::Align::Center),
-                |ui| super::breadcrumb::show(ui, p, inv, st, prefs, facts, actions),
+                |ui| match &tag {
+                    // the tag browsed, where the folder's path is
+                    Some(tag) => {
+                        let text = aurora_i18n::tr!("inventory-chip-tag", tag = tag.as_str());
+                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                        if chip(ui, p, &text, &[], aurora_i18n::tr!("inventory-tags-leave")) {
+                            st.tag_view = None;
+                        }
+                    }
+                    None => super::breadcrumb::show(ui, p, inv, st, prefs, facts, actions),
+                },
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(count) = count {
@@ -708,6 +720,13 @@ fn type_symbols(types_mask: u32) -> Vec<i32> {
 pub(super) fn chip_list(st: &InventoryUi) -> Vec<Chip> {
     let f = &st.filters;
     let mut chips = Vec::new();
+    if let Some(tag) = &st.tag_view {
+        chips.push(Chip {
+            text: aurora_i18n::tr!("inventory-chip-tag", tag = tag.as_str()),
+            types: Vec::new(),
+            remove: |st| st.tag_view = None,
+        });
+    }
     if st.links_filter.is_some() {
         chips.push(Chip {
             text: aurora_i18n::tr!("inventory-chip-links-of").to_owned(),
@@ -805,7 +824,7 @@ pub(super) fn chip_list(st: &InventoryUi) -> Vec<Chip> {
 }
 
 /// A chip: its text, and a cross that takes the filter off.
-fn chip(ui: &mut egui::Ui, p: &Palette, text: &str, types: &[i32]) -> bool {
+fn chip(ui: &mut egui::Ui, p: &Palette, text: &str, types: &[i32], tip: &str) -> bool {
     const GLYPH: f32 = 13.0;
     let galley = ui
         .painter()
@@ -833,7 +852,6 @@ fn chip(ui: &mut egui::Ui, p: &Palette, text: &str, types: &[i32]) -> bool {
     if hot {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let tip = aurora_i18n::tr!("inventory-chip-remove");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     response.on_hover_text(tip).clicked()
 }
@@ -889,7 +907,13 @@ pub(super) fn chips(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, prefs:
                 |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                     for chip_entry in chip_list(st) {
-                        if chip(ui, p, &chip_entry.text, &chip_entry.types) {
+                        if chip(
+                            ui,
+                            p,
+                            &chip_entry.text,
+                            &chip_entry.types,
+                            aurora_i18n::tr!("inventory-chip-remove"),
+                        ) {
                             removed = Some(chip_entry.remove);
                         }
                     }
@@ -1175,6 +1199,21 @@ mod tests {
             ..Filters::default()
         };
         assert!(chip_list(&st).iter().all(|chip| chip.types.is_empty()));
+    }
+
+    #[test]
+    fn the_tag_browsed_has_its_chip_before_the_other_filters() {
+        let tag = crate::world::inventory::tags::TagPath::parse("clothing.shirt").unwrap();
+        let mut st = InventoryUi {
+            tag_view: Some(tag),
+            ..Default::default()
+        };
+        st.filters.coalesced = true;
+        let chips = chip_list(&st);
+        assert_eq!(chips.len(), 2);
+        assert!(chips[0].text.contains("clothing.shirt"));
+        (chips[0].remove)(&mut st);
+        assert!(st.tag_view.is_none() && st.filters.coalesced, "the other filters stay");
     }
 
     #[test]

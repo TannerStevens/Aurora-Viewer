@@ -422,6 +422,7 @@ impl App {
     /// Once a frame: the tags renamed since (`Tags::take_renames`) are
     /// followed by the tag rules wherever a smart search waits: the saved
     /// ones, every inventory window, and the filters kept in the settings.
+    /// Then the windows browsing a tag that is gone leave it.
     pub(super) fn follow_tag_renames(&mut self) {
         for (from, to) in self.world.inventory.tags.take_renames() {
             crate::ui::inventory::smart_store::rename_tag(&from, &to);
@@ -429,6 +430,9 @@ impl App {
             self.dual_inventory_ui.rename_tag(&from, &to);
             self.inventory_ui.preferences_dirty |= self.settings.inventory.rename_tag(&from, &to);
         }
+        let (tags, enabled) = (&self.world.inventory.tags, self.settings.inventory.tags_enabled);
+        self.inventory_ui.leave_lost_tags(tags, enabled);
+        self.dual_inventory_ui.leave_lost_tags(tags, enabled);
     }
 
     pub(super) fn submit_marketplace_paste(&mut self, change: aurora_net::inventory::operations::Mutation, cut: bool, editor: Uuid) {
@@ -947,7 +951,7 @@ impl App {
             }
             InvAction::SearchTag(tag) => {
                 let inv = &self.world.inventory;
-                ui::inventory::search_tag(inv, &mut self.inventory_ui, &self.settings.inventory, &tag);
+                ui::inventory::browse_tag(inv, &mut self.inventory_ui, &self.settings.inventory, &tag);
                 ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
             }
             InvAction::MarketplacePaste { to, ids, copy } => self.paste_marketplace_inventory(to, ids, copy),

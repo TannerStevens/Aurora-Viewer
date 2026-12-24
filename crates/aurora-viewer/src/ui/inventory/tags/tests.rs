@@ -423,22 +423,22 @@ fn the_editor_follows_the_selection_or_keeps_to_its_item() {
 }
 
 #[test]
-fn a_search_goes_to_the_main_window_when_this_one_shows_no_list() {
+fn a_browse_goes_to_the_main_window_when_this_one_shows_no_list() {
     let inv = inventory();
     let prefs = InventoryPreferences::default();
     let mut st = InventoryUi::default();
     let mut actions = Vec::new();
-    search_from(&inv, &mut st, &prefs, path("demo"), &mut actions);
+    browse_from(&inv, &mut st, &prefs, path("demo"), &mut actions);
     assert!(matches!(actions.as_slice(), [InvAction::SearchTag(tag)] if *tag == path("demo")));
-    assert!(st.filters.smart.is_none());
+    assert!(st.tag_view.is_none());
     actions.clear();
     st.was_open = true;
-    search_from(&inv, &mut st, &prefs, path("demo"), &mut actions);
+    browse_from(&inv, &mut st, &prefs, path("demo"), &mut actions);
     assert!(actions.is_empty());
-    assert_eq!(st.filters.smart, Some(SmartQuery::tagged_under(&path("demo"))));
+    assert_eq!(st.tag_view, Some(path("demo")));
     // the listings panel is a host's list, without a search
     st.ui_id = listings::PANEL;
-    search_from(&inv, &mut st, &prefs, path("demo"), &mut actions);
+    browse_from(&inv, &mut st, &prefs, path("demo"), &mut actions);
     assert_eq!(actions.len(), 1);
 }
 
@@ -534,4 +534,179 @@ fn the_window_keeps_its_size() {
         },
         |(inv, st, prefs), ctx, p| show(ctx, p, inv, st, prefs),
     );
+}
+
+/// An inventory window that browses `tag`.
+fn browsing(inv: &Inventory, tag: &str) -> InventoryUi {
+    let mut st = InventoryUi::default();
+    browse(inv, &mut st, &InventoryPreferences::default(), &path(tag));
+    assert_eq!(st.tag_view, Some(path(tag)));
+    st
+}
+
+/// What its list holds.
+fn listed(inv: &Inventory, st: &mut InventoryUi) -> Vec<u128> {
+    let facts = Facts::default();
+    let prefs = InventoryPreferences::default();
+    st.view.search(
+        inv,
+        inv.root,
+        &st.search,
+        &prefs,
+        &st.filters,
+        st.tab,
+        st.links_filter,
+        st.tag_view.as_ref(),
+        &facts,
+        facts.agent,
+        1000,
+    );
+    let mut ids: Vec<u128> = st.view.results.iter().map(|id| id.as_u128()).collect();
+    ids.sort_unstable();
+    ids
+}
+
+#[test]
+fn a_tag_browsed_lists_its_items_and_their_links_under_the_other_filters() {
+    let mut inv = inventory();
+    let mut st = browsing(&inv, "object");
+    // 8113 is a link to 8100
+    assert_eq!(listed(&inv, &mut st), [8100, 8109, 8110, 8113]);
+    st.tag_view = Some(path("object.prim"));
+    assert_eq!(listed(&inv, &mut st), [8100, 8109, 8113]);
+    st.filters.links = view::Links::Exclude;
+    assert_eq!(listed(&inv, &mut st), [8100, 8109]);
+    st.filters.always_folders = true;
+    assert_eq!(listed(&inv, &mut st), [8100, 8109], "no folder of its own");
+    st.search = rules::name(&inv, id(8109)).to_lowercase();
+    assert_eq!(listed(&inv, &mut st), [8109]);
+    st.search.clear();
+    inv.tags
+        .apply(Change::Unassign {
+            items: vec![id(8109)],
+            tag: path("object.prim"),
+        })
+        .unwrap();
+    assert_eq!(listed(&inv, &mut st), [8100], "a change of the tags lists them again");
+    inv.tags.apply(Change::Delete { tag: path("object.prim") }).unwrap();
+    assert_eq!(listed(&inv, &mut st), [0u128; 0]);
+}
+
+#[test]
+fn browsing_a_tag_leaves_the_search_the_rules_and_the_links_of_an_item() {
+    let inv = inventory();
+    let prefs = InventoryPreferences::default();
+    // the text typed before the advanced search does not come back
+    let mut st = InventoryUi {
+        search: "hat".into(),
+        ..Default::default()
+    };
+    controls::init_filters(&mut st, &prefs);
+    st.enter_advanced(view::SearchField::Name);
+    browse(&inv, &mut st, &prefs, &path("object"));
+    assert!(!st.advanced && st.filters.smart.is_none() && st.search.is_empty());
+    assert!(st.result_view());
+
+    // the filters Find links set aside do
+    let mut st = InventoryUi::default();
+    controls::init_filters(&mut st, &prefs);
+    st.filters.types = 1 << 6;
+    st.find_links(id(8100));
+    browse(&inv, &mut st, &prefs, &path("object"));
+    assert!(st.links_filter.is_none() && st.saved_filters.is_none());
+    assert_eq!((st.filters.links, st.filters.types), (view::Links::Include, 1 << 6));
+
+    // from another tab: that one shows no tag
+    let mut st = InventoryUi::default();
+    set_tab(&mut st, &prefs, RECENT_TAB);
+    st.search = "recent".into();
+    browse(&inv, &mut st, &prefs, &path("object"));
+    assert_eq!((st.tab, st.browse), (0, inv.root));
+    set_tab(&mut st, &prefs, RECENT_TAB);
+    assert!(st.tag_view.is_none());
+    set_tab(&mut st, &prefs, 0);
+    assert_eq!(st.tag_view, Some(path("object")), "as Find links, there on the way back");
+}
+
+#[test]
+fn going_elsewhere_leaves_the_tag_browsed() {
+    let inv = inventory();
+    let prefs = InventoryPreferences::default();
+    let ways: [(&str, &dyn Fn(&mut InventoryUi)); 7] = [
+        ("a folder", &|st| aurora::browse(st, &prefs, id(8000))),
+        ("a smart search", &|st| st.open_smart(None, Default::default())),
+        ("find similar", &|st| st.find_similar(Default::default())),
+        ("find links", &|st| st.find_links(id(8100))),
+        ("show original", &|st| st.show_original(&inv, id(8100))),
+        ("advanced search", &|st| st.enter_advanced(view::SearchField::Name)),
+        ("the clear button", &|st| st.clear_search_field()),
+    ];
+    for (way, go) in ways {
+        let mut st = browsing(&inv, "object");
+        go(&mut st);
+        assert!(st.tag_view.is_none(), "{way}");
+    }
+    // Find similar, then quick search: no tag comes back
+    let mut st = browsing(&inv, "object");
+    st.find_similar(Default::default());
+    st.leave_advanced();
+    assert!(st.tag_view.is_none());
+}
+
+#[test]
+fn the_clear_button_takes_the_text_then_the_tag_then_the_filters() {
+    let inv = inventory();
+    let mut st = browsing(&inv, "object");
+    st.search = "red".into();
+    st.filters.types = 1 << 6;
+    st.clear_search_field();
+    assert!(st.search.is_empty() && st.tag_view.is_some());
+    st.clear_search_field();
+    assert!(st.tag_view.is_none() && st.filters.types == 1 << 6);
+    st.clear_search_field();
+    assert_eq!(st.filters.types, u32::MAX);
+}
+
+#[test]
+fn the_tag_browsed_follows_a_rename_and_closes_once_gone() {
+    let mut inv = inventory();
+    let window = |tag: &str| {
+        let mut st = browsing(&inv, tag);
+        st.tab_filters[2].tag_view = Some(path(tag));
+        st
+    };
+    let mut st = window("object.prim");
+    st.windows.push(InventoryWindow {
+        id: id(1),
+        root: Uuid::nil(),
+        additional: true,
+        state: Box::new(window("object")),
+        open: true,
+    });
+    inv.tags
+        .apply(Change::Rename {
+            tag: path("object"),
+            to: path("thing"),
+        })
+        .unwrap();
+    for (from, to) in inv.tags.take_renames() {
+        st.rename_tag(&from, &to);
+    }
+    st.leave_lost_tags(&inv.tags, true);
+    let views = |st: &InventoryUi| (st.tag_view.clone(), st.tab_filters[2].tag_view.clone());
+    assert_eq!(views(&st), (Some(path("thing.prim")), Some(path("thing.prim"))));
+    assert_eq!(views(&st.windows[0].state), (Some(path("thing")), Some(path("thing"))));
+
+    // not while the tags are still read
+    let unread = Tags::open(std::env::temp_dir().join(format!("aurora-tags-{}", Uuid::new_v4())));
+    assert!(!unread.ready());
+    st.leave_lost_tags(&unread, true);
+    assert!(st.tag_view.is_some());
+    inv.tags.apply(Change::Delete { tag: path("thing.prim") }).unwrap();
+    st.leave_lost_tags(&inv.tags, true);
+    assert_eq!(views(&st), (None, None));
+    assert!(st.windows[0].state.tag_view.is_some(), "its own tag is still there");
+    // the tags turned off
+    st.leave_lost_tags(&inv.tags, false);
+    assert_eq!(views(&st.windows[0].state), (None, None));
 }

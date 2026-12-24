@@ -163,6 +163,7 @@ fn go(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, place
     set_tab(st, prefs, place.tab);
     if place.tab == 0 && inv.folders.contains_key(&place.folder) {
         st.search.clear();
+        st.tag_view = None;
         st.browse = place.folder;
     }
     st.selection.clear();
@@ -444,6 +445,32 @@ mod tests {
         }
         assert_eq!(h.behind().count(), LIMIT);
         assert_eq!(h.behind().last(), Some(at(19)));
+    }
+
+    #[test]
+    fn a_step_leaves_the_tag_browsed_with_its_tab() {
+        let inv = tree();
+        let prefs = InventoryPreferences::default();
+        let mut st = InventoryUi {
+            browse: Uuid::from_u128(3),
+            ..Default::default()
+        };
+        st.tag_view = crate::world::inventory::tags::TagPath::parse("clothing").ok();
+        // a shortcut keeps it for the way back to the main tab
+        go_new(
+            &inv,
+            &mut st,
+            &prefs,
+            Place {
+                tab: 2,
+                folder: Uuid::nil(),
+            },
+        );
+        assert!(st.tag_view.is_none());
+        set_tab(&mut st, &prefs, 0);
+        assert!(st.tag_view.is_some());
+        go_new(&inv, &mut st, &prefs, at(2));
+        assert!(st.tag_view.is_none());
     }
 
     #[test]

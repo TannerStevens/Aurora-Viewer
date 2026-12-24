@@ -201,12 +201,19 @@ fn folder_target(
     menu::context_menu(response, p, |ui| context::show(ui, p, inv, id, st, prefs, facts, actions));
 }
 
+/// Whether the list is `folder`'s: the column shows its row selected. Not
+/// while a tag is browsed, whose own row is.
+fn shows(st: &InventoryUi, folder: Uuid) -> bool {
+    st.tab == 0 && st.browse == folder && st.tag_view.is_none()
+}
+
 /// Show the explorer in `folder`: the user's own move, which a copied
 /// folder still waiting does not undo (`InventoryUi::view_changed`).
 pub(in crate::ui::inventory) fn browse(st: &mut InventoryUi, prefs: &InventoryPreferences, folder: Uuid) {
     st.view_changed();
     set_tab(st, prefs, 0);
     st.search.clear();
+    st.tag_view = None;
     st.browse = folder;
     // A pointer selection is already in sight, even if its row is partly clipped.
     st.side.shown = folder;
@@ -285,7 +292,7 @@ fn quick_access(
         let name = folder_name(inv, id);
         let icon = tree::folder_icon(folder.info.type_default, false);
         let color = folder_colors::tint(prefs, id);
-        let selected = st.tab == 0 && st.browse == id;
+        let selected = shows(st, id);
         // a pin is moved by dragging it. The handle is laid out under the
         // row, and senses clicks too: egui gives the row on top its clicks
         // (left and right) and the handle the drag; a drag-only widget on
@@ -440,7 +447,7 @@ pub(super) fn show(
     let scoped = base != inv.root;
     if scoped {
         // A folder window: its folder, where "All inventory" would be.
-        let response = entry(ui, p, "folder-filled", &folder_name(inv, base), None, 0, st.browse == base, 8.0);
+        let response = entry(ui, p, "folder-filled", &folder_name(inv, base), None, 0, shows(st, base), 8.0);
         if response.clicked() {
             browse(st, prefs, base);
         }
@@ -448,7 +455,7 @@ pub(super) fn show(
         folder_target(ui, p, inv, base, &response, &mut open, st, prefs, facts, actions);
     }
     // The shortcuts.
-    let everything = st.tab == 0 && st.browse == inv.root;
+    let everything = shows(st, inv.root);
     if !scoped
         && entry(
             ui,
@@ -588,7 +595,7 @@ pub(super) fn show(
         for row in &rows[range] {
             let Some(folder) = inv.folders.get(&row.id) else { continue };
             let left = 4.0 + row.depth as f32 * INDENT + CARET + 4.0;
-            let selected = st.tab == 0 && st.browse == row.id;
+            let selected = shows(st, row.id);
             let name = folder_name(inv, row.id);
             let icon = tree::folder_icon(folder.info.type_default, row.open);
             let color = folder_colors::tint(prefs, row.id);
@@ -654,7 +661,7 @@ pub(super) fn show(
             &folder_name(inv, trash),
             Some(st.counts.trash),
             0,
-            st.tab == 0 && st.browse == trash,
+            shows(st, trash),
             8.0,
         );
         if response.clicked() {

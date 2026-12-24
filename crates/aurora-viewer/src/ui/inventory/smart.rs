@@ -316,7 +316,8 @@ impl SmartQuery {
         self.root.rename_tag(from, to)
     }
 
-    /// Everything tagged `path` or under it: what a click on a tag shows.
+    /// Everything tagged `path` or under it.
+    #[cfg(test)]
     pub fn tagged_under(path: &TagPath) -> Self {
         let mut query = Self::default();
         query.root.nodes.push(Node::Rule(Rule::text(Field::Tag, Op::Is, path.as_str())));

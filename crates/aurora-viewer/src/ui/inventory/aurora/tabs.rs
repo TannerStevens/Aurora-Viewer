@@ -82,6 +82,8 @@ fn take(st: &mut InventoryUi) -> Tab {
 /// `tab` shown in the pane's fields.
 fn put(st: &mut InventoryUi, prefs: &InventoryPreferences, tab: Tab) {
     set_tab(st, prefs, tab.place.tab);
+    // the tab shows its folder, not the tag the one left browsed
+    st.tag_view = None;
     if !tab.place.folder.is_nil() {
         st.browse = tab.place.folder;
     }
@@ -627,12 +629,16 @@ mod tests {
         st.selected = Some(id(11));
         assert_eq!(st.tabs.len(), 1);
 
+        // a tag browsed stays with neither tab: each shows its folder
+        st.tag_view = crate::world::inventory::tags::TagPath::parse("clothing").ok();
         // a tab behind: the pane stays
         assert!(open(&mut st, &prefs, id(2), false));
+        assert!(st.tag_view.is_some());
         assert_eq!((st.tabs.len(), st.tabs.active, at(&st)), (2, 0, id(1)));
         // a tab shown
         assert!(open(&mut st, &prefs, id(3), true));
         assert_eq!((st.tabs.len(), st.tabs.active, at(&st)), (3, 2, id(3)));
+        assert!(st.tag_view.is_none());
         assert!(st.selection.is_empty() && !st.history.can_back());
         st.folder_filter = Some("hat".into());
         st.folder_filter_at = Some(id(3));

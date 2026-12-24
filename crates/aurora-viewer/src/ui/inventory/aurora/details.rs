@@ -372,6 +372,7 @@ pub(super) fn strip(
                 } else {
                     st.browse = folder.info.id;
                     set_tab(st, prefs, 0);
+                    st.tag_view = None;
                 }
             }
             more(ui, p, st, id);
@@ -798,6 +799,7 @@ fn details_below(
             {
                 st.browse = folder.info.id;
                 set_tab(st, prefs, 0);
+                st.tag_view = None;
             }
             if can_give(inv, &[id], st, facts)
                 && widgets::action_button(ui, p, "share", "", widgets::ActionKind::Flat, Vec2::splat(28.0))
@@ -888,7 +890,7 @@ fn details_below(
         });
     }
     match tags::row(ui, p, inv, prefs, id) {
-        Some(tags::Asked::Search(tag)) => tags::search(inv, st, prefs, &tag),
+        Some(tags::Asked::Search(tag)) => tags::browse(inv, st, prefs, &tag),
         Some(tags::Asked::Edit) => tags::open(st, &[id]),
         None => {}
     }

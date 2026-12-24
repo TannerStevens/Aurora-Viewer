@@ -351,11 +351,13 @@ fn advanced_search(ui: &mut egui::Ui, p: &Palette, tags: &Tags, st: &mut Invento
 }
 
 /// The filter field and its clear action: the text typed, the mode listing
-/// an item's links, or the filters when nothing is typed. Returns the field.
+/// an item's links, the tag browsed, or the filters when nothing is typed. Returns the field.
 pub fn search_input(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, hint: &str, width: f32) -> egui::Response {
-    let clear_shown = !st.search.is_empty() || st.filters.active_in(st.tab) || st.links_filter.is_some();
+    let clear_shown = !st.search.is_empty() || st.filters.active_in(st.tab) || st.links_filter.is_some() || st.tag_view.is_some();
     let tip = if st.links_filter.is_some() {
         aurora_i18n::tr!("ui-inventory-controls-exit-linked-mode")
+    } else if st.search.is_empty() && st.tag_view.is_some() {
+        aurora_i18n::tr!("inventory-tags-leave")
     } else if st.search.is_empty() {
         aurora_i18n::tr!("ui-inventory-controls-clear-filters")
     } else {

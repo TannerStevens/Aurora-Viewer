@@ -124,6 +124,12 @@ impl TagPath {
         let rest = self.0.strip_prefix(&from.0).unwrap_or_default();
         Self::sized(format!("{}{rest}", to.0))
     }
+
+    /// What this path is called once the tag `from` became `to`; None when
+    /// it is neither `from` nor under it.
+    pub fn renamed(&self, from: &TagPath, to: &TagPath) -> Option<TagPath> {
+        self.is_or_under(from).then(|| self.moved(from, to).ok()).flatten()
+    }
 }
 
 impl Ord for TagPath {

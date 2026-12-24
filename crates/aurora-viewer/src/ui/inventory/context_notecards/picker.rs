@@ -92,8 +92,19 @@ impl Picker {
             links: view::Links::Exclude,
             ..Default::default()
         };
-        self.view
-            .search(inv, inv.root, query, &prefs, &filters, 0, None, &Facts::default(), Uuid::nil(), 0);
+        self.view.search(
+            inv,
+            inv.root,
+            query,
+            &prefs,
+            &filters,
+            0,
+            None,
+            None,
+            &Facts::default(),
+            Uuid::nil(),
+            0,
+        );
         self.tree.prepare(&self.view, inv.root, usize::from(!query.trim().is_empty()), true);
     }
 

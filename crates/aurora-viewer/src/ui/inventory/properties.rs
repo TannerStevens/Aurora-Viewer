@@ -75,7 +75,7 @@ pub(super) fn show(
         st.thumbnail.open(id);
     }
     match response.tags {
-        Some(tags::Asked::Search(tag)) => tags::search_from(inv, st, prefs, tag, actions),
+        Some(tags::Asked::Search(tag)) => tags::browse_from(inv, st, prefs, tag, actions),
         Some(tags::Asked::Edit) => tags::open_item(st, id),
         None => {}
     }

@@ -231,7 +231,7 @@ fn draw_tree(
                 st.visible.clear();
                 if scrolling == Some(true) {
                     st.view
-                        .search(inv, root, "", prefs, &st.filters, 0, None, facts, facts.agent, view::now());
+                        .search(inv, root, "", prefs, &st.filters, 0, None, None, facts, facts.agent, view::now());
                     prepare_result_tree(st, inv, root);
                     search_scroll(ui, p, &Icons::default(), inv, st, prefs, facts, actions, 170.0);
                 } else {
