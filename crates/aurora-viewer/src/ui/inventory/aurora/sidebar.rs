@@ -103,6 +103,11 @@ impl TagTree {
 }
 
 impl Sidebar {
+    /// Shows what is under `tag` (the demo).
+    pub(in super::super) fn open_tag(&mut self, tag: &TagPath) {
+        self.tags.set_open(tag, true);
+    }
+
     /// The open tags follow a renamed one.
     pub(in super::super) fn rename_tag(&mut self, from: &TagPath, to: &TagPath) {
         self.tags.open = std::mem::take(&mut self.tags.open)

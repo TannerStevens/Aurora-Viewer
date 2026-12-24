@@ -8758,7 +8758,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_PHYSICS_EDIT=1\|new\|drag` | Physics layer editor: a worn layer, "New physics", sliders moving |
 | `AURORA_DEMO_AVATAR_HEALTH=undeform\|refresh` | Me › Avatar health's Undeform avatar or Refresh attachments at frame 600 |
 | `AURORA_DEMO_RELOAD_AVATAR=other\|self` | "Reload avatar" of the right-click menu, on the other avatar or ours |
-| `AURORA_DEMO_INVENTORY=<mode>` | Synthetic inventory, animation playback previews, link type icons, system folder icons, a new account's missing system folders, lost inventory recovery, menus, layout notecards, filters, drag feedback, windows, keyboard, IME type-ahead, search selection, advanced search and tags; `aurora…` modes show Aurora's window at each width |
+| `AURORA_DEMO_INVENTORY=<mode>` | Synthetic inventory, animation playback previews, link type icons, system folder icons, a new account's missing system folders, lost inventory recovery, menus, layout notecards, filters, drag feedback, windows, keyboard, IME type-ahead, search selection, advanced search, tags and the items of a tag; `aurora…` modes show Aurora's window at each width |
 | `AURORA_DEMO_INVENTORY_FAULT=<mode>` | The `big:…,fetch` demo's intended AIS failures: `transient[=<n>]`, `too-big`, `limit=<n>` |
 | `AURORA_DEMO_GESTURES=manager\|editor\|numpad\|chat-keys\|play\|replay\|once\|channel\|channel-replace\|completion\|completion-send\|list\|communicate\|communicate-open\|delete\|voicelevel` | Gesture manager, editor, numeric and focused-chat shortcuts, playback, back-to-back replays, commands to worn scripts and replacements on a channel, completion, the chat bar's list of gestures, menu access and the voice level gestures |
 | `AURORA_DEMO_IMPORTS=<mode>` | Import window and synthetic assets; `launcher` / `settings` open empty tabs; `icon-bar` opens the import floating block; `type-*` opens the import window on that type |
@@ -9966,6 +9966,19 @@ Viewer's upload window.
   that Escape closes the list and not the window, a rename and a delete under
   All tags with Undo, and that a click on a tag of the details shows its
   items.
+- **`AURORA_DEMO_INVENTORY=tag-view|aurora-tag-view|aurora-tag-view-medium`**:
+  the items of a tag, in the Legacy or the Aurora inventory, wide or medium. At frame 600 the tag "object" is
+  browsed and the no-copy object selected, which has two of its tags. Capture
+  620: a header for each tag under "object" with its number of items, that
+  item under "no-copy" and again, dimmed, under "prim", both highlighted;
+  Aurora's column shows the tags with "object" open and highlighted, and the
+  chip "Tag: object" (where the folder's path is, at the medium width). Check that a header folds its items and that the
+  dimmed row then becomes the item's ordinary one, that Left does the same
+  from an item, that a rename started on the dimmed row is typed in the other
+  one, that the chip's cross (the search field's in the Legacy list and the
+  narrow windows) or a folder of the column leaves the tag, that nothing can
+  be dropped in the list, and that items dropped on a tag of the column take
+  it.
 - **`AURORA_DEMO_INVENTORY=bulk-multi|bulk-folder|bulk-permissions`**: selected items
   and folder context menus expose Bulk permissions; the last mode opens the
   shared type/permission controls directly. Apply/OK use synthetic inventory

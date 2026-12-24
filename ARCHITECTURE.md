@@ -3104,10 +3104,23 @@ properties. The editor follows its window's selection, or keeps to the item
 whose properties opened it; what it shows of a selection is read again only
 when the selection, the inventory or the tags change. It applies its changes
 to `Inventory::tags` itself, from the three places that draw the inventory's
-floaters. A click on a pill runs the smart search of the tag in its window,
-or through `InvAction::SearchTag` in the main one when the window has no list
-of its own. `InventoryPreferences::tags_enabled` (on by default) hides the
-menu entry and the pills and keeps the tags.
+floaters. A click on a pill, or on "Show the items with this tag" in the
+editor, browses the tag in its window (`tags::browse`), or through
+`InvAction::SearchTag` in the main one when the window has no list of its
+own. `InventoryPreferences::tags_enabled` (on by default) hides the menu
+entry, the pills and the column's tags, and keeps the tags.
+
+The tag browsed is `InventoryUi::tag_view`, one per tab, never saved: each way
+to another list clears it, `rename_tag` and `leave_lost_tags` follow the tags'
+changes. `ViewCache::search` keeps the items of the tag and of those under it,
+under the other filters, and lists them by tag instead of by folder
+(`view::Clustered`). `TreeState` makes rows of them: a header per tag, the
+first row in sight of an item (`RowKind::Entry`, the one in `order`: keys,
+range selection, rename) and its other ones (`RowKind::Proxy`, dimmed, which
+act on the item). `rows` and `order` therefore differ in length: a row's place
+is `TreeState::row_of`. The list takes no drop meanwhile. Aurora's column
+lists the tags (`aurora/sidebar.rs`, `TagTree`): a click browses one, items
+dropped on one take it.
 
 `creation_permissions.rs` stores independent creation defaults and resolves them
 before asynchronous uploads, including new scripts in object contents. The

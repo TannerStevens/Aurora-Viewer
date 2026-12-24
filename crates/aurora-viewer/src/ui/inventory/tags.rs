@@ -871,11 +871,11 @@ fn fitting(widths: &[f32], more: f32, room: f32) -> usize {
         .unwrap_or(0)
 }
 
-/// The demo of the tags (`demo_mode`): the editor beside the inventory.
+/// The demo of the tags, when it is one.
 fn demo_mode() -> Option<String> {
     std::env::var("AURORA_DEMO_INVENTORY")
         .ok()
-        .filter(|mode| matches!(mode.as_str(), "tags" | "aurora-tags"))
+        .filter(|mode| matches!(mode.as_str(), "tags" | "aurora-tags") || mode.contains("tag-view"))
 }
 
 /// `AURORA_DEMO_INVENTORY=tags|aurora-tags`: the editor open, over the tags
@@ -890,13 +890,27 @@ pub fn demo(st: &mut InventoryUi) {
 ///   properties;
 /// - 700: with the shirt and the script. Capture 750: "demo" on the three,
 ///   the others "1 of 3".
-pub fn demo_frame(ctx: &egui::Context, st: &mut InventoryUi, frame: u64) {
+///
+/// `tag-view|aurora-tag-view|aurora-tag-view-medium`: at 600, `object` browsed, open in Aurora's
+/// column, and the item under two of its tags selected. Capture 620.
+pub fn demo_frame(ctx: &egui::Context, inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, frame: u64) {
     let selected: &[u128] = match frame {
         600 => &[8100],
         700 => &[8100, 8102, 8111],
         _ => return,
     };
     let Some(mode) = demo_mode() else { return };
+    if mode.contains("tag-view") {
+        if frame == 600
+            && let Ok(tag) = TagPath::parse("object")
+        {
+            browse(inv, st, prefs, &tag);
+            st.side.open_tag(&tag);
+            st.selected = Some(Uuid::from_u128(8109));
+            st.selection = st.selected.into_iter().collect();
+        }
+        return;
+    }
     st.selection = selected.iter().map(|id| Uuid::from_u128(*id)).collect();
     st.selected = Some(Uuid::from_u128(8100));
     if frame != 600 {

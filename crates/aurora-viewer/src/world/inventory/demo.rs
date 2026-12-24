@@ -342,7 +342,8 @@ pub fn seed(inv: &mut Inventory, agent: Uuid) {
 
 /// Tags on the items of `seed`, in memory: nested ones, several on an item,
 /// one shared by many, one without an item
-/// (`AURORA_DEMO_INVENTORY=tags|aurora-tags`).
+/// (`AURORA_DEMO_INVENTORY=tags|aurora-tags|tag-view|
+/// aurora-tag-view|aurora-tag-view-medium`).
 pub fn seed_tags(inv: &mut Inventory) {
     use super::tags::{Change, TagPath, snapshot};
     // (two in other scripts: a tag is the user's own word, in their language)
