@@ -887,6 +887,11 @@ fn details_below(
             rights::label(ui, p, permissions, Rights::Mine);
         });
     }
+    match tags::row(ui, p, inv, prefs, id) {
+        Some(tags::Asked::Search(tag)) => tags::search(inv, st, prefs, &tag),
+        Some(tags::Asked::Edit) => tags::open(st, &[id]),
+        None => {}
+    }
     widgets::divider(ui, p);
     // The next owner's rights: what a resident it is given to gets.
     heading(ui, p, aurora_i18n::tr!("inventory-details-next-owner"));

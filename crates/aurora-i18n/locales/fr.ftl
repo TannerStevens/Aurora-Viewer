@@ -16564,6 +16564,43 @@ inventory-folder-color-restore = Rétablir par défaut
 inventory-folder-color-private = Ces couleurs ne sont visibles que par vous.
 inventory-folder-color-many = { $count } dossiers
 inventory-folder-color-none = Sélectionnez un dossier pour le colorer.
+inventory-tags = Étiquettes
+inventory-tags-help = Ajoute « Étiquettes… » au menu d’un élément, pour classer et retrouver vos éléments avec vos propres étiquettes, et montre celles d’un élément dans ses détails. Les étiquettes restent sur cet ordinateur : personne d’autre ne les voit.
+inventory-tags-menu = Étiquettes…
+inventory-tags-select = Sélectionnez un élément pour l’étiqueter.
+inventory-tags-items = { $count ->
+    [one] { $count } élément
+   *[other] { $count } éléments
+}
+inventory-tags-none = Aucune étiquette
+inventory-tags-partial = { $some } sur { $all }
+inventory-tags-give-all = Donner cette étiquette à tous les éléments sélectionnés
+inventory-tags-remove = Retirer cette étiquette
+inventory-tags-edit = Modifier les étiquettes
+inventory-tags-search = Afficher les éléments qui ont cette étiquette
+inventory-tags-add-hint = Ajouter une étiquette, par exemple object.prim
+inventory-tags-create = Créer « { $tag } »
+inventory-tags-all = Toutes les étiquettes
+inventory-tags-delete-confirm = { $count ->
+    [one] Supprimer « { $tag } » ? { $count } élément la perd.
+   *[other] Supprimer « { $tag } » ? { $count } éléments la perdent.
+}
+inventory-tags-delete-branch = { $count ->
+    [0] Supprimer « { $tag } » et toutes les étiquettes qu’elle contient ?
+    [one] Supprimer « { $tag } » et toutes les étiquettes qu’elle contient ? { $count } élément les perd.
+   *[other] Supprimer « { $tag } » et toutes les étiquettes qu’elle contient ? { $count } éléments les perdent.
+}
+inventory-tags-private = Les étiquettes restent sur cet ordinateur. Personne d’autre ne les voit.
+inventory-tags-loading = Chargement de vos étiquettes…
+inventory-tags-read-only = Vos étiquettes sont visibles mais pas modifiables : leur fichier vient d’une version plus récente d’Aurora, ou ne peut pas être écrit.
+inventory-tags-error-empty = Une partie de l’étiquette est vide.
+inventory-tags-error-character = Une étiquette ne peut pas contenir « { $character } ».
+inventory-tags-error-long = Chaque partie d’une étiquette a { $max } caractères au maximum.
+inventory-tags-error-path-long = Une étiquette a { $max } caractères au maximum, points compris.
+inventory-tags-error-deep = Une étiquette a { $max } niveaux au maximum.
+inventory-tags-error-taken = L’étiquette « { $tag } » existe déjà.
+inventory-tags-error-inside = Une étiquette ne peut pas être déplacée sous elle-même.
+inventory-tags-error-gone = Cette étiquette n’existe plus.
 
 area-search-group = Groupe
 area-search-last-owner = Dernier propriétaire

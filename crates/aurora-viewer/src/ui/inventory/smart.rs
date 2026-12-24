@@ -317,7 +317,6 @@ impl SmartQuery {
     }
 
     /// Everything tagged `path` or under it: what a click on a tag shows.
-    #[allow(dead_code)] // the pills of the tag windows
     pub fn tagged_under(path: &TagPath) -> Self {
         let mut query = Self::default();
         query.root.nodes.push(Node::Rule(Rule::text(Field::Tag, Op::Is, path.as_str())));

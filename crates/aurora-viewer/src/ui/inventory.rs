@@ -126,6 +126,9 @@ pub(crate) mod smart;
 mod smart_builder;
 pub(crate) mod smart_store;
 mod tag_complete;
+mod tags;
+pub(crate) use tags::search as search_tag;
+pub use tags::{demo as tags_demo, demo_frame as tags_demo_frame};
 pub(crate) mod task_drop;
 pub(crate) mod task_selection;
 pub mod thumbnail;
@@ -339,6 +342,9 @@ pub enum InvAction {
     RefreshAttachment(Uuid),
     ShowMain(Uuid),
     FindLinks(Uuid),
+    /// The items of a tag, asked by a window without a list of its own: the
+    /// main window shows them.
+    SearchTag(crate::world::inventory::tags::TagPath),
     MarketplacePaste {
         to: Uuid,
         ids: Vec<Uuid>,
@@ -848,6 +854,7 @@ fn keeps_window(w: &InventoryWindow) -> bool {
         || w.state.thumbnail.item.is_some()
         || w.state.bulk_permissions.active()
         || w.state.detach_delete.is_some()
+        || w.state.tag_editor.is_some()
 }
 
 /// The additional window's id: one at a time, its place and size kept
@@ -1203,6 +1210,7 @@ pub struct InventoryUi {
     pub message: String,
     pub dialog: Option<EditDialog>,
     folder_color: Option<folder_colors::Picker>,
+    tag_editor: Option<tags::Editor>,
     move_to: Option<move_to::MoveTo>,
     pub links_filter: Option<Uuid>,
     pub windows: Vec<InventoryWindow>,
@@ -1423,7 +1431,11 @@ impl InventoryUi {
 
     /// A dialog of this pane that stays on screen with the window closed.
     fn has_dialog(&self) -> bool {
-        self.dialog.is_some() || self.move_to.is_some() || self.thumbnail.item.is_some() || self.bulk_permissions.active()
+        self.dialog.is_some()
+            || self.move_to.is_some()
+            || self.thumbnail.item.is_some()
+            || self.bulk_permissions.active()
+            || self.tag_editor.is_some()
     }
 
     pub(crate) fn additional_open(&self) -> bool {
@@ -4602,6 +4614,7 @@ pub fn show(
     st.was_open = *open && !super::widgets::floater_minimized(ctx, "inventory");
     controls::dialogs(ctx, p, &inv.tags, st, prefs);
     folder_colors::show(ctx, p, inv, st, prefs);
+    tags::show(ctx, p, inv, st, prefs);
     finish_hidden_rename(inv, st, &mut actions);
     dialogs::show(ctx, p, icons, inv, st, prefs, &facts, images, &mut actions);
     move_to::show(ctx, p, icons, inv, st, prefs, &facts, &mut actions);
@@ -4641,6 +4654,7 @@ pub fn show(
         dual.was_open = *open && !super::widgets::floater_minimized(ctx, "inventory");
         controls::dialogs(ctx, p, &world.inventory.tags, dual, prefs);
         folder_colors::show(ctx, p, &world.inventory, dual, prefs);
+        tags::show(ctx, p, &mut world.inventory, dual, prefs);
         finish_hidden_rename(&world.inventory, dual, &mut dual_actions);
         dialogs::show(ctx, p, icons, &world.inventory, dual, prefs, &facts, images, &mut dual_actions);
         move_to::show(ctx, p, icons, &mut world.inventory, dual, prefs, &facts, &mut dual_actions);
@@ -4855,6 +4869,7 @@ pub fn show(
         }
         controls::dialogs(ctx, p, &world.inventory.tags, &mut w.state, prefs);
         folder_colors::show(ctx, p, &world.inventory, &mut w.state, prefs);
+        tags::show(ctx, p, &mut world.inventory, &mut w.state, prefs);
         context_catalog::process_deferred(&mut world.inventory, &mut w.state, prefs, &facts, &mut actions);
         delete::finish_detach(&world.inventory, &mut w.state, prefs, &facts, &mut actions);
         dialogs::show(ctx, p, icons, &world.inventory, &mut w.state, prefs, &facts, images, &mut actions);

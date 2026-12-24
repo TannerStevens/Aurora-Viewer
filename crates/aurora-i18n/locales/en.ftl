@@ -16547,6 +16547,43 @@ inventory-folder-color-restore = Restore default
 inventory-folder-color-private = Only you see these colors.
 inventory-folder-color-many = { $count } folders
 inventory-folder-color-none = Select a folder to color it.
+inventory-tags = Tags
+inventory-tags-help = Add “Tags…” to an item’s menu, to sort and find your items by tags of your own, and show an item’s tags in its details. The tags stay on this computer: nobody else sees them.
+inventory-tags-menu = Tags…
+inventory-tags-select = Select an item to tag it.
+inventory-tags-items = { $count ->
+    [one] { $count } item
+   *[other] { $count } items
+}
+inventory-tags-none = No tags
+inventory-tags-partial = { $some } of { $all }
+inventory-tags-give-all = Give this tag to all the selected items
+inventory-tags-remove = Remove this tag
+inventory-tags-edit = Edit tags
+inventory-tags-search = Show the items with this tag
+inventory-tags-add-hint = Add a tag, such as object.prim
+inventory-tags-create = Create “{ $tag }”
+inventory-tags-all = All tags
+inventory-tags-delete-confirm = { $count ->
+    [one] Delete “{ $tag }”? { $count } item loses it.
+   *[other] Delete “{ $tag }”? { $count } items lose it.
+}
+inventory-tags-delete-branch = { $count ->
+    [0] Delete “{ $tag }” and all the tags under it?
+    [one] Delete “{ $tag }” and all the tags under it? { $count } item loses them.
+   *[other] Delete “{ $tag }” and all the tags under it? { $count } items lose them.
+}
+inventory-tags-private = Tags stay on this computer. Nobody else sees them.
+inventory-tags-loading = Loading your tags…
+inventory-tags-read-only = Your tags can be seen but not changed: their file was saved by a newer version of Aurora, or cannot be written.
+inventory-tags-error-empty = A part of the tag is empty.
+inventory-tags-error-character = A tag cannot contain “{ $character }”.
+inventory-tags-error-long = Each part of a tag has { $max } characters at most.
+inventory-tags-error-path-long = A tag has { $max } characters at most, its dots included.
+inventory-tags-error-deep = A tag has { $max } levels at most.
+inventory-tags-error-taken = The tag “{ $tag }” already exists.
+inventory-tags-error-inside = A tag cannot move under itself.
+inventory-tags-error-gone = This tag no longer exists.
 
 area-search-group = Group
 area-search-last-owner = Previous owner

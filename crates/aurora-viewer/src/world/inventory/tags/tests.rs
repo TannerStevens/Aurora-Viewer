@@ -39,6 +39,10 @@ fn rename(tags: &mut Tags, tag: &str, to: &str) -> Result<(), Refused> {
     })
 }
 
+fn count(tags: &Tags) -> usize {
+    tags.index.all().len()
+}
+
 fn paths(tags: &Tags, ids: &[TagId]) -> Vec<String> {
     ids.iter().map(|tag| tags.path(*tag).to_string()).collect()
 }
@@ -105,13 +109,13 @@ fn a_path_knows_its_place() {
 #[test]
 fn a_tag_is_made_with_its_ancestors_and_listed_by_name() {
     let mut tags = Tags::memory();
-    assert!(tags.ready() && !tags.read_only() && tags.is_empty());
+    assert!(tags.ready() && !tags.read_only() && count(&tags) == 0);
     let before = tags.revision();
     assign(&mut tags, &[1, 2, 2], "object.prim");
     assert!(tags.revision() > before);
     assign(&mut tags, &[1], "demo");
     assign(&mut tags, &[1], "object.mesh");
-    assert_eq!(tags.len(), 4);
+    assert_eq!(count(&tags), 4);
     assert_eq!(paths(&tags, tags.roots()), ["demo", "object"]);
     let object = tags.find(&path("object")).unwrap();
     let prim = tags.find(&path("object.prim")).unwrap();
@@ -120,9 +124,6 @@ fn a_tag_is_made_with_its_ancestors_and_listed_by_name() {
     assert!(tags.of(id(9)).is_empty());
     assert_eq!(tags.items(prim).len(), 2);
     assert!(tags.items(object).is_empty(), "an item holds the tag it was given only");
-    assert_eq!(tags.name(prim), "prim");
-    assert_eq!(tags.parent(prim), Some(object));
-    assert!(tags.is_or_under(prim, object) && tags.is_or_under(object, object) && !tags.is_or_under(object, prim));
     assert_eq!(paths(&tags, &tags.subtree(object)), ["object", "object.mesh", "object.prim"]);
 }
 
@@ -192,9 +193,8 @@ fn an_undo_brings_back_a_deleted_subtree_with_its_items() {
     assert!(!text(&tags).contains(&id(3).to_string()), "nothing kept of an item without a tag");
     // the id still held names nothing, and one never given neither
     for gone in [old, TagId(9999)] {
-        assert!(!tags.contains(gone) && !tags.is_or_under(gone, gone));
         assert!(tags.items(gone).is_empty() && tags.children(gone).is_empty() && tags.subtree(gone).is_empty());
-        let _ = (tags.path(gone), tags.name(gone), tags.parent(gone));
+        let _ = tags.path(gone);
     }
     assert!(tags.undo());
     assert_eq!(text(&tags), before);
@@ -250,7 +250,7 @@ fn tags_are_found_by_glob_and_by_what_is_typed() {
     assert_eq!(glob("*necklace"), ["clothing.accessory.necklace", "necklace"]);
     assert_eq!(glob("clothing.shir?"), ["clothing.shirt"]);
     assert!(glob("clothingxshirt").is_empty() && glob("clothing[.]shirt").is_empty() && glob(" ").is_empty());
-    assert_eq!(glob("*").len(), tags.len());
+    assert_eq!(glob("*").len(), count(&tags));
 
     let complete = |typed: &str| paths(&tags, &tags.complete(typed, 10));
     assert_eq!(
@@ -468,7 +468,7 @@ fn a_file_that_is_no_tags_file_is_set_aside() {
     let folder = Folder::new();
     folder.write("{ damaged");
     let mut tags = loaded(Tags::open(folder.file()));
-    assert!(tags.is_empty() && !tags.read_only());
+    assert!(count(&tags) == 0 && !tags.read_only());
     let names = folder.names();
     assert!(names.len() == 1 && names[0].starts_with("inventory-tags.unreadable-"), "{names:?}");
     assert_eq!(
@@ -511,12 +511,12 @@ fn an_entry_not_understood_costs_itself_and_a_copy_is_kept() {
 
 #[test]
 fn a_file_of_a_newer_build_is_only_read() {
-    for (file, count) in [(r#"{"version":2,"tags":{"a.b":[]}}"#, 2), (r#"{"version":2,"labels":[]}"#, 0)] {
+    for (file, expected) in [(r#"{"version":2,"tags":{"a.b":[]}}"#, 2), (r#"{"version":2,"labels":[]}"#, 0)] {
         let folder = Folder::new();
         folder.write(file);
         let mut tags = loaded(Tags::open(folder.file()));
         assert!(tags.ready() && tags.read_only());
-        assert_eq!(tags.len(), count);
+        assert_eq!(count(&tags), expected);
         assert_eq!(tags.apply(Change::Create { tag: path("c") }), Err(Refused::ReadOnly));
         drop(tags);
         assert_eq!(folder.names(), [FILE]);
@@ -573,7 +573,7 @@ fn the_frame_does_not_wait_for_a_stalled_disk_and_the_next_reader_does() {
     std::thread::sleep(Duration::from_millis(50));
     assert!(!second.poll(), "not read while the first still has it");
     drop(free);
-    assert_eq!(loaded(second).len(), 1);
+    assert_eq!(count(&loaded(second)), 1);
 }
 
 #[test]
@@ -640,9 +640,9 @@ fn a_link_shows_the_tags_of_its_target_loaded_or_not() {
 fn the_demo_seeds_its_tags() {
     let mut inv = Inventory::default();
     crate::world::inventory::demo::seed(&mut inv, id(2));
-    assert!(inv.tags.is_empty(), "the other scenarios show none");
+    assert_eq!(count(&inv.tags), 0, "the other scenarios show none");
     crate::world::inventory::demo::seed_tags(&mut inv);
-    assert!(inv.tags.len() > 5);
+    assert!(count(&inv.tags) > 5);
     assert!(inv.tags.of(id(8100)).len() > 1);
     let tagged: HashSet<Uuid> = inv.tags.glob("*").iter().flat_map(|tag| inv.tags.items(*tag)).copied().collect();
     assert!(!tagged.is_empty() && tagged.iter().all(|item| inv.items.contains_key(item)));

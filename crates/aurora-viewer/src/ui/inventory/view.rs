@@ -533,6 +533,9 @@ pub struct InventoryPreferences {
     /// Folder icon colors (`folder_colors.rs`): this viewer only, on by default.
     pub folder_colors_enabled: bool,
     pub folder_colors: std::collections::BTreeMap<Uuid, [u8; 3]>,
+    /// The user's tags (`tags.rs`): the menu's "Tags…" and the pills of the
+    /// details and the properties. Off hides them; the tags are kept.
+    pub tags_enabled: bool,
     /// The folders pinned to the explorer's column (Quick access), in their
     /// order. Aurora's.
     pub pinned: Vec<Uuid>,
@@ -596,6 +599,7 @@ impl Default for InventoryPreferences {
             dual_panel: false,
             folder_colors_enabled: true,
             folder_colors: Default::default(),
+            tags_enabled: true,
             pinned: Vec::new(),
             view_per_folder: false,
             folder_views: Default::default(),

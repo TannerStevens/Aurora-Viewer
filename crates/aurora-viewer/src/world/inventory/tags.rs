@@ -13,10 +13,6 @@
 //! A tag is never taken off an item because the item is missing: the
 //! inventory loads folder by folder, and absence is not deletion.
 
-// The windows and the search that use the rest of this API come in the next
-// changes of the feature; the last of them removes this line.
-#![allow(dead_code, unused_imports)]
-
 use super::Inventory;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -31,7 +27,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub use path::{PathError, TagPath};
+pub use path::{MAX_PATH, MAX_SEGMENT, MAX_SEGMENTS, PathError, TagPath};
 
 pub const FILE: &str = "inventory-tags.json";
 /// The steps [`Tags::undo`] keeps.
@@ -39,9 +35,9 @@ const UNDO: usize = 32;
 
 /// A tag in memory, the same for the session whatever its name becomes;
 /// never saved. Its order is the order of creation: sort by [`Tags::path`].
-/// The id of a deleted tag names nothing ([`Tags::contains`]) and is not
-/// given again; a tag brought back by an undo has a new one, so what must
-/// outlive a frame is better kept as a path.
+/// The id of a deleted tag names nothing (the calls that take one give
+/// nothing for it) and is not given again; a tag brought back by an undo has
+/// a new one, so what must outlive a frame is better kept as a path.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd, Debug)]
 pub struct TagId(u32);
 
@@ -193,12 +189,6 @@ impl Tags {
         self.revision
     }
 
-    /// Whether the tag still exists. The other calls take the id of one that
-    /// does not and give nothing for it.
-    pub fn contains(&self, tag: TagId) -> bool {
-        self.index.contains(tag)
-    }
-
     /// The tags put on the item itself, by path. `subject` is [`subject`]'s.
     pub fn of(&self, subject: Uuid) -> &[TagId] {
         self.index.of(subject)
@@ -208,17 +198,8 @@ impl Tags {
         self.index.path(tag)
     }
 
-    /// The last segment of its path.
-    pub fn name(&self, tag: TagId) -> &str {
-        self.path(tag).leaf()
-    }
-
     pub fn find(&self, path: &TagPath) -> Option<TagId> {
         self.index.find(path)
-    }
-
-    pub fn parent(&self, tag: TagId) -> Option<TagId> {
-        self.index.parent(tag)
     }
 
     /// The tags under no other, by name.
@@ -234,10 +215,6 @@ impl Tags {
     /// The items holding this very tag.
     pub fn items(&self, tag: TagId) -> &HashSet<Uuid> {
         self.index.items(tag)
-    }
-
-    pub fn is_or_under(&self, tag: TagId, ancestor: TagId) -> bool {
-        self.index.is_or_under(tag, ancestor)
     }
 
     /// The tag and all that is under it, by path.
@@ -293,15 +270,6 @@ impl Tags {
         // (stable: by path within a rank)
         ranked.sort_by_key(|(rank, _)| *rank);
         ranked.into_iter().take(limit).map(|(_, tag)| tag).collect()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// The number of tags.
-    pub fn len(&self) -> usize {
-        self.index.len()
     }
 
     fn editable(&self) -> Result<(), Refused> {

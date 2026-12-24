@@ -1,0 +1,519 @@
+use super::*;
+use crate::ui::widgets::elide_tests::{Frames, Text};
+use aurora_net::inventory::InvItem;
+use egui::Key;
+
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+fn path(tag: &str) -> TagPath {
+    TagPath::parse(tag).unwrap()
+}
+
+/// The demo's inventory and its tags.
+fn inventory() -> Inventory {
+    let mut inv = Inventory {
+        root: id(1),
+        ..Default::default()
+    };
+    crate::world::inventory::demo::seed(&mut inv, id(2));
+    crate::world::inventory::demo::seed_tags(&mut inv);
+    inv
+}
+
+fn editor(inv: &Inventory, entries: &[u128]) -> (Editor, HashSet<Uuid>) {
+    let selection = entries.iter().map(|n| id(*n)).collect();
+    let mut editor = Editor::new(Target::Selection);
+    editor.refresh(inv, &selection);
+    (editor, selection)
+}
+
+fn tags_of(inv: &Inventory, item: u128) -> Vec<&str> {
+    inv.tags.of(id(item)).iter().map(|tag| inv.tags.path(*tag).as_str()).collect()
+}
+
+fn counts(editor: &Editor) -> Vec<(&str, usize)> {
+    editor.summary.tags.iter().map(|(tag, n)| (tag.as_str(), *n)).collect()
+}
+
+/// The window over an inventory window's selection, in real frames.
+struct Window {
+    frames: Frames,
+    inv: Inventory,
+    st: InventoryUi,
+    prefs: InventoryPreferences,
+}
+
+impl Window {
+    fn new(inv: Inventory, selected: &[u128]) -> Self {
+        let mut st = InventoryUi {
+            selection: selected.iter().map(|n| id(*n)).collect(),
+            ..Default::default()
+        };
+        st.tag_editor = Some(Editor::new(Target::Selection));
+        let frames = Frames::new();
+        crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+        let mut window = Self {
+            frames,
+            inv,
+            st,
+            prefs: InventoryPreferences::default(),
+        };
+        for _ in 0..3 {
+            window.frame(Vec::new());
+        }
+        window
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> Vec<Text> {
+        let p = crate::theme::Theme::default().palette();
+        let Self { frames, inv, st, prefs } = self;
+        frames.run(events, |ui| show(ui.ctx(), &p, inv, st, prefs))
+    }
+
+    fn key(&mut self, key: Key) {
+        self.frame(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        self.frame(Vec::new());
+    }
+
+    fn write(&mut self, text: &str) {
+        self.frame(vec![egui::Event::Text(text.into())]);
+        self.frame(Vec::new());
+    }
+
+    fn at(&mut self, text: &str) -> egui::Pos2 {
+        let texts = self.frame(Vec::new());
+        texts
+            .iter()
+            .find(|t| t.source == text)
+            .unwrap_or_else(|| panic!("{text:?} among {:?}", texts.iter().map(|t| &t.source).collect::<Vec<_>>()))
+            .rect
+            .center()
+    }
+
+    fn shows(&mut self, text: &str) -> bool {
+        self.frame(Vec::new()).iter().any(|t| t.source == text)
+    }
+
+    fn click_at(&mut self, pos: egui::Pos2) {
+        let p = crate::theme::Theme::default().palette();
+        let Self { frames, inv, st, prefs } = self;
+        frames.click(pos, |ui| show(ui.ctx(), &p, inv, st, prefs));
+        self.frame(Vec::new());
+    }
+
+    fn click(&mut self, text: &str) {
+        let at = self.at(text);
+        self.click_at(at);
+    }
+
+    fn focus_field(&mut self) {
+        self.click(aurora_i18n::tr!("inventory-tags-add-hint"));
+    }
+
+    fn editor(&self) -> &Editor {
+        self.st.tag_editor.as_ref().expect("the window is open")
+    }
+}
+
+#[test]
+fn the_summary_counts_each_item_once_and_leaves_folders_and_the_trash_out() {
+    let mut inv = inventory();
+    // 8113 is a link to 8100; 8000 a folder
+    let (one, _) = editor(&inv, &[8100, 8113, 8000]);
+    assert_eq!(one.summary.items.len(), 1);
+    assert_eq!(one.summary.name.as_deref(), Some(rules::name(&inv, id(8100)).as_str()));
+    assert_eq!(counts(&one), [("demo", 1), ("object.prim", 1)]);
+    let (link, _) = editor(&inv, &[8113]);
+    assert_eq!(link.summary.name, one.summary.name, "the item the link points to");
+
+    let (many, _) = editor(&inv, &[8100, 8102, 8111]);
+    assert_eq!(many.summary.name, None);
+    assert_eq!(
+        counts(&many),
+        [("build.script", 1), ("clothing.shirt", 1), ("demo", 3), ("object.prim", 1)]
+    );
+
+    let trash = rules::system(&inv, 14).unwrap();
+    inv.items.get_mut(&id(8102)).unwrap().parent = trash;
+    inv.generation += 1;
+    assert_eq!(taggable(&inv, id(8102)), None);
+    let (without, _) = editor(&inv, &[8100, 8102, 8111]);
+    assert_eq!(without.summary.items.len(), 2);
+}
+
+#[test]
+fn the_summary_follows_the_selection_the_inventory_and_the_tags() {
+    let mut inv = inventory();
+    let (mut editor, mut selection) = editor(&inv, &[8100]);
+    let key = editor.key;
+    editor.refresh(&inv, &selection);
+    assert_eq!(editor.key, key, "nothing changed: not read again");
+    // another item, as many of them
+    selection = HashSet::from([id(8104)]);
+    editor.refresh(&inv, &selection);
+    assert_eq!(counts(&editor), [("build.texture", 1)]);
+    inv.tags
+        .apply(Change::Unassign {
+            items: vec![id(8104)],
+            tag: path("build.texture"),
+        })
+        .unwrap();
+    editor.refresh(&inv, &selection);
+    assert!(counts(&editor).is_empty());
+    let mut item: InvItem = inv.items[&id(8104)].clone();
+    item.name = "Renamed".into();
+    inv.add_items(vec![item]);
+    editor.refresh(&inv, &selection);
+    assert_eq!(editor.summary.name.as_deref(), Some("Renamed"));
+}
+
+#[test]
+fn a_partial_tag_goes_to_all_and_undo_gives_back_only_what_it_took() {
+    let mut inv = inventory();
+    let (mut editor, selection) = editor(&inv, &[8100, 8102, 8111]);
+    editor.perform(&mut inv, Ask::Give(path("object.prim")));
+    editor.refresh(&inv, &selection);
+    assert!(counts(&editor).contains(&("object.prim", 3)));
+    editor.perform(&mut inv, Ask::Undo);
+    editor.refresh(&inv, &selection);
+    assert!(counts(&editor).contains(&("object.prim", 1)));
+    assert_eq!(tags_of(&inv, 8100), ["demo", "object.prim"]);
+    editor.perform(&mut inv, Ask::Take(path("demo")));
+    editor.refresh(&inv, &selection);
+    assert!(!counts(&editor).iter().any(|(tag, _)| *tag == "demo"));
+    assert_eq!(tags_of(&inv, 8101), ["animation", "demo"], "not selected: kept");
+}
+
+/// A click on a partial pill, and on the cross of one, in the window.
+#[test]
+fn the_pills_answer_the_pointer() {
+    let mut window = Window::new(inventory(), &[8100, 8102, 8111]);
+    let partial = aurora_i18n::tr!("inventory-tags-partial", some = 1usize, all = 3usize);
+    assert!(window.shows(&partial));
+    window.click("object.prim");
+    assert_eq!(tags_of(&window.inv, 8111), ["clothing.shirt", "demo", "object.prim"]);
+    // on all of them: the pill itself does nothing more
+    window.click("object.prim");
+    assert_eq!(tags_of(&window.inv, 8111), ["clothing.shirt", "demo", "object.prim"]);
+    let texts = window.frame(Vec::new());
+    let label = texts.iter().find(|t| t.source == "object.prim").unwrap().rect;
+    // (the cross: right after the label of a pill without a count)
+    window.click_at(egui::pos2(label.right() + 12.0, label.center().y));
+    assert_eq!(tags_of(&window.inv, 8100), ["demo"]);
+    assert_eq!(tags_of(&window.inv, 8109), ["object.no-copy", "object.prim"], "not selected: kept");
+}
+
+#[test]
+fn enter_gives_a_tag_that_exists_and_never_makes_one_by_itself() {
+    let mut window = Window::new(inventory(), &[8104]);
+    window.focus_field();
+    window.write("demo");
+    window.key(Key::Enter);
+    assert_eq!(tags_of(&window.inv, 8104), ["build.texture", "demo"]);
+    assert!(window.editor().text.is_empty());
+
+    // still in the field: a slip is offered as "Create", not made
+    window.write("dmeo");
+    window.key(Key::Enter);
+    window.key(Key::Enter);
+    assert_eq!(window.inv.tags.find(&path("dmeo")), None);
+    let create = aurora_i18n::tr!("inventory-tags-create", tag = "dmeo");
+    assert!(window.shows(&create));
+    window.key(Key::ArrowDown);
+    window.key(Key::Enter);
+    assert_eq!(tags_of(&window.inv, 8104), ["build.texture", "demo", "dmeo"]);
+}
+
+#[test]
+fn a_row_of_the_list_can_be_clicked() {
+    let mut window = Window::new(inventory(), &[8104]);
+    window.focus_field();
+    window.write("wear.hat");
+    let create = aurora_i18n::tr!("inventory-tags-create", tag = "wear.hat");
+    window.click(&create);
+    assert_eq!(tags_of(&window.inv, 8104), ["build.texture", "wear.hat"]);
+}
+
+#[test]
+fn tab_writes_the_path_out_and_the_field_keeps_the_keyboard() {
+    let mut window = Window::new(inventory(), &[8104]);
+    window.focus_field();
+    window.write("cloth");
+    window.key(Key::Tab);
+    assert_eq!(window.editor().text, "clothing");
+    window.write(".hat");
+    assert_eq!(window.editor().text, "clothing.hat", "the caret is at the end");
+    assert_eq!(tags_of(&window.inv, 8104), ["build.texture"], "nothing given yet");
+}
+
+/// Escape closes the list alone: egui takes the field's focus on that key
+/// before the frame begins, and a dialog behind closes on any Escape left.
+#[test]
+fn escape_closes_the_list_and_nothing_else() {
+    let mut window = Window::new(inventory(), &[8104]);
+    window.focus_field();
+    window.write("dem");
+    assert!(window.editor().listed);
+    let left = {
+        let p = crate::theme::Theme::default().palette();
+        let mut left = true;
+        let escape = egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let Window { frames, inv, st, prefs } = &mut window;
+        frames.run(vec![escape], |ui| {
+            show(ui.ctx(), &p, inv, st, prefs);
+            left = ui.input(|i| i.key_pressed(Key::Escape));
+        });
+        left
+    };
+    assert!(!left, "the key is taken");
+    window.frame(Vec::new());
+    assert!(!window.editor().listed);
+    window.write("o");
+    assert_eq!(window.editor().text, "demo", "the field kept the keyboard");
+    window.key(Key::Escape);
+    window.key(Key::Escape);
+    assert!(window.st.tag_editor.is_some(), "the window does not close on it");
+}
+
+/// Up, Down and Enter in the add field are not the list's of the inventory.
+#[test]
+fn the_field_takes_the_keyboard_from_the_list() {
+    let mut window = Window::new(inventory(), &[8104]);
+    let list = clipboard::focus_id(&window.st);
+    window.frames.ctx.memory_mut(|m| m.request_focus(list));
+    window.focus_field();
+    assert!(!window.frames.ctx.memory(|m| m.has_focus(list)));
+    assert!(window.frames.ctx.text_edit_focused());
+}
+
+#[test]
+fn without_an_item_a_tag_can_still_be_made() {
+    let mut window = Window::new(inventory(), &[]);
+    assert!(window.shows(aurora_i18n::tr!("inventory-tags-select")));
+    window.focus_field();
+    window.write("later");
+    window.key(Key::ArrowDown);
+    window.key(Key::Enter);
+    let tag = window.inv.tags.find(&path("later")).expect("made");
+    assert!(window.inv.tags.items(tag).is_empty());
+}
+
+#[test]
+fn a_tag_is_renamed_in_its_row_and_a_refusal_is_said_there() {
+    let mut window = Window::new(inventory(), &[8100]);
+    let start = |window: &mut Window, tag: &str| {
+        window.st.tag_editor.as_mut().unwrap().rename = Some(Rename {
+            from: path(tag),
+            text: tag.into(),
+            focus: true,
+            error: None,
+        });
+        window.frame(Vec::new());
+        window.frame(Vec::new());
+    };
+    // the text is selected: what is typed replaces it
+    start(&mut window, "object.prim");
+    window.write("demo");
+    window.key(Key::Enter);
+    let rename = window.editor().rename.as_ref().expect("still editing");
+    assert_eq!(rename.error, Some(aurora_i18n::tr!("inventory-tags-error-taken", tag = "demo")));
+    // (selected again)
+    window.write("thing.prim");
+    window.key(Key::Enter);
+    assert!(window.editor().rename.is_none());
+    assert_eq!(tags_of(&window.inv, 8100), ["demo", "thing.prim"]);
+    assert_eq!(window.inv.tags.take_renames(), [(path("object.prim"), path("thing.prim"))]);
+
+    start(&mut window, "thing.prim");
+    window.write("lost");
+    window.key(Key::Escape);
+    assert!(window.editor().rename.is_none());
+    start(&mut window, "thing.prim");
+    window.write("lost");
+    window.focus_field();
+    assert!(window.editor().rename.is_none(), "a click elsewhere gives up");
+    assert_eq!(tags_of(&window.inv, 8100), ["demo", "thing.prim"]);
+}
+
+#[test]
+fn deleting_asks_first_and_undo_brings_the_branch_back() {
+    let mut window = Window::new(inventory(), &[8111]);
+    window.st.tag_editor.as_mut().unwrap().delete = Some(Delete {
+        tag: path("clothing"),
+        branch: true,
+        items: held(&window.inv.tags, &path("clothing")),
+    });
+    let question = aurora_i18n::tr!("inventory-tags-delete-branch", tag = "clothing", count = 2usize);
+    assert!(window.shows(&question));
+    window.click(aurora_i18n::tr!("common-delete"));
+    assert_eq!(tags_of(&window.inv, 8111), ["demo"]);
+    assert!(window.editor().delete.is_none());
+    window.click(aurora_i18n::tr!("inventory-undo"));
+    assert_eq!(tags_of(&window.inv, 8111), ["clothing.shirt", "demo"]);
+}
+
+#[test]
+fn a_read_only_file_shows_its_tags_and_edits_none() {
+    let mut inv = inventory();
+    let folder = std::env::temp_dir().join(format!("aurora-tags-window-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(crate::world::inventory::tags::FILE);
+    std::fs::write(&file, r#"{"version":999,"tags":{"demo":[]}}"#).unwrap();
+    inv.tags = Tags::open(file);
+    let mut window = Window::new(inv, &[8100]);
+    let started = std::time::Instant::now();
+    while !window.inv.tags.poll() && started.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(window.inv.tags.read_only());
+    assert!(window.shows(aurora_i18n::tr!("inventory-tags-read-only")));
+    window.focus_field();
+    window.write("demo");
+    assert!(window.editor().text.is_empty());
+    drop(window);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn the_editor_follows_the_selection_or_keeps_to_its_item() {
+    let mut st = InventoryUi {
+        selection: HashSet::from([id(8100)]),
+        ..Default::default()
+    };
+    let target = |st: &InventoryUi| st.tag_editor.as_ref().unwrap().target;
+    open(&mut st, &[id(8100)]);
+    assert_eq!(target(&st), Target::Selection);
+    open(&mut st, &[id(8104)]);
+    assert_eq!(target(&st), Target::Item(id(8104)));
+    open_item(&mut st, id(8100));
+    assert_eq!(target(&st), Target::Item(id(8100)));
+    assert!(st.has_dialog(), "it outlives its closed window");
+}
+
+#[test]
+fn a_search_goes_to_the_main_window_when_this_one_shows_no_list() {
+    let inv = inventory();
+    let prefs = InventoryPreferences::default();
+    let mut st = InventoryUi::default();
+    let mut actions = Vec::new();
+    search_from(&inv, &mut st, &prefs, path("demo"), &mut actions);
+    assert!(matches!(actions.as_slice(), [InvAction::SearchTag(tag)] if *tag == path("demo")));
+    assert!(st.filters.smart.is_none());
+    actions.clear();
+    st.was_open = true;
+    search_from(&inv, &mut st, &prefs, path("demo"), &mut actions);
+    assert!(actions.is_empty());
+    assert_eq!(st.filters.smart, Some(SmartQuery::tagged_under(&path("demo"))));
+    // the listings panel is a host's list, without a search
+    st.ui_id = listings::PANEL;
+    search_from(&inv, &mut st, &prefs, path("demo"), &mut actions);
+    assert_eq!(actions.len(), 1);
+}
+
+#[test]
+fn two_lines_of_pills_leave_a_place_for_the_count_of_the_rest() {
+    assert_eq!(fitting(&[50.0, 40.0], 20.0, 100.0), 2);
+    // two a line
+    assert_eq!(fitting(&[45.0; 4], 20.0, 100.0), 4);
+    // the fourth gives its place to the count
+    assert_eq!(fitting(&[45.0; 9], 20.0, 100.0), 3);
+    // each as wide as the row
+    assert_eq!(fitting(&[100.0; 3], 20.0, 100.0), 1);
+    assert_eq!(fitting(&[], 20.0, 100.0), 0);
+}
+
+/// The texts of the details' and the properties' row of an item.
+fn row_texts(inv: &Inventory, prefs: &InventoryPreferences, item: Uuid) -> Vec<String> {
+    let mut frames = Frames::new();
+    crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+    let p = crate::theme::Theme::default().palette();
+    let texts = frames.run(Vec::new(), |ui| {
+        ui.set_max_width(276.0);
+        assert_eq!(row(ui, &p, inv, prefs, item), None, "nothing clicked");
+    });
+    // (an icon without its texture is drawn as its name)
+    texts.into_iter().map(|t| t.source).filter(|t| t != "pencil-filled").collect()
+}
+
+#[test]
+fn the_row_shows_an_items_tags_and_nothing_where_there_are_none_to_give() {
+    let mut inv = inventory();
+    let prefs = InventoryPreferences::default();
+    let title = aurora_i18n::tr!("inventory-tags");
+    assert_eq!(row_texts(&inv, &prefs, id(8100)), [title, "demo", "object.prim"]);
+    // its link shows the same
+    assert_eq!(row_texts(&inv, &prefs, id(8113)), [title, "demo", "object.prim"]);
+    assert_eq!(row_texts(&inv, &prefs, id(8105)), [title, aurora_i18n::tr!("inventory-tags-none")]);
+    assert!(row_texts(&inv, &prefs, id(8000)).is_empty(), "a folder");
+    let off = InventoryPreferences {
+        tags_enabled: false,
+        ..Default::default()
+    };
+    assert!(row_texts(&inv, &off, id(8100)).is_empty());
+    for n in 0..12 {
+        let items = vec![snapshot(&inv, id(8100)).unwrap()];
+        let tag = path(&format!("a-longer-tag.number-{n}"));
+        inv.tags.apply(Change::Assign { items, tag }).unwrap();
+    }
+    let shown = row_texts(&inv, &prefs, id(8100));
+    assert!(shown.last().unwrap().starts_with('+') && shown.len() < 8, "{shown:?}");
+    // an object's notecard: a one-item inventory without a root
+    inv.root = Uuid::nil();
+    assert!(row_texts(&inv, &prefs, id(8100)).is_empty());
+}
+
+#[test]
+fn old_settings_load_with_the_tags_on() {
+    let old: InventoryPreferences = serde_json::from_str("{}").expect("empty settings");
+    assert!(old.tags_enabled);
+}
+
+#[test]
+fn turning_the_tags_off_closes_the_window_and_keeps_the_tags() {
+    let mut window = Window::new(inventory(), &[8100]);
+    window.prefs.tags_enabled = false;
+    window.frame(Vec::new());
+    assert!(window.st.tag_editor.is_none());
+    assert_eq!(tags_of(&window.inv, 8100), ["demo", "object.prim"]);
+}
+
+/// The window keeps its size with many tags, its note inside.
+#[test]
+fn the_window_keeps_its_size() {
+    let ui_id = id(77);
+    widgets::steady_tests::assert_window_steady(
+        &window_id(ui_id),
+        &[SIZE, Vec2::new(300.0, 320.0)],
+        aurora_i18n::tr!("inventory-tags-private"),
+        || {
+            let mut inv = inventory();
+            for n in 0..40 {
+                let items = vec![snapshot(&inv, id(8100)).unwrap()];
+                let tag = path(&format!("many.of-them.number-{n}"));
+                inv.tags.apply(Change::Assign { items, tag }).unwrap();
+            }
+            let mut st = InventoryUi {
+                ui_id,
+                selection: HashSet::from([id(8100), id(8102)]),
+                ..Default::default()
+            };
+            st.tag_editor = Some(Editor::new(Target::Selection));
+            (inv, st, InventoryPreferences::default())
+        },
+        |(inv, st, prefs), ctx, p| show(ctx, p, inv, st, prefs),
+    );
+}

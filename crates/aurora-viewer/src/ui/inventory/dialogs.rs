@@ -95,7 +95,7 @@ pub(super) fn show(
     let mut body = |ui: &mut egui::Ui| {
         match &mut dialog {
             EditDialog::Properties(id) => {
-                done = super::properties::show(ui, p, icons, inv, st, facts, images, *id, actions);
+                done = super::properties::show(ui, p, icons, inv, st, prefs, facts, images, *id, actions);
             }
             EditDialog::Discard(id) => {
                 ui.label(aurora_i18n::tr!("ui-inventory-dialogs-this-document-has-unsaved-changes"));

@@ -16312,6 +16312,43 @@ inventory-folder-color-restore = デフォルトに戻す
 inventory-folder-color-private = この色はあなたにだけ表示されます。
 inventory-folder-color-many = { $count }個のフォルダ
 inventory-folder-color-none = 色を付けるフォルダを選択してください。
+inventory-tags = タグ
+inventory-tags-help = アイテムのメニューに「タグ…」を追加し、自分のタグでアイテムを整理・検索できるようにします。アイテムのタグは詳細にも表示されます。タグはこのコンピュータにだけ保存され、ほかの人には表示されません。
+inventory-tags-menu = タグ…
+inventory-tags-select = タグを付けるアイテムを選択してください。
+inventory-tags-items = { $count ->
+    [one] { $count }個のアイテム
+   *[other] { $count }個のアイテム
+}
+inventory-tags-none = タグなし
+inventory-tags-partial = { $all }個中{ $some }個
+inventory-tags-give-all = 選択したすべてのアイテムにこのタグを付ける
+inventory-tags-remove = このタグを外す
+inventory-tags-edit = タグを編集
+inventory-tags-search = このタグのアイテムを表示
+inventory-tags-add-hint = タグを追加（例：object.prim）
+inventory-tags-create = 「{ $tag }」を作成
+inventory-tags-all = すべてのタグ
+inventory-tags-delete-confirm = { $count ->
+    [one] 「{ $tag }」を削除しますか？{ $count }個のアイテムからタグが外れます。
+   *[other] 「{ $tag }」を削除しますか？{ $count }個のアイテムからタグが外れます。
+}
+inventory-tags-delete-branch = { $count ->
+    [0] 「{ $tag }」とその下のすべてのタグを削除しますか？
+    [one] 「{ $tag }」とその下のすべてのタグを削除しますか？{ $count }個のアイテムからタグが外れます。
+   *[other] 「{ $tag }」とその下のすべてのタグを削除しますか？{ $count }個のアイテムからタグが外れます。
+}
+inventory-tags-private = タグはこのコンピュータにだけ保存されます。ほかの人には表示されません。
+inventory-tags-loading = タグを読み込み中…
+inventory-tags-read-only = タグは表示できますが、変更できません。ファイルが新しいバージョンのAuroraで保存されたか、書き込めません。
+inventory-tags-error-empty = タグに空の部分があります。
+inventory-tags-error-character = タグに「{ $character }」は使えません。
+inventory-tags-error-long = タグの各部分は{ $max }文字までです。
+inventory-tags-error-path-long = タグはドットを含めて{ $max }文字までです。
+inventory-tags-error-deep = タグは{ $max }階層までです。
+inventory-tags-error-taken = タグ「{ $tag }」は既にあります。
+inventory-tags-error-inside = タグを自分自身の下に移動することはできません。
+inventory-tags-error-gone = このタグはもうありません。
 
 area-search-group = グループ
 area-search-last-owner = 前のオーナー

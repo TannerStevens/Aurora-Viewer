@@ -87,23 +87,8 @@ impl Index {
         &self.node(tag).items
     }
 
-    pub fn len(&self) -> usize {
-        self.by_path.len()
-    }
-
     pub fn snapshots(&self) -> &HashMap<Uuid, Snapshot> {
         &self.snapshots
-    }
-
-    pub fn is_or_under(&self, tag: TagId, ancestor: TagId) -> bool {
-        let mut at = Some(tag).filter(|tag| self.contains(*tag));
-        while let Some(tag) = at {
-            if tag == ancestor {
-                return true;
-            }
-            at = self.parent(tag);
-        }
-        false
     }
 
     /// The tag and all that is under it, by path.

@@ -302,6 +302,119 @@ pub fn dot_pill(
     (resp.on_hover_cursor(egui::CursorIcon::PointingHand), closed)
 }
 
+/// What [`tag_pill`] shows.
+#[derive(Clone, Copy, Default)]
+pub struct TagPill<'a> {
+    pub label: &'a str,
+    /// After the label, muted ("2 of 3").
+    pub note: Option<&'a str>,
+    /// Muted: only a part of the selection has it.
+    pub dim: bool,
+    /// Whether a click on the pill does something, and what it says of it.
+    pub click: Option<&'a str>,
+    /// A cross that takes it away, and what it says.
+    pub remove: Option<&'a str>,
+    /// The widest it may be: its label is cut there, whole on hover.
+    pub max_width: f32,
+}
+
+const TAG_PAD: f32 = 8.0;
+const TAG_GAP: f32 = 5.0;
+const TAG_CROSS: f32 = 16.0;
+
+impl TagPill<'_> {
+    /// The label as cut and the note, laid out.
+    fn galleys(&self, ui: &egui::Ui) -> (std::sync::Arc<egui::Galley>, Option<std::sync::Arc<egui::Galley>>) {
+        let font = FontId::new(12.0, crate::ui::fonts::semibold(ui.ctx()));
+        let text = |text: &str| egui::RichText::new(text).font(font.clone()).color(egui::Color32::PLACEHOLDER);
+        let note = self
+            .note
+            .map(|note| crate::ui::widgets::elided_galley(ui, text(note), f32::INFINITY));
+        let rest =
+            2.0 * TAG_PAD + note.as_ref().map_or(0.0, |note| TAG_GAP + note.size().x) + if self.remove.is_some() { TAG_CROSS } else { 0.0 };
+        let label = crate::ui::widgets::elided_galley(ui, text(self.label), (self.max_width - rest).max(24.0));
+        (label, note)
+    }
+
+    /// The width [`tag_pill`] takes.
+    pub fn width(&self, ui: &egui::Ui) -> f32 {
+        let (label, note) = self.galleys(ui);
+        2.0 * TAG_PAD
+            + label.size().x
+            + note.map_or(0.0, |note| TAG_GAP + note.size().x)
+            + if self.remove.is_some() { TAG_CROSS } else { 0.0 }
+    }
+}
+
+/// The height of a [`tag_pill`].
+pub const TAG_PILL: f32 = 22.0;
+
+/// The pill of a tag of the user's inventory: its name, and as asked a note,
+/// a cross. Returns the pill's response and whether its cross was clicked.
+pub fn tag_pill(ui: &mut egui::Ui, p: &Palette, pill: &TagPill) -> (egui::Response, bool) {
+    let (label, note) = pill.galleys(ui);
+    let cut = label.elided;
+    let enabled = ui.is_enabled();
+    let clickable = pill.click.is_some() && enabled;
+    let sense = if clickable { Sense::click() } else { Sense::hover() };
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(pill.width(ui), TAG_PILL), sense);
+    let cross = pill.remove.map(|tip| {
+        let center = Pos2::new(rect.right() - TAG_PAD / 2.0 - TAG_CROSS / 2.0, rect.center().y);
+        let cross = Rect::from_center_size(center, Vec2::new(TAG_CROSS, TAG_PILL));
+        // after the pill: it wins where they overlap
+        let sense = if enabled { Sense::click() } else { Sense::hover() };
+        let response = ui.interact(cross, response.id.with("remove"), sense);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{tip} {}", pill.label)));
+        (center, response, tip)
+    });
+    let on_cross = cross.as_ref().is_some_and(|(_, response, _)| response.hovered());
+    let fill = if clickable && (response.hovered() || on_cross) {
+        p.raised.lerp_to_gamma(p.ink, 0.16)
+    } else if pill.dim {
+        p.raised.gamma_multiply(0.5)
+    } else {
+        p.raised
+    };
+    ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, fill);
+    let ink = if pill.dim || !enabled { p.muted } else { p.ink };
+    let mut x = rect.left() + TAG_PAD;
+    let width = label.size().x;
+    crate::ui::widgets::paint_row_text(ui.painter(), label, x, rect.center().y, ink);
+    x += width + TAG_GAP;
+    if let Some(note) = note {
+        crate::ui::widgets::paint_row_text(ui.painter(), note, x, rect.center().y, p.muted);
+    }
+    response.widget_info(|| {
+        let role = if clickable { egui::Role::Button } else { egui::Role::Label };
+        egui::WidgetInfo::labeled(role, enabled, pill.label)
+    });
+    let mut removed = false;
+    if let Some((center, cross, tip)) = cross {
+        let ink = if cross.hovered() && enabled { p.ink } else { p.muted };
+        crate::ui::widgets::paint_glyph(ui.painter(), "x", center, 12.0, ink);
+        let cross = cross.on_hover_text(tip);
+        removed = if enabled {
+            cross.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+        } else {
+            false
+        };
+    }
+    // the whole path when it is cut, and what a click does
+    let tip = match (cut, pill.click) {
+        (true, Some(click)) => format!("{}\n{click}", pill.label),
+        (true, None) => pill.label.to_owned(),
+        (false, Some(click)) => click.to_owned(),
+        (false, None) => String::new(),
+    };
+    if !tip.is_empty() && !on_cross {
+        response = response.on_hover_text(tip);
+    }
+    if clickable {
+        response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    (response, removed)
+}
+
 /// A row of chips that may be wider than its window (the folders of Places,
 /// the categories of Destinations). It has no scroll bar, which would take a
 /// line of a narrow window, so the row has to move by other means (#3872: with

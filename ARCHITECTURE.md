@@ -3096,6 +3096,19 @@ default (off hides the menu entry and the tints); a folder's menu opens its pale
 Aurora's rows, sidebar and details card, Move to, the Share list and the
 thumbnail picker tint the folder's icon.
 
+`ui/inventory/tags.rs` holds the windows of the user's own tags
+(`world/inventory/tags.rs`, a file of the account, never sent to the grid):
+the "Tags" editor, one per inventory window (`InventoryUi::tag_editor`), and
+the row of pills (`widgets::tag_pill`) of Aurora's details pane and of the
+properties. The editor follows its window's selection, or keeps to the item
+whose properties opened it; what it shows of a selection is read again only
+when the selection, the inventory or the tags change. It applies its changes
+to `Inventory::tags` itself, from the three places that draw the inventory's
+floaters. A click on a pill runs the smart search of the tag in its window,
+or through `InvAction::SearchTag` in the main one when the window has no list
+of its own. `InventoryPreferences::tags_enabled` (on by default) hides the
+menu entry and the pills and keeps the tags.
+
 `creation_permissions.rs` stores independent creation defaults and resolves them
 before asynchronous uploads, including new scripts in object contents. The
 inventory's New menu opens `ui/inventory/default_permissions.rs`, which edits

@@ -34,6 +34,7 @@ pub(crate) mod marquee;
 mod rights;
 pub(super) mod rows;
 mod sidebar;
+pub(super) use sidebar::browse;
 mod smart_bar;
 pub(super) mod tabs;
 mod toolbar;
@@ -155,6 +156,7 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             "aurora-wide"
             | "aurora-gallery"
             | "aurora-system-folders"
+            | "aurora-tags"
             | "aurora-gallery-system-folders"
             | "aurora-filtered"
             | "aurora-recent-date-cleared"

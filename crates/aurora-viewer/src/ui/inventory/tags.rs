@@ -1,0 +1,906 @@
+//! The windows of the user's own tags (`world::inventory::tags`): the "Tags"
+//! editor, which gives tags to the selected items and manages all of them,
+//! and the row of tags of the details pane and of the properties. Aurora's
+//! own feature: no reference viewer has one. Nothing here is sent anywhere.
+//!
+//! What a frame keeps names tags by their path: an id can go (a deleted tag
+//! an undo brings back has another).
+
+use super::smart::SmartQuery;
+use super::tag_complete;
+use super::*;
+use crate::ui::scroll_area::ScrollArea;
+use crate::ui::widgets::{self, ActionKind, Floater, TagPill};
+use crate::world::inventory::tags::{Change, MAX_PATH, MAX_SEGMENT, MAX_SEGMENTS, PathError, Refused, TagPath, Tags, snapshot, subject};
+use egui::Sense;
+
+/// The paths offered under the add field, "Create" apart.
+const OFFERED: usize = 8;
+const SIZE: Vec2 = Vec2::new(380.0, 460.0);
+/// The tags of the selection scroll past three lines of pills.
+const PILLS: f32 = 3.0 * widgets::TAG_PILL + 2.0 * GAP;
+const GAP: f32 = 4.0;
+const ROW: f32 = 24.0;
+/// The lines of pills of the details and the properties.
+const LINES: usize = 2;
+
+/// The item whose tags the entry `id` shows and edits: none for a folder, nor
+/// for what is in the Trash.
+pub(super) fn taggable(inv: &Inventory, id: Uuid) -> Option<Uuid> {
+    let subject = subject(inv, id)?;
+    (!rules::in_type(inv, id, 14) && !rules::in_type(inv, subject, 14)).then_some(subject)
+}
+
+/// Shows in this window the items tagged `tag` or under it, as a click on a
+/// saved smart search shows its own: the other filters stay.
+pub(crate) fn search(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, tag: &TagPath) {
+    aurora::browse(st, prefs, inv.root);
+    st.open_smart(None, SmartQuery::tagged_under(tag));
+}
+
+/// [`search`] asked from a dialog: its window may have no list of its own (a
+/// host's, one opened for the dialog alone) or be closed, and the main one
+/// then shows the items.
+pub(super) fn search_from(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, tag: TagPath, actions: &mut Vec<InvAction>) {
+    if hosted_panel(st.ui_id) || !st.was_open {
+        actions.push(InvAction::SearchTag(tag));
+    } else {
+        search(inv, st, prefs, &tag);
+    }
+}
+
+/// Opens the editor on `ids`: it follows the selection they are of. An entry
+/// that is not selected keeps it to itself.
+pub(super) fn open(st: &mut InventoryUi, ids: &[Uuid]) {
+    let target = match ids {
+        [id] if !st.selection.contains(id) => Target::Item(*id),
+        _ => Target::Selection,
+    };
+    st.tag_editor = Some(Editor::new(target));
+}
+
+/// Opens the editor on this item, whatever is selected (its properties).
+pub(super) fn open_item(st: &mut InventoryUi, id: Uuid) {
+    st.tag_editor = Some(Editor::new(Target::Item(id)));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Selection,
+    Item(Uuid),
+}
+
+/// What the summary was made of: the target, its entries (how many, and the
+/// sum of their ids, which no order changes), the inventory and the tags.
+type Key = (Target, usize, u128, u64, u64);
+
+/// The editor's items and their tags.
+#[derive(Default)]
+struct Summary {
+    /// The name of the one item.
+    name: Option<String>,
+    /// Each item once: an entry that shows it (a link or itself), and its id.
+    items: Vec<(Uuid, Uuid)>,
+    /// The tags some of them have, by path, and how many have it.
+    tags: Vec<(TagPath, usize)>,
+}
+
+/// A row of "All tags".
+struct Node {
+    path: TagPath,
+    depth: usize,
+    /// The items that have this very tag.
+    items: usize,
+    /// It has tags under it.
+    branch: bool,
+}
+
+struct Rename {
+    from: TagPath,
+    text: String,
+    /// The field takes the keyboard this frame.
+    focus: bool,
+    error: Option<String>,
+}
+
+struct Delete {
+    tag: TagPath,
+    branch: bool,
+    /// The items that have it or a tag under it.
+    items: usize,
+}
+
+/// The state of the "Tags" window of an inventory window.
+pub(super) struct Editor {
+    target: Target,
+    /// Opened just now: comes to the front once shown.
+    raise: bool,
+    key: Option<Key>,
+    summary: Summary,
+    /// The revision `tree` shows.
+    tree_of: u64,
+    tree: Vec<Node>,
+    /// The add field: its text, the row of its list highlighted, whether the
+    /// list is wanted and whether it was drawn last frame.
+    text: String,
+    picked: Option<usize>,
+    listing: bool,
+    listed: bool,
+    error: Option<String>,
+    rename: Option<Rename>,
+    delete: Option<Delete>,
+}
+
+/// What the window asked for, done once it is drawn.
+#[derive(Debug, PartialEq)]
+enum Ask {
+    Give(TagPath),
+    Take(TagPath),
+    Create(TagPath),
+    Rename(TagPath, TagPath),
+    Delete(TagPath),
+    Undo,
+}
+
+impl Editor {
+    fn new(target: Target) -> Self {
+        Self {
+            target,
+            raise: true,
+            key: None,
+            summary: Summary::default(),
+            tree_of: 0,
+            tree: Vec::new(),
+            text: String::new(),
+            picked: None,
+            listing: false,
+            listed: false,
+            error: None,
+            rename: None,
+            delete: None,
+        }
+    }
+
+    /// Follows the selection and the tags. The entries are read again only
+    /// when one of them, the inventory or a tag changed: a selection can be
+    /// tens of thousands of items.
+    fn refresh(&mut self, inv: &Inventory, selection: &HashSet<Uuid>) {
+        let one;
+        let entries = match self.target {
+            Target::Selection => selection,
+            Target::Item(id) => {
+                one = HashSet::from([id]);
+                &one
+            }
+        };
+        let sum = entries.iter().fold(0u128, |sum, id| sum.wrapping_add(id.as_u128()));
+        let revision = inv.tags.revision();
+        let key = (self.target, entries.len(), sum, inv.generation, revision);
+        if self.key != Some(key) {
+            self.key = Some(key);
+            self.summary = summary(inv, entries);
+        }
+        if self.tree_of != revision {
+            self.tree_of = revision;
+            self.tree = tree(&inv.tags);
+            let gone = |tag: &TagPath| inv.tags.find(tag).is_none();
+            if self.rename.as_ref().is_some_and(|rename| gone(&rename.from)) {
+                self.rename = None;
+            }
+            if self.delete.as_ref().is_some_and(|delete| gone(&delete.tag)) {
+                self.delete = None;
+            }
+        }
+    }
+
+    /// Does what the window asked for; a refusal is said where it was asked.
+    fn perform(&mut self, inv: &mut Inventory, ask: Ask) {
+        self.error = None;
+        let change = match ask {
+            Ask::Undo => {
+                inv.tags.undo();
+                return;
+            }
+            Ask::Give(tag) => Change::Assign {
+                items: self.summary.items.iter().filter_map(|(entry, _)| snapshot(inv, *entry)).collect(),
+                tag,
+            },
+            Ask::Take(tag) => Change::Unassign {
+                items: self.summary.items.iter().map(|(_, item)| *item).collect(),
+                tag,
+            },
+            Ask::Create(tag) => Change::Create { tag },
+            Ask::Rename(tag, to) => Change::Rename { tag, to },
+            Ask::Delete(tag) => Change::Delete { tag },
+        };
+        let named = match &change {
+            Change::Rename { to, .. } => to.clone(),
+            Change::Assign { tag, .. } | Change::Unassign { tag, .. } | Change::Create { tag } | Change::Delete { tag } => tag.clone(),
+        };
+        let renames = matches!(change, Change::Rename { .. });
+        let adds = matches!(change, Change::Assign { .. } | Change::Create { .. });
+        match inv.tags.apply(change) {
+            Ok(()) if renames => self.rename = None,
+            Ok(()) => {
+                self.delete = None;
+                if adds {
+                    self.text.clear();
+                    self.listing = false;
+                    self.picked = None;
+                }
+            }
+            Err(refused) => {
+                let reason = refusal(refused, &named);
+                match &mut self.rename {
+                    Some(rename) if renames => {
+                        rename.error = Some(reason);
+                        rename.focus = true;
+                    }
+                    _ => self.error = Some(reason),
+                }
+            }
+        }
+    }
+}
+
+fn summary(inv: &Inventory, entries: &HashSet<Uuid>) -> Summary {
+    let mut seen = HashSet::new();
+    let mut items = Vec::new();
+    let mut counts = std::collections::HashMap::new();
+    // (in an order of their own: a set's changes from one run to the next)
+    let mut entries: Vec<Uuid> = entries.iter().copied().collect();
+    entries.sort_unstable();
+    for entry in entries {
+        // a link and its item, both selected, are one
+        let Some(item) = taggable(inv, entry).filter(|item| seen.insert(*item)) else {
+            continue;
+        };
+        items.push((entry, item));
+        for tag in inv.tags.of(item) {
+            *counts.entry(*tag).or_insert(0usize) += 1;
+        }
+    }
+    let mut tags: Vec<(TagPath, usize)> = counts.into_iter().map(|(tag, n)| (inv.tags.path(tag).clone(), n)).collect();
+    tags.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let name = match items.as_slice() {
+        // the item that takes the tags, not the link selected to it
+        [(entry, item)] => Some(rules::name(inv, if inv.items.contains_key(item) { *item } else { *entry })),
+        _ => None,
+    };
+    Summary { name, items, tags }
+}
+
+/// Every tag, each right before what is under it.
+fn tree(tags: &Tags) -> Vec<Node> {
+    let mut rows = Vec::new();
+    // (a stack: the next one is its last)
+    let mut left: Vec<_> = tags.roots().iter().rev().map(|tag| (*tag, 0)).collect();
+    while let Some((tag, depth)) = left.pop() {
+        let children = tags.children(tag);
+        rows.push(Node {
+            path: tags.path(tag).clone(),
+            depth,
+            items: tags.items(tag).len(),
+            branch: !children.is_empty(),
+        });
+        left.extend(children.iter().rev().map(|child| (*child, depth + 1)));
+    }
+    rows
+}
+
+/// Why what is typed is no tag; nothing yet for an empty field.
+fn invalid(error: PathError) -> Option<String> {
+    Some(match error {
+        PathError::Empty => return None,
+        PathError::EmptySegment => aurora_i18n::tr!("inventory-tags-error-empty").to_owned(),
+        PathError::BadChar(c) => aurora_i18n::tr!("inventory-tags-error-character", character = c.to_string()),
+        PathError::SegmentTooLong => aurora_i18n::tr!("inventory-tags-error-long", max = MAX_SEGMENT),
+        PathError::TooDeep => aurora_i18n::tr!("inventory-tags-error-deep", max = MAX_SEGMENTS),
+        PathError::TooLong => aurora_i18n::tr!("inventory-tags-error-path-long", max = MAX_PATH),
+    })
+}
+
+fn refusal(refused: Refused, tag: &TagPath) -> String {
+    match refused {
+        Refused::NotReady => aurora_i18n::tr!("inventory-tags-loading").to_owned(),
+        Refused::ReadOnly => aurora_i18n::tr!("inventory-tags-read-only").to_owned(),
+        Refused::UnknownTag => aurora_i18n::tr!("inventory-tags-error-gone").to_owned(),
+        Refused::Exists => aurora_i18n::tr!("inventory-tags-error-taken", tag = tag.as_str()),
+        Refused::IntoItself => aurora_i18n::tr!("inventory-tags-error-inside").to_owned(),
+        Refused::TooDeep => aurora_i18n::tr!("inventory-tags-error-deep", max = MAX_SEGMENTS),
+        Refused::TooLong => aurora_i18n::tr!("inventory-tags-error-path-long", max = MAX_PATH),
+    }
+}
+
+fn window_id(ui_id: Uuid) -> String {
+    format!("inventory_tags_{ui_id}")
+}
+
+/// The "Tags" window of this inventory window, while it is open.
+pub(super) fn show(ctx: &egui::Context, p: &Palette, inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences) {
+    let Some(mut editor) = st.tag_editor.take().filter(|_| prefs.tags_enabled) else {
+        return;
+    };
+    editor.refresh(inv, &st.selection);
+    let id = window_id(st.ui_id);
+    let mut open = true;
+    let mut ask = None;
+    let mut floater = Floater::new(
+        &id,
+        aurora_i18n::tr!("inventory-tags"),
+        ctx.content_rect().center() - SIZE / 2.0,
+        SIZE,
+    );
+    floater.min_size = Vec2::new(280.0, 300.0);
+    floater.show(ctx, p, &mut open, |ui| ask = editor.body(ui, p, &inv.tags));
+    if std::mem::take(&mut editor.raise) {
+        widgets::bring_floater_front(ctx, &id);
+    }
+    if let Some(ask) = ask {
+        editor.perform(inv, ask);
+    }
+    if open {
+        st.tag_editor = Some(editor);
+    }
+}
+
+fn note(ui: &mut egui::Ui, text: impl Into<String>, color: egui::Color32) {
+    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).wrap());
+}
+
+impl Editor {
+    fn body(&mut self, ui: &mut egui::Ui, p: &Palette, tags: &Tags) -> Option<Ask> {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let editable = tags.ready() && !tags.read_only();
+        let mut ask = None;
+        let (mut above, footer) = widgets::above_footer(ui);
+        self.heading(&mut above, p);
+        if !tags.ready() {
+            note(&mut above, aurora_i18n::tr!("inventory-tags-loading"), p.muted);
+        } else {
+            let ui = &mut above;
+            if tags.read_only() {
+                note(ui, aurora_i18n::tr!("inventory-tags-read-only"), p.warn);
+            }
+            ask = self.pills(ui, p, editable);
+            ask = self.add_field(ui, p, tags, editable).or(ask);
+            ask = self.all_tags(ui, p, tags, editable).or(ask);
+        }
+        footer.show(ui, |ui| note(ui, aurora_i18n::tr!("inventory-tags-private"), p.muted));
+        ask
+    }
+
+    /// The items a tag goes on, so a selection changed since is no surprise.
+    fn heading(&self, ui: &mut egui::Ui, p: &Palette) {
+        let (text, color) = match (self.summary.items.len(), &self.summary.name) {
+            (0, _) => (aurora_i18n::tr!("inventory-tags-select").to_owned(), p.muted),
+            (_, Some(name)) => (name.clone(), p.ink),
+            (n, None) => (aurora_i18n::tr!("inventory-tags-items", count = n), p.ink),
+        };
+        ui.add(egui::Label::new(RichText::new(text).strong().color(color)).truncate());
+    }
+
+    /// The tags of the items. One that only some have says how many; a click
+    /// gives it to the others, its cross takes it off those that have it.
+    fn pills(&self, ui: &mut egui::Ui, p: &Palette, editable: bool) -> Option<Ask> {
+        let all = self.summary.items.len();
+        if all == 0 {
+            return None;
+        }
+        if self.summary.tags.is_empty() {
+            note(ui, aurora_i18n::tr!("inventory-tags-none"), p.muted);
+            return None;
+        }
+        let mut ask = None;
+        ScrollArea::vertical()
+            .id_salt("inventory_tags_pills")
+            .max_height(PILLS)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let max_width = ui.available_width();
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+                    ui.spacing_mut().interact_size.y = widgets::TAG_PILL;
+                    for (tag, some) in &self.summary.tags {
+                        let partial = *some < all;
+                        let count = partial.then(|| aurora_i18n::tr!("inventory-tags-partial", some = *some, all = all));
+                        let pill = TagPill {
+                            label: tag.as_str(),
+                            note: count.as_deref(),
+                            dim: partial,
+                            click: (partial && editable).then(|| aurora_i18n::tr!("inventory-tags-give-all")),
+                            remove: editable.then(|| aurora_i18n::tr!("inventory-tags-remove")),
+                            max_width,
+                        };
+                        let (response, removed) = widgets::tag_pill(ui, p, &pill);
+                        if removed {
+                            ask = Some(Ask::Take(tag.clone()));
+                        } else if partial && response.clicked() {
+                            ask = Some(Ask::Give(tag.clone()));
+                        }
+                    }
+                });
+            });
+        ask
+    }
+
+    /// The field that adds a tag, with Undo beside it and its list under it.
+    /// Enter gives the tag typed when it exists, or the row highlighted; one
+    /// that does not exist is only made by its "Create" row, which nothing
+    /// highlights but the arrows: a typing slip makes no tag.
+    fn add_field(&mut self, ui: &mut egui::Ui, p: &Palette, tags: &Tags, editable: bool) -> Option<Ask> {
+        let any = !self.summary.items.is_empty();
+        let id = ui.make_persistent_id("inventory_tags_add");
+        let mut ask = None;
+        // (egui took the focus on Escape before this frame began)
+        let escape = self.listed && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let focused = editable && (ui.memory(|m| m.has_focus(id)) || escape);
+        if !focused {
+            self.listing = false;
+            self.picked = None;
+        }
+        let mut keep_focus = false;
+        let mut to_end = false;
+        if focused {
+            let none = egui::Modifiers::NONE;
+            let offered = self.offered(tags, any);
+            if offered.is_empty() {
+                // the arrow opens the list of an empty field
+                self.listing |= ui.input_mut(|i| i.consume_key(none, egui::Key::ArrowDown));
+            } else if ui.input_mut(|i| i.consume_key(none, egui::Key::Tab)) {
+                // Tab writes the path out, to go on from there
+                if let Some(offer) = offered.get(self.picked.unwrap_or(0)) {
+                    self.text = offer.tag.as_str().to_owned();
+                    self.picked = None;
+                    to_end = true;
+                }
+                keep_focus = true;
+            } else {
+                let keys = tag_complete::keys(ui, offered.len(), &mut self.picked);
+                if keys.escaped {
+                    self.listing = false;
+                    self.picked = None;
+                    keep_focus = true;
+                }
+                ask = keys.chosen.and_then(|row| offered.get(row)).map(Offer::ask);
+            }
+        }
+        if keep_focus {
+            // the key was the list's: the field keeps the keyboard, and egui
+            // does not move it on at the end of the frame
+            ui.memory_mut(|m| {
+                m.request_focus(id);
+                m.move_focus(egui::FocusDirection::None);
+            });
+        }
+        if to_end {
+            caret(ui.ctx(), id, &self.text, false);
+        }
+        let height = 26.0;
+        let field = ui
+            .allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), height),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    let undo = aurora_i18n::tr!("inventory-undo");
+                    if widgets::action_button_if(
+                        ui,
+                        p,
+                        "arrow-back-up",
+                        undo,
+                        ActionKind::Flat,
+                        Vec2::new(0.0, height),
+                        tags.can_undo(),
+                    )
+                    .clicked()
+                    {
+                        ask = Some(Ask::Undo);
+                    }
+                    ui.add_enabled_ui(editable, |ui| {
+                        ui.add_sized(
+                            [ui.available_width(), height],
+                            egui::TextEdit::singleline(&mut self.text)
+                                .id(id)
+                                .hint_text(aurora_i18n::tr!("inventory-tags-add-hint"))
+                                .align(egui::Align2::LEFT_CENTER),
+                        )
+                    })
+                    .inner
+                },
+            )
+            .inner;
+        if field.changed() {
+            self.error = None;
+            self.picked = None;
+            self.listing = !self.text.trim().is_empty();
+        }
+        let typed = TagPath::parse(&self.text);
+        if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            match &typed {
+                Ok(tag) if any && tags.find(tag).is_some() => ask = Some(Ask::Give(tag.clone())),
+                // offered below, for the arrow and Enter to choose
+                Ok(_) => self.listing = true,
+                Err(_) => {}
+            }
+            field.request_focus();
+        }
+        let offered = if focused { self.offered(tags, any) } else { Vec::new() };
+        self.listed = !offered.is_empty();
+        if self.listed {
+            let labels: Vec<&str> = offered.iter().map(|offer| offer.label.as_str()).collect();
+            if let Some(offer) =
+                tag_complete::popup(ui, p, id.with("list"), field.rect, &labels, self.picked).and_then(|row| offered.get(row))
+            {
+                ask = Some(offer.ask());
+                field.request_focus();
+            }
+        }
+        let reason = self.error.clone().or_else(|| typed.err().and_then(invalid));
+        if let Some(reason) = reason {
+            note(ui, reason, p.warn);
+        }
+        ask
+    }
+
+    /// The rows under the add field: the tags the text may become (none
+    /// without an item to give them to), then the one it would make.
+    fn offered(&self, tags: &Tags, any: bool) -> Vec<Offer> {
+        if !self.listing {
+            return Vec::new();
+        }
+        let mut offered = Vec::new();
+        if any {
+            offered.extend(tags.complete(&self.text, OFFERED).into_iter().map(|tag| {
+                let tag = tags.path(tag).clone();
+                Offer {
+                    label: tag.as_str().to_owned(),
+                    tag,
+                    create: None,
+                }
+            }));
+        }
+        if let Ok(tag) = TagPath::parse(&self.text)
+            && tags.find(&tag).is_none()
+        {
+            offered.push(Offer {
+                label: aurora_i18n::tr!("inventory-tags-create", tag = tag.as_str()),
+                tag,
+                create: Some(any),
+            });
+        }
+        offered
+    }
+
+    /// Every tag, to rename and delete them.
+    fn all_tags(&mut self, ui: &mut egui::Ui, p: &Palette, tags: &Tags, editable: bool) -> Option<Ask> {
+        let mut ask = None;
+        widgets::collapsing(ui, p, "inventory_tags_all", aurora_i18n::tr!("inventory-tags-all"), true, |ui| {
+            if self.tree.is_empty() {
+                note(ui, aurora_i18n::tr!("inventory-tags-none"), p.muted);
+                return;
+            }
+            ScrollArea::vertical()
+                .id_salt("inventory_tags_tree")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let tree = std::mem::take(&mut self.tree);
+                    for node in &tree {
+                        if self.rename.as_ref().is_some_and(|rename| rename.from == node.path) {
+                            ask = self.rename_row(ui, p).or(ask.take());
+                        } else if self.delete.as_ref().is_some_and(|delete| delete.tag == node.path) {
+                            ask = self.delete_row(ui, p).or(ask.take());
+                        } else {
+                            ask = self.node_row(ui, p, tags, node, editable).or(ask.take());
+                        }
+                    }
+                    self.tree = tree;
+                });
+        });
+        ask
+    }
+
+    /// A tag, its number of items, and its buttons under the pointer.
+    fn node_row(&mut self, ui: &mut egui::Ui, p: &Palette, tags: &Tags, node: &Node, editable: bool) -> Option<Ask> {
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            return None;
+        }
+        let hot = ui.rect_contains_pointer(rect);
+        if hot {
+            ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
+        }
+        let buttons = if hot && editable { 52.0 } else { 0.0 };
+        let mut x = rect.left() + 12.0 + node.depth as f32 * 14.0;
+        widgets::paint_glyph(ui.painter(), "tags-filled", egui::pos2(x, rect.center().y), 13.0, p.muted);
+        x += 12.0;
+        let font = egui::FontId::proportional(13.0);
+        let count = ui
+            .painter()
+            .layout_no_wrap(aurora_i18n::integer(node.items as i64), egui::FontId::proportional(12.0), p.muted);
+        let room = rect.right() - buttons - 6.0 - x - count.size().x - 8.0;
+        let name = widgets::elided_galley(ui, RichText::new(node.path.leaf()).font(font).color(p.ink), room);
+        let cut = name.elided;
+        let width = name.size().x;
+        widgets::paint_row_text(ui.painter(), name, x, rect.center().y, p.ink);
+        widgets::paint_row_text(ui.painter(), count, x + width + 8.0, rect.center().y, p.muted);
+        if cut || node.depth > 0 {
+            response.on_hover_text(node.path.as_str());
+        }
+        if buttons == 0.0 {
+            return None;
+        }
+        let mut ask = None;
+        let place = egui::Rect::from_min_max(egui::pos2(rect.right() - buttons, rect.top()), rect.max).shrink2(Vec2::new(4.0, 0.0));
+        let mut ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("inventory_tags_buttons", node.path.as_str()))
+                .max_rect(place)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        ui.spacing_mut().item_spacing.x = GAP;
+        if widgets::icon_button(&mut ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), true) {
+            if node.items == 0 && !node.branch {
+                ask = Some(Ask::Delete(node.path.clone()));
+            } else {
+                self.rename = None;
+                self.delete = Some(Delete {
+                    tag: node.path.clone(),
+                    branch: node.branch,
+                    items: held(tags, &node.path),
+                });
+            }
+        }
+        if widgets::icon_button(&mut ui, p, "pencil-filled", aurora_i18n::tr!("common-rename"), true) {
+            self.delete = None;
+            self.rename = Some(Rename {
+                from: node.path.clone(),
+                text: node.path.as_str().to_owned(),
+                focus: true,
+                error: None,
+            });
+        }
+        ask
+    }
+
+    /// The whole path is edited, so that a tag can also move under another.
+    /// Enter renames; Escape or a click elsewhere gives up.
+    fn rename_row(&mut self, ui: &mut egui::Ui, p: &Palette) -> Option<Ask> {
+        let rename = self.rename.as_mut()?;
+        // taken: the key is the field's alone, no dialog behind closes on it
+        let escape = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let id = ui.make_persistent_id("inventory_tags_rename");
+        let field = ui.add_sized(
+            [ui.available_width(), ROW],
+            egui::TextEdit::singleline(&mut rename.text).id(id).align(egui::Align2::LEFT_CENTER),
+        );
+        if field.changed() {
+            rename.error = None;
+        }
+        let mut ask = None;
+        let mut done = false;
+        if escape {
+            field.surrender_focus();
+            done = true;
+        } else if std::mem::take(&mut rename.focus) {
+            field.request_focus();
+            caret(ui.ctx(), id, &rename.text, true);
+        } else if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            match TagPath::parse(&rename.text) {
+                Ok(to) if to == rename.from => done = true,
+                Ok(to) => ask = Some(Ask::Rename(rename.from.clone(), to)),
+                Err(error) => {
+                    rename.error = invalid(error);
+                    rename.focus = true;
+                }
+            }
+        } else if !field.has_focus() {
+            done = true;
+        }
+        if let Some(error) = &rename.error {
+            note(ui, error, p.warn);
+        }
+        if done {
+            self.rename = None;
+        }
+        ask
+    }
+
+    fn delete_row(&mut self, ui: &mut egui::Ui, p: &Palette) -> Option<Ask> {
+        let delete = self.delete.as_ref()?;
+        let (tag, count) = (delete.tag.as_str(), delete.items);
+        let question = if delete.branch {
+            aurora_i18n::tr!("inventory-tags-delete-branch", tag = tag, count = count)
+        } else {
+            aurora_i18n::tr!("inventory-tags-delete-confirm", tag = tag, count = count)
+        };
+        let (mut ask, mut cancel) = (None, false);
+        ui.add_space(GAP);
+        note(ui, question, p.ink);
+        ui.add_space(GAP);
+        ui.horizontal(|ui| {
+            let size = Vec2::new(0.0, ROW);
+            if widgets::action_button(ui, p, "", aurora_i18n::tr!("common-delete"), ActionKind::Danger, size).clicked() {
+                ask = Some(Ask::Delete(delete.tag.clone()));
+            }
+            cancel = widgets::action_button(ui, p, "", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked();
+        });
+        ui.add_space(GAP);
+        if cancel {
+            self.delete = None;
+        }
+        ask
+    }
+}
+
+/// How many items have `tag` or a tag under it.
+fn held(tags: &Tags, tag: &TagPath) -> usize {
+    let under = tags.find(tag).map(|tag| tags.subtree(tag)).unwrap_or_default();
+    under.into_iter().flat_map(|tag| tags.items(tag)).collect::<HashSet<_>>().len()
+}
+
+/// Puts the caret of the field `id` after its text, or selects all of it.
+fn caret(ctx: &egui::Context, id: egui::Id, text: &str, all: bool) {
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let end = egui::text::CCursor::new(text.chars().count());
+    let start = if all { egui::text::CCursor::new(0) } else { end };
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(start, end)));
+    state.store(ctx, id);
+}
+
+/// A row of the add field's list.
+struct Offer {
+    tag: TagPath,
+    label: String,
+    /// "Create": on the items, or, with none selected, for later.
+    create: Option<bool>,
+}
+
+impl Offer {
+    fn ask(&self) -> Ask {
+        match self.create {
+            // (giving it makes it)
+            None | Some(true) => Ask::Give(self.tag.clone()),
+            Some(false) => Ask::Create(self.tag.clone()),
+        }
+    }
+}
+
+/// What a click in [`row`] asks for.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Asked {
+    Search(TagPath),
+    Edit,
+}
+
+/// The tags of the item `id` in the details and the properties: a pill each,
+/// on two lines at most ("+3" for the rest), and the pencil that opens the
+/// editor. Nothing for what has no tags of the user's: a folder, the Trash,
+/// an inventory without a root (the one-item inventory an object's notecard
+/// is shown with).
+pub(super) fn row(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, prefs: &InventoryPreferences, id: Uuid) -> Option<Asked> {
+    if !prefs.tags_enabled || inv.root.is_nil() || !inv.tags.ready() {
+        return None;
+    }
+    let tags = inv.tags.of(taggable(inv, id)?);
+    let mut asked = None;
+    ui.horizontal(|ui| {
+        ui.set_min_height(22.0);
+        ui.label(RichText::new(aurora_i18n::tr!("inventory-tags")).size(12.5).color(p.muted));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::icon_button(ui, p, "pencil-filled", aurora_i18n::tr!("inventory-tags-edit"), true) {
+                asked = Some(Asked::Edit);
+            }
+            if tags.is_empty() {
+                ui.label(RichText::new(aurora_i18n::tr!("inventory-tags-none")).size(12.5).color(p.muted));
+            }
+        });
+    });
+    if tags.is_empty() {
+        return asked;
+    }
+    let room = ui.available_width();
+    fn pill<'a>(label: &'a str, click: &'a str, max_width: f32) -> TagPill<'a> {
+        TagPill {
+            label,
+            click: Some(click),
+            max_width,
+            ..Default::default()
+        }
+    }
+    let find = aurora_i18n::tr!("inventory-tags-search");
+    let edit = aurora_i18n::tr!("inventory-tags-edit");
+    let widths: Vec<f32> = tags
+        .iter()
+        .map(|tag| pill(inv.tags.path(*tag).as_str(), find, room).width(ui))
+        .collect();
+    let shown = fitting(&widths, pill(&format!("+{}", tags.len()), edit, room).width(ui), room);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+        ui.spacing_mut().interact_size.y = widgets::TAG_PILL;
+        for tag in &tags[..shown] {
+            let tag = inv.tags.path(*tag);
+            if widgets::tag_pill(ui, p, &pill(tag.as_str(), find, room)).0.clicked() {
+                asked = Some(Asked::Search(tag.clone()));
+            }
+        }
+        if shown < tags.len()
+            && widgets::tag_pill(ui, p, &pill(&format!("+{}", tags.len() - shown), edit, room))
+                .0
+                .clicked()
+        {
+            asked = Some(Asked::Edit);
+        }
+    });
+    asked
+}
+
+/// How many pills of these widths fit [`LINES`] lines of `room`: all, or as
+/// many as leave a place for the one, `more` wide, that counts the others.
+fn fitting(widths: &[f32], more: f32, room: f32) -> usize {
+    let lines = |widths: &mut dyn Iterator<Item = f32>| {
+        let (mut lines, mut x) = (1, 0.0);
+        for width in widths {
+            if x > 0.0 && x + width > room {
+                lines += 1;
+                x = 0.0;
+            }
+            x += width + GAP;
+        }
+        lines
+    };
+    if lines(&mut widths.iter().copied()) <= LINES {
+        return widths.len();
+    }
+    (0..widths.len())
+        .rev()
+        .find(|n| lines(&mut widths[..*n].iter().copied().chain([more])) <= LINES)
+        .unwrap_or(0)
+}
+
+/// The demo of the tags (`demo_mode`): the editor beside the inventory.
+fn demo_mode() -> Option<String> {
+    std::env::var("AURORA_DEMO_INVENTORY")
+        .ok()
+        .filter(|mode| matches!(mode.as_str(), "tags" | "aurora-tags"))
+}
+
+/// `AURORA_DEMO_INVENTORY=tags|aurora-tags`: the editor open, over the tags
+/// of `demo::seed_tags`.
+pub fn demo(st: &mut InventoryUi) {
+    st.tag_editor = Some(Editor::new(Target::Selection));
+}
+
+/// The frames of the tag demos, after the demo's own start-up selection:
+/// - 600: the demo object selected (`tags`: its properties open too).
+///   Capture 620: its two tags in the editor, and in the details or the
+///   properties;
+/// - 700: with the shirt and the script. Capture 750: "demo" on the three,
+///   the others "1 of 3".
+pub fn demo_frame(ctx: &egui::Context, st: &mut InventoryUi, frame: u64) {
+    let selected: &[u128] = match frame {
+        600 => &[8100],
+        700 => &[8100, 8102, 8111],
+        _ => return,
+    };
+    let Some(mode) = demo_mode() else { return };
+    st.selection = selected.iter().map(|id| Uuid::from_u128(*id)).collect();
+    st.selected = Some(Uuid::from_u128(8100));
+    if frame != 600 {
+        return;
+    }
+    // (once the size of the screen is known: right of the Aurora inventory,
+    // left of the properties)
+    let x = if mode == "tags" {
+        230.0
+    } else {
+        ctx.content_rect().right() - SIZE.x - 8.0
+    };
+    widgets::place_floater(ctx, &window_id(st.ui_id), egui::pos2(x, 90.0), SIZE);
+    if mode == "tags" {
+        st.dialog = Some(EditDialog::Properties(Uuid::from_u128(8100)));
+    }
+}
+
+#[cfg(test)]
+mod tests;

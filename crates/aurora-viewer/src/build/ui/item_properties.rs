@@ -109,6 +109,7 @@ fn show_one(
                 None,
                 PropertyPanel {
                     inventory: None,
+                    tags: None,
                     item: &inv_item,
                     edit: &mut state.edit,
                     can_edit,
