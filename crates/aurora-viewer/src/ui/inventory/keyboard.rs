@@ -15,6 +15,7 @@
 //! sibling selections without selecting an open folder's children as well.
 //! Right opens the current folder; Left closes it, or from an item or a
 //! closed folder selects the parent row (a second Left then closes it).
+//! In a tag browsed, Aurora's own list, Left closes the tag's cluster.
 
 use super::shortcuts;
 use super::*;
@@ -319,6 +320,14 @@ fn fold(inv: &Inventory, st: &mut InventoryUi, filtered: bool, right: bool) {
     let Some(current) = st.selected.filter(|id| st.selection.contains(id)) else {
         return;
     };
+    // A tag browsed: Left closes the cluster the item is in, and Right,
+    // which would open nothing, does nothing.
+    if filtered && st.view.clusters.is_some() {
+        if !right {
+            st.close_cluster_of(current);
+        }
+        return;
+    }
     // A folder without a caret neither opens nor counts as open: Left goes
     // to its parent (`rows::branches`).
     let folder = inv.folders.contains_key(&current)
@@ -374,12 +383,16 @@ fn step(inv: &Inventory, st: &mut InventoryUi, filtered: bool, down: bool, shift
     };
     let parent = rules::parent(inv, current);
     let eligible = |id: &&Uuid| !shift || rules::parent(inv, **id) == parent;
-    let next = if down {
-        order[index + 1..].iter().find(eligible)
+    // In the results, a sibling is under the same row, which is not always
+    // the folder that holds it: Favorites' top, a tag browsed.
+    let row = if filtered && shift { st.result_tree.row_of(current) } else { None };
+    let next = if let Some(row) = row {
+        st.result_tree.sibling(row, down)
+    } else if down {
+        order[index + 1..].iter().find(eligible).copied()
     } else {
-        order[..index].iter().rev().find(eligible)
-    }
-    .copied();
+        order[..index].iter().rev().find(eligible).copied()
+    };
     // The first arrow after a mouse selection starts from the clicked row,
     // even when Ctrl-click previously selected unrelated rows.
     if !st.keyboard_selection {

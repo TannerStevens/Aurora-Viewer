@@ -2346,6 +2346,43 @@ impl TreeState {
         self.rows.iter().position(|row| row.id == id && row.kind == RowKind::Entry)
     }
 
+    /// The row `row` is listed under.
+    pub fn parent_row(&self, row: usize) -> Option<usize> {
+        let depth = self.rows.get(row)?.depth;
+        self.rows[..row].iter().rposition(|above| above.depth < depth)
+    }
+
+    /// The entry next to `row` (before it unless `down`) under the same row.
+    pub fn sibling(&self, row: usize, down: bool) -> Option<Uuid> {
+        let depth = self.rows.get(row)?.depth;
+        let beside = |rows: &mut dyn Iterator<Item = &TreeRow>| {
+            rows.take_while(|other| other.depth >= depth)
+                .find(|other| other.depth == depth && other.kind == RowKind::Entry)
+                .map(|other| other.id)
+        };
+        if down {
+            beside(&mut self.rows[row + 1..].iter())
+        } else {
+            beside(&mut self.rows[..row].iter().rev())
+        }
+    }
+
+    /// The entry a page of `page` rows from `id`'s: the farthest within the
+    /// page, or the next one past rows that are none (headers, an item's
+    /// other rows). Itself at the end of the list.
+    pub fn page(&self, id: Uuid, page: usize, down: bool) -> Option<Uuid> {
+        let row = self.row_of(id)?;
+        let entry = |row: &&TreeRow| row.kind == RowKind::Entry;
+        let found = if down {
+            let (within, past) = self.rows[row + 1..].split_at(page.min(self.rows.len() - row - 1));
+            within.iter().rfind(entry).or_else(|| past.iter().find(entry))
+        } else {
+            let (past, within) = self.rows[..row].split_at(row.saturating_sub(page));
+            within.iter().find(entry).or_else(|| past.iter().rfind(entry))
+        };
+        Some(found.map_or(id, |row| row.id))
+    }
+
     /// The rows of `clusters`: a tag's clusters, then its items. An item's
     /// first row in sight is its entry, so that closing the cluster it is in
     /// makes an entry of the next one.

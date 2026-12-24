@@ -145,3 +145,73 @@ fn a_rename_from_a_second_row_is_in_the_first_one() {
     let (offset, _) = h.st.list_viewport.unwrap();
     assert!(offset < pitch * 3.0, "brought in sight: {offset}");
 }
+
+fn press(h: &mut Harness, key: egui::Key, modifiers: egui::Modifiers) {
+    h.modifiers = modifiers;
+    h.run(vec![egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }]);
+    h.modifiers = Default::default();
+    h.frames(2);
+}
+
+#[test]
+fn the_keys_follow_the_items_and_stay_in_their_cluster_with_shift() {
+    let mut h = browsing(WIDE_SIZE);
+    let first = name(h.row(8109));
+    h.click(first, Default::default());
+    press(&mut h, egui::Key::ArrowDown, egui::Modifiers::SHIFT);
+    assert_eq!(h.st.selection, HashSet::from([id(8109)]), "alone in its cluster");
+    press(&mut h, egui::Key::ArrowDown, Default::default());
+    assert_eq!(h.st.selected, Some(id(8110)), "over the next header");
+    press(&mut h, egui::Key::ArrowDown, Default::default());
+    let prim = h.st.selected.expect("an item of object.prim");
+    press(&mut h, egui::Key::ArrowDown, egui::Modifiers::SHIFT);
+    assert_eq!(h.st.selection.len(), 2, "a cluster-mate, from another folder or not");
+    assert!(h.st.selection.contains(&prim));
+    press(&mut h, egui::Key::PageUp, Default::default());
+    assert_eq!(h.st.selected, Some(id(8109)));
+    press(&mut h, egui::Key::ArrowRight, Default::default());
+    assert_eq!(h.st.selected, Some(id(8109)));
+    press(&mut h, egui::Key::ArrowLeft, Default::default());
+    assert_eq!(h.st.selected, Some(id(8109)), "listed under object.prim still");
+    assert!(h.row(8109).top() > cluster(&h, "object.prim").top());
+}
+
+/// No row of a tag browsed, nor the space under them, stands for a folder.
+#[test]
+fn a_tag_browsed_takes_no_drop() {
+    for width in [420.0, 800.0, WIDE_SIZE] {
+        let mut h = browsing(width);
+        // an item of another folder, so that a drop here would move something
+        let mut item = h.inv.items[&id(8109)].clone();
+        item.id = id(9_000);
+        item.name = "Elsewhere".into();
+        item.parent = id(8001);
+        h.inv.add_items(vec![item]);
+        let items = snapshot(&h.inv, id(9_000)).into_iter().collect();
+        h.inv
+            .tags
+            .apply(Change::Assign {
+                items,
+                tag: path("object"),
+            })
+            .unwrap();
+        h.frames(3);
+        let from = name(h.row(9_000));
+        let onto = name(h.row(8109));
+        assert!(press_and_move(&mut h, from, onto), "carried at {width} px");
+        let below = egui::pos2(from.x, from.y + 60.0);
+        assert!(press_and_move(&mut h, from, below));
+        assert!(!dropped(&h), "nothing moves at {width} px");
+        // the same drop in a plain search does
+        h.st.tag_view = None;
+        h.st.search = "e".into();
+        h.frames(4);
+        assert!(h.st.takes_drops());
+    }
+}

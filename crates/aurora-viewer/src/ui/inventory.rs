@@ -2436,6 +2436,41 @@ impl InventoryUi {
         self.deselect_hidden(&before);
     }
 
+    /// Closes the cluster `id` is in. The item stays selected where it is
+    /// still listed; else the next one is, or the one before the cluster.
+    fn close_cluster_of(&mut self, id: Uuid) {
+        let tree = &self.result_tree;
+        let Some(header) = tree.row_of(id).and_then(|row| tree.parent_row(row)) else {
+            return;
+        };
+        let view::RowKind::Cluster(index) = tree.rows[header].kind else {
+            return;
+        };
+        let cluster = self.view.clusters.as_ref().and_then(|clusters| clusters.get(index));
+        let Some(path) = cluster.map(|cluster| cluster.path.clone()) else {
+            return;
+        };
+        self.toggle_cluster(&path);
+        if self.selection.contains(&id) {
+            return;
+        }
+        let entry = |row: &&view::TreeRow| row.kind == view::RowKind::Entry;
+        let rows = &self.result_tree.rows;
+        let next = rows[header + 1..].iter().find(entry).or_else(|| rows[..header].iter().rfind(entry));
+        let next = next.map(|row| row.id);
+        self.selection.clear();
+        self.selection.extend(next);
+        self.selected = next;
+        self.anchor = next;
+        self.keyboard_selection = true;
+    }
+
+    /// Whether the lists take what is dropped on them: not a tag browsed,
+    /// whose rows are in many folders.
+    fn takes_drops(&self) -> bool {
+        self.tag_view.is_none()
+    }
+
     /// Deselects what the result tree listed `before` and no longer does.
     fn deselect_hidden(&mut self, before: &[Uuid]) {
         let shown: HashSet<Uuid> = self.result_tree.order.iter().copied().collect();
@@ -2899,13 +2934,15 @@ fn item_response(
         super::widgets::demo::worn_row(&r, it.id);
         st.hover.record(&r, id, permissions);
     }
-    task_drop::target(ui, p, &r, inv, it.parent, actions);
     // An item's row takes a drop for the folder holding it, as Firestorm's
     // LLFolderViewItem::handleDragAndDrop hands it to mParentFolder
     // (indra/llui/llfolderviewitem.cpp): the folder the row is listed in,
     // or the one above it in a tree. A drop from that same folder moves
     // nothing and is refused (`drag::changes`).
-    drag::target(ui, p, &r, inv, it.parent, st, prefs, facts, actions);
+    if st.takes_drops() {
+        task_drop::target(ui, p, &r, inv, it.parent, actions);
+        drag::target(ui, p, &r, inv, it.parent, st, prefs, facts, actions);
+    }
     // A drop that stayed within egui's click distance is no click: the
     // dragged selection stays selected.
     let click = (r.clicked() && !drag::dragged_this_press(ui.ctx())) || r.secondary_clicked();
@@ -3117,8 +3154,10 @@ fn folder_window_contents(
         }
         rows::scroll(ui, p, icons, inv, st, prefs, facts, actions, list_h, root, false);
     });
-    task_drop::target(ui, p, &zone.response, inv, root, actions);
-    drag::target(ui, p, &zone.response, inv, root, st, prefs, facts, actions);
+    if st.takes_drops() {
+        task_drop::target(ui, p, &zone.response, inv, root, actions);
+        drag::target(ui, p, &zone.response, inv, root, st, prefs, facts, actions);
+    }
     status(ui, p, inv, root, st, prefs, facts, actions, filtered);
     clipboard::shortcuts(ui, inv, root, st, prefs, facts, actions);
     drag::drop_menu(ui, p, inv, st, prefs, facts, actions);
@@ -4259,8 +4298,10 @@ fn inventory_contents(
         list(ui, p, icons, inv, st, prefs, facts, actions, list_h, root, filtered, true);
     });
     let target = list_destination(st, root);
-    task_drop::target(ui, p, &zone.response, inv, target, actions);
-    drag::target(ui, p, &zone.response, inv, target, st, prefs, facts, actions);
+    if st.takes_drops() {
+        task_drop::target(ui, p, &zone.response, inv, target, actions);
+        drag::target(ui, p, &zone.response, inv, target, st, prefs, facts, actions);
+    }
     status(ui, p, inv, root, st, prefs, facts, actions, filtered);
     clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
     drag::drop_menu(ui, p, inv, st, prefs, facts, actions);

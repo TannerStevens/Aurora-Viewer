@@ -867,3 +867,63 @@ fn a_closed_cluster_follows_a_rename_and_another_tag_starts_at_the_top() {
     assert!(st.scroll_restore.is_some());
     assert_eq!(rows(&st), ["-deep 2", " 11", " 13", "*11", "12"]);
 }
+
+#[test]
+fn left_closes_the_cluster_and_goes_on_to_the_next_item() {
+    let (_, mut st) = clustered();
+    let select = |st: &mut InventoryUi, n| {
+        st.selection = HashSet::from([id(n)]);
+        st.selected = Some(id(n));
+    };
+    // 11 stays: it is listed under b too
+    select(&mut st, 11);
+    st.close_cluster_of(id(11));
+    assert_eq!(rows(&st)[..3], ["-b 3", " +deep 2", " 11"]);
+    assert_eq!(st.selected, Some(id(11)));
+    // again: its place now is among the browsed tag's own items
+    st.close_cluster_of(id(11));
+    assert_eq!(rows(&st), ["+b 3", "-c 2", " 12", " 14", "11", "15"]);
+    assert_eq!(st.selected, Some(id(11)));
+    st.close_cluster_of(id(11));
+    assert_eq!(st.result_tree.rows.len(), 6, "under no cluster: nothing to close");
+    // 14 is hidden: the next one
+    select(&mut st, 14);
+    st.close_cluster_of(id(14));
+    assert_eq!(rows(&st), ["+b 3", "+c 2", "11", "15"]);
+    assert_eq!((st.selected, st.selection.len()), (Some(id(11)), 1));
+
+    // nothing after: the one before, then nothing at all
+    let (mut inv, _) = clustered();
+    let own = [15, 11].map(id).to_vec();
+    inv.tags
+        .apply(Change::Unassign {
+            items: own,
+            tag: path("a"),
+        })
+        .unwrap();
+    let mut st = browsing(&inv, "a");
+    list(&inv, &mut st);
+    select(&mut st, 14);
+    st.close_cluster_of(id(14));
+    assert_eq!(st.selected, Some(id(12)), "the last one above");
+    st.close_cluster_of(id(12));
+    assert_eq!((st.selected, st.selection.len()), (None, 0));
+}
+
+#[test]
+fn a_page_and_a_sibling_count_the_rows_shown() {
+    let (_, st) = clustered();
+    let tree = &st.result_tree;
+    // rows: b, deep, 11, 13, *11, 12, c, *12, 14, *11, 15
+    assert_eq!(tree.page(id(11), 3, true), Some(id(12)));
+    assert_eq!(tree.page(id(12), 1, true), Some(id(14)), "past the header and the other row");
+    assert_eq!(tree.page(id(12), 99, true), Some(id(15)));
+    assert_eq!(tree.page(id(15), 1, true), Some(id(15)));
+    assert_eq!(tree.page(id(15), 6, false), Some(id(12)));
+    assert_eq!(tree.page(id(15), 1, false), Some(id(14)));
+    assert_eq!(tree.page(id(11), 9, false), Some(id(11)));
+    let beside = |n, down| tree.sibling(tree.row_of(id(n)).unwrap(), down).map(|id| id.as_u128());
+    assert_eq!((beside(11, true), beside(13, false)), (Some(13), Some(11)));
+    assert_eq!((beside(13, true), beside(12, true), beside(14, false)), (None, None, None));
+    assert_eq!(beside(15, false), None);
+}
