@@ -34,6 +34,7 @@ pub(crate) mod outgoing;
 mod parents;
 pub mod preview;
 mod system;
+pub mod tags;
 pub mod trash_origins;
 pub mod undo;
 pub mod wearable;
@@ -127,6 +128,9 @@ pub struct Inventory {
     /// The folder each entry of the Trash came from (`trash_origins`),
     /// loaded for the account at login.
     pub trash_origins: trash_origins::TrashOrigins,
+    /// The user's own tags on the items (`tags`), loaded for the account at
+    /// login; of this run only without one.
+    pub tags: tags::Tags,
     /// The user names of the residents keyed calling cards name, once known
     /// (`name_calling_cards`): a card read again takes its name at once.
     pub(crate) card_names: HashMap<Uuid, String>,

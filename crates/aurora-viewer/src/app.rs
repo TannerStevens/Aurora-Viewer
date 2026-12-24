@@ -5420,6 +5420,13 @@ impl App {
                         crate::settings::account_dir(&l.agent_id).join(crate::world::inventory::trash_origins::FILE),
                     );
                 }
+                // the user's tags on the inventory's items; the demo keeps
+                // them in memory
+                if !self.demo {
+                    self.world.inventory.tags = crate::world::inventory::tags::Tags::open(
+                        crate::settings::account_dir(&l.agent_id).join(crate::world::inventory::tags::FILE),
+                    );
+                }
                 // the environments saved for parcels, on the grid of the
                 // login; the demo keeps them in memory
                 self.world.parcel_env.saves = if self.demo {
@@ -12844,6 +12851,7 @@ impl App {
         }
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
+        self.world.inventory.tags.poll();
         self.net_profile.events_left(self.net.events.len());
         let corrections = self.world.agent.take_corrections();
         if corrections.count > 0 {
@@ -27899,6 +27907,8 @@ impl ApplicationHandler for App {
                         | "aurora-explorer-undo"
                         | "aurora-explorer-tabs"
                         | "aurora-explorer-split"
+                        | "tags"
+                        | "aurora-tags"
                 );
                 if configured_view {
                     // the demo's settings outlive a run: each scenario
@@ -27914,6 +27924,9 @@ impl ApplicationHandler for App {
                     );
                     self.settings.inventory = ui::inventory::InventoryPreferences::default();
                     self.inventory_ui.show_original(&self.world.inventory, self.world.inventory.root);
+                    if matches!(view.as_str(), "tags" | "aurora-tags") {
+                        crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
+                    }
                     if view == "lost" {
                         crate::world::inventory::demo::seed_lost(&mut self.world.inventory, self.world.agent_id);
                         self.panels.inventory = true;

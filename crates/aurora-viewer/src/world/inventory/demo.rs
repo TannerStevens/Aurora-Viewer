@@ -340,6 +340,32 @@ pub fn seed(inv: &mut Inventory, agent: Uuid) {
     inv.sort_all();
 }
 
+/// Tags on the items of `seed`, in memory: nested ones, several on an item,
+/// one shared by many, one without an item
+/// (`AURORA_DEMO_INVENTORY=tags|aurora-tags`).
+pub fn seed_tags(inv: &mut Inventory) {
+    use super::tags::{Change, TagPath, snapshot};
+    let tagged: [(&str, &[u128]); 9] = [
+        ("object.prim", &[8100, 8109]),
+        ("object.no-copy", &[8109]),
+        ("object.no-transfer", &[8110]),
+        ("clothing.shirt", &[8111]),
+        ("clothing.accessory.necklace", &[8112]),
+        ("animation", &[8101, 8106]),
+        ("build.script", &[8102]),
+        ("build.texture", &[8104, 8108]),
+        ("demo", &[8100, 8101, 8102, 8103, 8111]),
+    ];
+    for (tag, items) in tagged {
+        let Ok(tag) = TagPath::parse(tag) else { continue };
+        let items = items.iter().filter_map(|id| snapshot(inv, Uuid::from_u128(*id))).collect();
+        let _ = inv.tags.apply(Change::Assign { items, tag });
+    }
+    if let Ok(tag) = TagPath::parse("wishlist") {
+        let _ = inv.tags.apply(Change::Create { tag });
+    }
+}
+
 /// Enough top-level folders to scroll Aurora's expanded inventory sidebar.
 pub fn seed_sidebar(inv: &mut Inventory) {
     inv.created_folders(
