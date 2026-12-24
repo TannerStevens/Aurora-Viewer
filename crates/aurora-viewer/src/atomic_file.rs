@@ -1,6 +1,6 @@
 //! Publish complete files atomically; every writer owns its temporary file.
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long a refused rename is tried again. Windows refuses a rename onto a
@@ -167,6 +167,33 @@ fn sync_dir(dir: &Path) {
 #[cfg(not(unix))]
 fn sync_dir(_: &Path) {}
 
+/// Where a file this build cannot make sense of is kept
+/// (`name.json` → `name.unreadable-<unix time>.json`): a name not taken yet,
+/// so that a second one never replaces the first.
+pub fn aside_path(path: &Path) -> PathBuf {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+    let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("json");
+    let mut time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    loop {
+        let aside = path.with_file_name(format!("{stem}.unreadable-{time}.{extension}"));
+        if !aside.exists() {
+            return aside;
+        }
+        time += 1;
+    }
+}
+
+/// Moves the file at `path`, read but not understood, to [`aside_path`]: it
+/// is the user's and is never written over. On an error it is still at
+/// `path`, and the caller must not write there.
+pub fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let aside = aside_path(path);
+    rename_retrying(path, &aside)?;
+    Ok(aside)
+}
+
 /// `rename`, tried again for [`RENAME_PATIENCE`] while it is only refused
 /// for an access conflict; any other error is returned at once.
 fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -264,6 +291,26 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn a_file_set_aside_keeps_its_bytes_and_never_replaces_another() {
+        let dir = std::env::temp_dir().join(format!("aurora-aside-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("list.json");
+        let mut kept = Vec::new();
+        for text in ["first", "second"] {
+            std::fs::write(&path, text).unwrap();
+            kept.push((super::set_aside(&path).unwrap(), text));
+            assert!(!path.exists());
+        }
+        assert_ne!(kept[0].0, kept[1].0);
+        for (aside, text) in kept {
+            assert_eq!(std::fs::read_to_string(aside).unwrap(), text);
+        }
+        assert!(super::set_aside(&path).is_err(), "nothing there to move");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A reader is never shown a partial file. On Windows, opening the file
     /// in the instant another writer's rename replaces it is refused (access
     /// denied) rather than giving old or new bytes: the reader tries again,
