@@ -133,6 +133,24 @@ struct Summary {
     tags: Vec<(TagPath, usize)>,
 }
 
+/// Which of the selected items have a tag itself, not one under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tick {
+    None,
+    Some,
+    All,
+}
+
+impl Summary {
+    fn tick(&self, tag: &TagPath) -> Tick {
+        match self.tags.binary_search_by(|(other, _)| other.cmp(tag)) {
+            Ok(at) if self.tags[at].1 >= self.items.len() => Tick::All,
+            Ok(_) => Tick::Some,
+            Err(_) => Tick::None,
+        }
+    }
+}
+
 /// A row of "All tags", and of the tags of Aurora's column.
 pub(super) struct Node {
     pub(super) path: TagPath,
@@ -188,6 +206,8 @@ pub(super) struct Editor {
 #[derive(Debug, PartialEq)]
 enum Ask {
     Give(TagPath),
+    /// `Give` by the tag's row, which leaves the text of the add field.
+    Tick(TagPath),
     Take(TagPath),
     Create(TagPath),
     Rename(TagPath, TagPath),
@@ -282,6 +302,7 @@ impl Editor {
     /// Does what the window asked for; a refusal is said where it was asked.
     fn perform(&mut self, inv: &mut Inventory, ask: Ask) {
         self.error = None;
+        let typed = matches!(ask, Ask::Give(_) | Ask::Create(_));
         let change = match ask {
             Ask::Undo => {
                 inv.tags.undo();
@@ -302,7 +323,7 @@ impl Editor {
                 self.error = inv.tags.merge(&from, &to).err().map(|refused| refusal(refused, &to));
                 return;
             }
-            Ask::Give(tag) => Change::Assign {
+            Ask::Give(tag) | Ask::Tick(tag) => Change::Assign {
                 items: self.summary.items.iter().filter_map(|(entry, _)| snapshot(inv, *entry)).collect(),
                 tag,
             },
@@ -319,13 +340,12 @@ impl Editor {
             Change::Assign { tag, .. } | Change::Unassign { tag, .. } | Change::Create { tag } | Change::Delete { tag } => tag.clone(),
         };
         let renames = matches!(change, Change::Rename { .. });
-        let adds = matches!(change, Change::Assign { .. } | Change::Create { .. });
         match inv.tags.apply(change) {
             Ok(()) if renames => self.rename = None,
             Ok(()) => {
                 self.delete = None;
                 self.merge = None;
-                if adds {
+                if typed {
                     self.text.clear();
                     self.listing = false;
                     self.picked = None;
@@ -802,6 +822,10 @@ impl Editor {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let tree = std::mem::take(&mut self.tree);
+                    // (read before the rows: the press that gives up a rename
+                    // is no click on the row under it)
+                    let asking = self.rename.is_some() || self.delete.is_some() || self.merge.is_some();
+                    let ticks = editable && !self.summary.items.is_empty();
                     for node in &tree {
                         let top = ui.cursor().min;
                         if self.rename.as_ref().is_some_and(|rename| rename.from == node.path) {
@@ -811,7 +835,8 @@ impl Editor {
                         } else if self.merge.as_ref().is_some_and(|(from, _)| *from == node.path) {
                             ask = self.merge_row(ui, p, node).or(ask.take());
                         } else {
-                            ask = self.node_row(ui, p, node, editable).or(ask.take());
+                            let tick = ticks.then(|| self.summary.tick(&node.path));
+                            ask = self.node_row(ui, p, node, editable, tick, asking).or(ask.take());
                             continue;
                         }
                         // (its buttons could be under the last row in sight)
@@ -826,14 +851,34 @@ impl Editor {
         ask
     }
 
-    /// A tag, its number of items, and its buttons under the pointer.
-    fn node_row(&mut self, ui: &mut egui::Ui, p: &Palette, node: &Node, editable: bool) -> Option<Ask> {
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::hover());
+    /// A tag, its number of items, and its buttons under the pointer. With
+    /// items selected, `tick` tells which of them have it, and a click on the
+    /// row gives it to all or takes it off, but not while another row asks
+    /// something.
+    fn node_row(&mut self, ui: &mut egui::Ui, p: &Palette, node: &Node, editable: bool, tick: Option<Tick>, asking: bool) -> Option<Ask> {
+        let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), ROW));
         if !ui.is_rect_visible(rect) {
             return None;
         }
+        // (its buttons come after it, and take their own clicks)
+        let sense = if tick.is_some() && !asking {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let mut response = ui.interact(rect, ui.make_persistent_id(("inventory_tags_row", node.path.as_str())), sense);
+        let mut ask = None;
+        if let Some(tick) = tick {
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, !asking, tick == Tick::All, node.path.as_str()));
+            if response.clicked() {
+                ask = Some(match tick {
+                    Tick::All => Ask::Take(node.path.clone()),
+                    Tick::Some | Tick::None => Ask::Tick(node.path.clone()),
+                });
+            }
+        }
         let hot = ui.rect_contains_pointer(rect);
-        if hot {
+        if hot || response.has_focus() {
             ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
         }
         // (showing the items changes nothing: read-only tags have it too)
@@ -843,6 +888,13 @@ impl Editor {
             (true, true) => 76.0,
         };
         let mut x = rect.left() + 12.0 + node.depth as f32 * 14.0;
+        if let Some(tick) = tick {
+            let side = ui.spacing().icon_width;
+            let square = egui::Rect::from_center_size(egui::pos2(rect.left() + 4.0 + side / 2.0, rect.center().y), Vec2::splat(side));
+            let hot = response.hovered() || response.has_focus();
+            widgets::paint_check(ui, p, square, tick == Tick::All, tick == Tick::Some, hot && !asking);
+            x += side + 4.0;
+        }
         widgets::paint_glyph(ui.painter(), "tags-filled", egui::pos2(x, rect.center().y), 13.0, p.muted);
         x += 12.0;
         let font = egui::FontId::proportional(13.0);
@@ -856,12 +908,20 @@ impl Editor {
         widgets::paint_row_text(ui.painter(), name, x, rect.center().y, p.ink);
         widgets::paint_row_text(ui.painter(), count, x + width + 8.0, rect.center().y, p.muted);
         if cut || node.depth > 0 {
-            response.on_hover_text(node.path.as_str());
+            response = response.on_hover_text(node.path.as_str());
+        }
+        match tick {
+            Some(Tick::All) if !asking => {
+                response.on_hover_text(aurora_i18n::tr!("inventory-tags-row-take"));
+            }
+            Some(_) if !asking => {
+                response.on_hover_text(aurora_i18n::tr!("inventory-tags-row-give"));
+            }
+            _ => {}
         }
         if buttons == 0.0 {
-            return None;
+            return ask;
         }
-        let mut ask = None;
         let place = egui::Rect::from_min_max(egui::pos2(rect.right() - buttons, rect.top()), rect.max).shrink2(Vec2::new(4.0, 0.0));
         let mut ui = ui.new_child(
             egui::UiBuilder::new()

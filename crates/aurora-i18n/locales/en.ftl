@@ -16571,6 +16571,8 @@ inventory-tags-drop-none = Folders and items in the Trash take no tags.
 inventory-tags-add-hint = Add a tag, such as object.prim
 inventory-tags-create = Create “{ $tag }”
 inventory-tags-all = All tags
+inventory-tags-row-give = Click to give it to the selected items
+inventory-tags-row-take = Click to take it off the selected items
 inventory-tags-delete-confirm = { $count ->
     [one] Delete “{ $tag }”? { $count } item loses it.
    *[other] Delete “{ $tag }”? { $count } items lose it.

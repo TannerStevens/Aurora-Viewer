@@ -16588,6 +16588,8 @@ inventory-tags-drop-none = Les dossiers et les éléments de la corbeille ne pre
 inventory-tags-add-hint = Ajouter une étiquette, par exemple object.prim
 inventory-tags-create = Créer « { $tag } »
 inventory-tags-all = Toutes les étiquettes
+inventory-tags-row-give = Cliquez pour la donner aux éléments sélectionnés
+inventory-tags-row-take = Cliquez pour la retirer des éléments sélectionnés
 inventory-tags-delete-confirm = { $count ->
     [one] Supprimer « { $tag } » ? { $count } élément la perd.
    *[other] Supprimer « { $tag } » ? { $count } éléments la perdent.

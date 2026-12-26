@@ -120,6 +120,13 @@ impl Window {
         self.click_at(at);
     }
 
+    /// The row of a tag, under its pill if it has one.
+    fn click_row(&mut self, tag: &str) {
+        let texts = self.frame(Vec::new());
+        let row = texts.iter().rfind(|t| t.source == tag).expect("the tag's row");
+        self.click_at(row.rect.center());
+    }
+
     fn focus_field(&mut self) {
         self.click(aurora_i18n::tr!("inventory-tags-add-hint"));
     }
@@ -1249,4 +1256,78 @@ fn a_lost_name_is_searched_in_the_list() {
     find_from(&inv, &mut st, &mut prefs, "Old lamp".into(), &mut actions);
     assert_eq!((st.search.as_str(), actions.len()), ("Old lamp", 1));
     assert!(st.tag_view.is_none() && prefs.search_field == view::SearchField::Name);
+}
+
+fn ticks(editor: &Editor, tags: &[&str]) -> Vec<Tick> {
+    tags.iter().map(|tag| editor.summary.tick(&path(tag))).collect()
+}
+
+#[test]
+fn a_tag_is_ticked_when_all_the_selected_items_have_it_itself() {
+    let inv = inventory();
+    // 8113 is a link to 8100
+    let (one, _) = editor(&inv, &[8113, 8100]);
+    let tags = ["demo", "object", "object.prim", "wishlist"];
+    assert_eq!(ticks(&one, &tags), [Tick::All, Tick::None, Tick::All, Tick::None]);
+    let (two, _) = editor(&inv, &[8100, 8102]);
+    assert_eq!(ticks(&two, &tags), [Tick::All, Tick::None, Tick::Some, Tick::None]);
+}
+
+#[test]
+fn a_click_on_a_tag_gives_it_to_the_selected_items_or_takes_it_off() {
+    let mut window = Window::new(inventory(), &[8101, 8113]);
+    // what is being typed stays
+    window.focus_field();
+    window.write("some");
+    window.key(Key::Escape);
+    // (none has it, then one of the two)
+    window.click_row("build");
+    window.click_row("animation");
+    for item in [8100, 8101] {
+        let tags = tags_of(&window.inv, item);
+        assert!(tags.contains(&"build") && tags.contains(&"animation"), "{tags:?}");
+    }
+    assert!(tags_of(&window.inv, 8113).is_empty(), "its item has them, not the link");
+    assert_eq!(window.editor().text, "some");
+    window.click_row("build");
+    assert!(!tags_of(&window.inv, 8100).contains(&"build") && !tags_of(&window.inv, 8101).contains(&"build"));
+    // one step each
+    window.inv.tags.undo();
+    window.inv.tags.undo();
+    assert_eq!(tags_of(&window.inv, 8100), ["build", "demo", "object.prim"]);
+    assert_eq!(tags_of(&window.inv, 8101), ["animation", "build", "demo"]);
+}
+
+#[test]
+fn a_click_on_a_tag_does_nothing_without_items_or_while_a_row_asks() {
+    let mut window = Window::new(inventory(), &[]);
+    let revision = window.inv.tags.revision();
+    window.click_row("build");
+    assert_eq!(window.inv.tags.revision(), revision);
+    let mut window = Window::new(inventory(), &[8104]);
+    let ask = |window: &mut Window, rename: bool| {
+        let editor = window.st.tag_editor.as_mut().unwrap();
+        if rename {
+            editor.rename = Some(Rename {
+                from: path("animation"),
+                text: "animation".into(),
+                focus: true,
+                error: None,
+            });
+        } else {
+            editor.delete = Some(path("animation"));
+        }
+        window.frames(2);
+    };
+    // the click that gives up a rename is no other
+    ask(&mut window, true);
+    window.click_row("build");
+    assert!(window.editor().rename.is_none());
+    assert_eq!(tags_of(&window.inv, 8104), ["build.texture"]);
+    ask(&mut window, false);
+    window.click_row("build");
+    assert_eq!(tags_of(&window.inv, 8104), ["build.texture"]);
+    window.st.tag_editor.as_mut().unwrap().delete = None;
+    window.click_row("build");
+    assert_eq!(tags_of(&window.inv, 8104), ["build", "build.texture"]);
 }

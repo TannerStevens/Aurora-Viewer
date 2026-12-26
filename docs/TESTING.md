@@ -9961,7 +9961,9 @@ Viewer's upload window.
   properties too): capture 620 shows its two tags, "demo" and "object.prim",
   in the window and in the details or the properties. At 700 the demo script
   and shirt join the selection: capture 750 shows "demo" on the three and the
-  other tags dimmed, "1 of 3". Check that typing completes a tag, that Enter
+  other tags dimmed, "1 of 3". Under All tags, "demo" is ticked and those
+  that some have show a dash: a click on a row gives the tag to the three, the
+  next takes it off, and the text being typed stays. Check that typing completes a tag, that Enter
   never makes a new one unless its "Create" row was chosen with the arrow,
   that Escape closes the list and not the window, a rename and a delete under
   All tags with Undo, and that a click on a tag of the details shows its

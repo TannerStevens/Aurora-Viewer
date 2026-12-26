@@ -16336,6 +16336,8 @@ inventory-tags-drop-none = フォルダとごみ箱の中のアイテムには�
 inventory-tags-add-hint = タグを追加（例：object.prim）
 inventory-tags-create = 「{ $tag }」を作成
 inventory-tags-all = すべてのタグ
+inventory-tags-row-give = クリックすると、選択したアイテムに付けます
+inventory-tags-row-take = クリックすると、選択したアイテムから外します
 inventory-tags-delete-confirm = { $count ->
     [one] 「{ $tag }」を削除しますか？{ $count }個のアイテムからタグが外れます。
    *[other] 「{ $tag }」を削除しますか？{ $count }個のアイテムからタグが外れます。
