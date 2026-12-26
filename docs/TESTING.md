@@ -9994,11 +9994,13 @@ Viewer's upload window.
   selected opens the tag of that item.
 - **`AURORA_DEMO_INVENTORY=aurora-tags-lost`**: a tagged HUD that is no
   longer in the inventory. At frame 600 the demo shirt is selected, the Tags
-  window beside it. Capture 620: "No longer in the inventory (1)" open, the
-  HUD with its two tags and its three buttons. Check that the first searches
+  window beside it. Capture 620: "No longer in the inventory (1)" open under
+  the last tag, the HUD with its two tags and its three buttons. It is closed
+  in any other window, and tells that the inventory is still loading once
+  opened. Check that the first searches
   its name, that the second gives its two tags to the shirt and takes the
   HUD off the list, that the last forgets it, each undone by Undo, and that
-  "Forget all" asks first. Export and import by the two buttons at the
+  "Forget all" asks first, in sight. Export and import by the two buttons at the
   bottom: the file has the items' names and ids, no asset id.
   In any mode with tags, a copy and paste of a tagged item gives the copy its
   tags (Preferences, "Copies keep the tags of their original"), and renaming

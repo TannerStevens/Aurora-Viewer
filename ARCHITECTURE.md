@@ -3139,7 +3139,8 @@ take the tags of their original (`NetEvent::InventoryCopyPaired` tells which
 is which, `tags_copy` turns it off), an item the server replaces on a save
 keeps its own, and what the inventory deletes for good is forgotten, in the
 undo too. `tags/lost.rs` tells the tagged items that are gone, only once the
-whole inventory is read; the editor lists them, to give their tags to other
+whole inventory is read; the editor lists them under the last tag, closed at
+first, to give their tags to other
 items or to forget them. `tags/file.rs` is the format of an exported file and
 what an import adds; `ui/inventory/tags/file.rs` runs its dialogs on a thread,
 its state on the application.

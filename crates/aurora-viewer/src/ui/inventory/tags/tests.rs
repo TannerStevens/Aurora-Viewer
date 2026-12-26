@@ -127,6 +127,20 @@ impl Window {
         self.click_at(row.rect.center());
     }
 
+    /// Scrolls the tags to their last row.
+    fn scroll_down(&mut self) {
+        let over = self.at(aurora_i18n::tr!("inventory-tags-all")) + Vec2::new(0.0, 60.0);
+        self.frame(vec![egui::Event::PointerMoved(over)]);
+        self.frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -5000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        self.frames(20);
+    }
+
     fn focus_field(&mut self) {
         self.click(aurora_i18n::tr!("inventory-tags-add-hint"));
     }
@@ -1214,19 +1228,26 @@ fn a_lost_item_gives_its_tags_to_the_selected_ones_in_one_step() {
 }
 
 #[test]
-fn the_lost_items_show_only_when_there_are_some() {
+fn the_lost_items_come_last_and_only_when_there_are_some() {
     let mut window = Window::new(inventory(), &[]);
     let title = aurora_i18n::tr!("inventory-tags-lost", count = 1usize);
+    let short = aurora_i18n::tr!("inventory-tags-lost-title");
     let unknown = aurora_i18n::tr!("inventory-tags-lost-unknown");
-    assert!(!window.shows(&title) && !window.shows(unknown));
+    window.scroll_down();
+    assert!(!window.shows(&title) && !window.shows(short));
     let mut window = Window::new(with_a_lost_item(), &[]);
+    window.scroll_down();
     assert!(!window.shows("Old lamp"), "closed at first");
+    // under the last tag
+    assert!(window.at(&title).y > window.at("服").y);
     window.click(&title);
     window.frames(20);
+    window.scroll_down();
     assert!(window.shows("Old lamp"));
-    // Forget all asks first
+    // Forget all asks first, in sight
     let all = aurora_i18n::tr!("inventory-tags-lost-forget-all");
     window.click(all);
+    window.frames(2);
     assert_eq!(tags_of(&window.inv, 7777).len(), 2);
     assert!(window.shows(&aurora_i18n::tr!("inventory-tags-lost-forget-all-confirm", count = 1usize)));
     window.click(all);
@@ -1236,7 +1257,12 @@ fn the_lost_items_show_only_when_there_are_some() {
     let mut inv = with_a_lost_item();
     inv.set_background_idle(false);
     let mut window = Window::new(inv, &[]);
-    assert!(window.shows(unknown) && !window.shows(&title));
+    window.scroll_down();
+    assert!(!window.shows(unknown) && !window.shows(&title));
+    window.click(short);
+    window.frames(20);
+    window.scroll_down();
+    assert!(window.shows(unknown));
 }
 
 #[test]

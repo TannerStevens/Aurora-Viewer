@@ -16589,6 +16589,7 @@ inventory-tags-merge-confirm = { $count ->
 }
 inventory-tags-merge = Merge
 inventory-tags-lost = No longer in the inventory ({ $count })
+inventory-tags-lost-title = No longer in the inventory
 inventory-tags-lost-help = These tagged items were deleted, given away or rezzed, or are in Marketplace listings not loaded yet. An item you take back is a new one: give it the tags here.
 inventory-tags-lost-unknown = Your inventory is not fully loaded: missing items cannot be listed yet.
 inventory-tags-lost-find = Search for this name
