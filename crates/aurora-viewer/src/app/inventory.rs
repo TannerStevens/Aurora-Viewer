@@ -511,7 +511,7 @@ impl App {
             self.places_ui.expect_legacy_folder(request, requested);
         }
         let inv = &mut self.world.inventory;
-        inv.tag_follow.submitted(request, &change, self.settings.inventory.tags_copy);
+        crate::world::inventory::tags::follow::submitted(inv, request, &change, self.settings.inventory.tags_copy);
         let moves = crate::world::inventory::trash_origins::TrashOrigins::moves(inv, &change);
         inv.trash_origins.begin(request, moves);
         match undo {
@@ -1064,13 +1064,18 @@ impl App {
 
     pub(super) fn inventory_result(&mut self, request: Uuid, result: Result<aurora_net::inventory::operations::Reply, String>) {
         // (else its copies are still to be made)
-        if !result.as_ref().is_ok_and(|reply| !reply.copies.is_empty()) {
-            self.world.inventory.tag_follow.ended(request);
-        }
+        let purged = if result.as_ref().is_ok_and(|reply| !reply.copies.is_empty()) {
+            Vec::new()
+        } else {
+            self.world.inventory.tag_follow.ended(request)
+        };
         if let Some(refresh) = self.inventory_ui.finish_copy(request, result.is_ok()) {
             // the copies arrived: the step holds them now
             let created = result.as_ref().map(|reply| reply.created.clone()).unwrap_or_default();
             self.world.inventory.changed(request, result.is_ok(), &created);
+            if result.is_ok() {
+                crate::world::inventory::tags::follow::purged(&mut self.world.inventory, purged);
+            }
             if let Err(reason) = result {
                 self.inventory_ui.message = reason;
                 for id in refresh {
@@ -1126,6 +1131,7 @@ impl App {
             self.world.inventory.remove(&reply.removed);
             self.world.inventory.apply(std::mem::take(&mut reply.contents));
             self.world.inventory.created_folders(std::mem::take(&mut reply.folders));
+            crate::world::inventory::tags::follow::purged(&mut self.world.inventory, purged);
         }
         // the history and the Trash's origins keep what the server accepted,
         // once the inventory holds it

@@ -1,13 +1,14 @@
 //! What becomes of the tags when the viewer itself gives an item another id:
 //! the copies a paste makes have the tags of their original, and an item the
-//! server replaces on a save keeps its own. None of it is the user's change:
-//! [`Tags::undo`] does not know of it.
+//! server replaces on a save keeps its own; and when it deletes one for good,
+//! which then has none to come back to. None of it is the user's change:
+//! [`Tags::undo`](super::Tags::undo) does not know of it.
 
 use super::{Change, Snapshot, TagPath, subject};
 use crate::world::inventory::Inventory;
 use aurora_net::inventory::InvItem;
-use aurora_net::inventory::operations::Mutation;
-use std::collections::{BTreeMap, HashSet};
+use aurora_net::inventory::operations::{Mutation, Operation};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -17,23 +18,64 @@ pub struct Follow {
     /// The tags to give to the copies made since the last [`apply`]: a folder
     /// of thousands of items is one step, not one per item.
     owed: BTreeMap<TagPath, Vec<(Uuid, Snapshot)>>,
+    /// The items each edit deletes for good, read before it leaves: once it
+    /// is done, the inventory no longer knows what a folder held.
+    purging: HashMap<Uuid, Vec<Uuid>>,
     /// The edits submitted meanwhile are not the user's pastes (the star of a
     /// place copies its landmark to the Favorites).
     pub paused: bool,
 }
 
 impl Follow {
-    /// An edit of the inventory window leaves: what copies items there is a
-    /// paste or a drop, wherever it lands.
-    pub fn submitted(&mut self, request: Uuid, change: &Mutation, copies_keep_tags: bool) {
-        if copies_keep_tags && !self.paused && !change.copies.is_empty() {
-            self.copying.insert(request);
+    /// The edit is done, or failed: no more copies of it will come. The items
+    /// it was to delete, for [`purged`].
+    pub fn ended(&mut self, request: Uuid) -> Vec<Uuid> {
+        self.copying.remove(&request);
+        self.purging.remove(&request).unwrap_or_default()
+    }
+}
+
+/// An edit of the inventory window leaves: what copies items there is a paste
+/// or a drop, wherever it lands.
+pub fn submitted(inv: &mut Inventory, request: Uuid, change: &Mutation, copies_keep_tags: bool) {
+    let purging = purges(inv, change);
+    if !purging.is_empty() {
+        inv.tag_follow.purging.insert(request, purging);
+    }
+    let follow = &mut inv.tag_follow;
+    if copies_keep_tags && !follow.paused && !change.copies.is_empty() {
+        follow.copying.insert(request);
+    }
+}
+
+/// The items `change` deletes for good, those in the folders it deletes too.
+/// A link counts for itself, never for the item it points at.
+fn purges(inv: &Inventory, change: &Mutation) -> Vec<Uuid> {
+    let mut items = Vec::new();
+    let mut folders = Vec::new();
+    for operation in &change.operations {
+        match operation {
+            Operation::Delete { id, folder: false } => items.push(*id),
+            Operation::Delete { id, folder: true } | Operation::Purge(id) => folders.push(*id),
+            _ => {}
         }
     }
+    let mut seen = HashSet::new();
+    while let Some(id) = folders.pop() {
+        if let Some(folder) = inv.folders.get(&id).filter(|_| seen.insert(id)) {
+            items.extend(&folder.items);
+            folders.extend(&folder.children);
+        }
+    }
+    items
+}
 
-    /// The edit is done, or failed: no more copies of it will come.
-    pub fn ended(&mut self, request: Uuid) {
-        self.copying.remove(&request);
+/// The server deleted `items` for good: their tags go, and no undo gives them
+/// back. One the inventory still holds is not gone, whatever was asked.
+pub fn purged(inv: &mut Inventory, mut items: Vec<Uuid>) {
+    items.retain(|id| !inv.items.contains_key(id));
+    if !items.is_empty() {
+        inv.tags.forget(&items);
     }
 }
 

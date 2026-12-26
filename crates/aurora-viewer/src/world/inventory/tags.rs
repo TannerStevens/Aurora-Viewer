@@ -11,12 +11,13 @@
 //! the writer's copy of the index never has to agree on ids.
 //!
 //! A tag is never taken off an item because the item is missing: the
-//! inventory loads folder by folder, and absence is not deletion.
+//! inventory loads folder by folder, and absence is not deletion. Only what
+//! this viewer deleted for good loses its tags (`follow::purged`).
 
 use super::Inventory;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use uuid::Uuid;
@@ -303,7 +304,7 @@ impl Tags {
     /// the items have already) are accepted, and are no step.
     pub fn step(&mut self, changes: Vec<Change>, journal: bool) -> Result<(), Refused> {
         self.editable()?;
-        let inverse = self.make(changes)?;
+        let inverse = self.make(changes, false)?;
         if journal && !inverse.is_empty() {
             self.undo.push_back(inverse);
             while self.undo.len() > UNDO {
@@ -328,13 +329,40 @@ impl Tags {
         Ok(())
     }
 
+    /// Takes every tag off `items`, which are no more, and out of the steps
+    /// kept: an undo does not tag them again. No step itself.
+    pub fn forget(&mut self, items: &[Uuid]) {
+        let mut tagged: BTreeMap<TagPath, Vec<Uuid>> = BTreeMap::new();
+        for item in items {
+            for tag in self.of(*item) {
+                tagged.entry(self.path(*tag).clone()).or_default().push(*item);
+            }
+        }
+        let changes = tagged.into_iter().map(|(tag, items)| Change::Unassign { items, tag }).collect();
+        if let Err(refused) = self.step(changes, false) {
+            log::warn!("inventory tags: deleted items keep their tags ({refused:?})");
+            return;
+        }
+        let gone: HashSet<&Uuid> = items.iter().collect();
+        for change in self.undo.iter_mut().flatten() {
+            if let Change::Assign { items, .. } = change {
+                items.retain(|(item, _)| !gone.contains(item));
+            }
+        }
+    }
+
     /// Makes `changes` here, then in the writer's copy; the changes that take
     /// them back. The writer gets the step in one message, once all of it is
-    /// accepted: the file never holds a part of one.
-    fn make(&mut self, changes: Vec<Change>) -> Result<Vec<Change>, Refused> {
+    /// accepted: the file never holds a part of one. When `undoing`, a deleted
+    /// tag comes back even if [`Tags::forget`] left it no item.
+    fn make(&mut self, changes: Vec<Change>, undoing: bool) -> Result<Vec<Change>, Refused> {
         let mut made = Vec::with_capacity(changes.len());
         let mut inverses = Vec::new();
         for change in changes {
+            let change = match change {
+                Change::Assign { items, tag } if undoing && items.is_empty() && self.find(&tag).is_none() => Change::Create { tag },
+                change => change,
+            };
             match self.index.apply(&change) {
                 Ok(applied) if applied.inverse.is_empty() => {}
                 Ok(applied) => {
@@ -388,7 +416,7 @@ impl Tags {
         }
         let Some(step) = self.undo.pop_back() else { return false };
         // cannot be refused: the tags are as the step left them
-        if let Err(refused) = self.make(step) {
+        if let Err(refused) = self.make(step, true) {
             log::warn!("inventory tags: undo refused ({refused:?})");
             return false;
         }

@@ -876,7 +876,7 @@ fn the_copies_of_a_paste_take_the_tags_in_one_step() {
     assign(&mut inv.tags, &[shirt], "demo");
     assign(&mut inv.tags, &[ids.hat.as_u128()], "demo");
     let to_shirt = link(&mut inv, 900, ids.shirt, 24);
-    inv.tag_follow.submitted(id(1), &paste(), true);
+    follow::submitted(&mut inv, id(1), &paste(), true);
     for n in 500..600 {
         let item = copy_of(&inv, ids.shirt, n);
         follow::copied(&mut inv, id(1), ids.shirt, &item);
@@ -905,13 +905,13 @@ fn only_a_paste_of_the_inventory_gives_its_tags_and_only_until_it_ends() {
     assign(&mut inv.tags, &[ids.shirt.as_u128()], "demo");
     let item = copy_of(&inv, ids.shirt, 500);
     // turned off, the star of a place, an edit without copies
-    inv.tag_follow.submitted(id(1), &paste(), false);
+    follow::submitted(&mut inv, id(1), &paste(), false);
     inv.tag_follow.paused = true;
-    inv.tag_follow.submitted(id(2), &paste(), true);
+    follow::submitted(&mut inv, id(2), &paste(), true);
     inv.tag_follow.paused = false;
-    inv.tag_follow.submitted(id(3), &Default::default(), true);
+    follow::submitted(&mut inv, id(3), &Default::default(), true);
     // over, whatever its end
-    inv.tag_follow.submitted(id(4), &paste(), true);
+    follow::submitted(&mut inv, id(4), &paste(), true);
     inv.tag_follow.ended(id(4));
     for request in 1..=5 {
         follow::copied(&mut inv, id(request), ids.shirt, &item);
@@ -919,7 +919,7 @@ fn only_a_paste_of_the_inventory_gives_its_tags_and_only_until_it_ends() {
     follow::apply(&mut inv);
     assert!(inv.tags.of(id(500)).is_empty());
     // a tag deleted in the meantime stays deleted
-    inv.tag_follow.submitted(id(6), &paste(), true);
+    follow::submitted(&mut inv, id(6), &paste(), true);
     follow::copied(&mut inv, id(6), ids.shirt, &item);
     inv.tags.apply(Change::Delete { tag: path("demo") }).unwrap();
     follow::apply(&mut inv);
@@ -943,4 +943,63 @@ fn an_item_the_server_replaces_keeps_its_tags() {
     assert!(inv.tags.of(ids.shirt).is_empty());
     assert_eq!(paths(&inv.tags, inv.tags.of(id(500))), ["a.b", "c"]);
     assert_eq!(inv.tags.undo.len(), steps);
+}
+
+#[test]
+fn what_is_deleted_for_good_loses_its_tags_and_no_undo_gives_them_back() {
+    use aurora_net::inventory::operations::{Mutation, Operation};
+    let (mut inv, ids) = fixture();
+    let (shirt, hat) = (ids.shirt.as_u128(), ids.hat.as_u128());
+    assign(&mut inv.tags, &[shirt, hat], "demo");
+    assign(&mut inv.tags, &[shirt], "only.shirt");
+    // a step that took a tag off both, and one that deleted a tag
+    inv.tags
+        .apply(Change::Unassign {
+            items: vec![ids.shirt, ids.hat],
+            tag: path("demo"),
+        })
+        .unwrap();
+    inv.tags.apply(Change::Delete { tag: path("only") }).unwrap();
+    assign(&mut inv.tags, &[shirt, hat], "kept");
+    let steps = inv.tags.undo.len();
+    let to_hat = link(&mut inv, 900, ids.hat, 24);
+
+    // the folder of the shirt, and a link to the hat
+    let parent = inv.items[&ids.shirt].parent;
+    inv.items.get_mut(&ids.hat).unwrap().parent = Uuid::nil();
+    let folder = inv.folders.get_mut(&parent).unwrap();
+    folder.items = vec![ids.shirt];
+    let change = Mutation {
+        operations: vec![
+            Operation::Delete { id: parent, folder: true },
+            Operation::Delete { id: to_hat, folder: false },
+        ],
+        ..Default::default()
+    };
+    // refused: nothing is forgotten
+    follow::submitted(&mut inv, id(1), &change, true);
+    assert!(inv.tag_follow.ended(id(1)).contains(&ids.shirt));
+    assert_eq!(paths(&inv.tags, inv.tags.of(ids.shirt)), ["kept"]);
+    // done, but still there
+    follow::submitted(&mut inv, id(2), &change, true);
+    let items = inv.tag_follow.ended(id(2));
+    follow::purged(&mut inv, items);
+    assert_eq!(paths(&inv.tags, inv.tags.of(ids.shirt)), ["kept"]);
+    // done
+    follow::submitted(&mut inv, id(3), &change, true);
+    inv.remove(&[parent, to_hat]);
+    let items = inv.tag_follow.ended(id(3));
+    follow::purged(&mut inv, items);
+    assert!(inv.tags.of(ids.shirt).is_empty());
+    assert_eq!(paths(&inv.tags, inv.tags.of(ids.hat)), ["kept"], "only its link is deleted");
+    assert_eq!(inv.tags.undo.len(), steps);
+
+    // the undos bring back the hat's tags and the empty tags, not the shirt's
+    while inv.tags.undo() {}
+    assert!(inv.tags.of(ids.shirt).is_empty());
+    assign(&mut inv.tags, &[shirt], "x");
+    inv.tags.apply(Change::Delete { tag: path("x") }).unwrap();
+    inv.tags.forget(&[ids.shirt]);
+    assert!(inv.tags.undo());
+    assert!(inv.tags.find(&path("x")).is_some_and(|tag| inv.tags.index.items(tag).is_empty()));
 }
