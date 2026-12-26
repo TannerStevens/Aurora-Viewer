@@ -10002,6 +10002,20 @@ Viewer's upload window.
   HUD off the list, that the last forgets it, each undone by Undo, and that
   "Forget all" asks first, in sight. Export and import by the two buttons at the
   bottom: the file has the items' names and ids, no asset id.
+- **`AURORA_DEMO_INVENTORY=aurora-tags-takeback`**: that HUD, no copy, comes
+  back at frame 600 as another item. Capture 660: the notification
+  "Restore tags?" with its name and its two tags, and the list of the items no
+  longer in the inventory closed under the tags. Check that "Restore tags"
+  puts both on the HUD and takes the old one off the list, that Undo in the
+  Tags window takes that back, that "Not now" changes nothing, that neither
+  leaves an entry in the notifications' history, and that none is asked with
+  Preferences, "Offer to restore the tags of items you take back" off.
+  On the grid the question is a guess from the name, the type and the creator
+  (the server does not say that an item was rezzed before). It is not asked
+  for an object returned while you were offline, for several objects taken as
+  one item, for one renamed in the world, nor before the whole inventory is
+  read; and it is asked wrongly for a second purchase of the same no-copy
+  product while the first is rezzed.
   In any mode with tags, a copy and paste of a tagged item gives the copy its
   tags (Preferences, "Copies keep the tags of their original"), and renaming
   a tag to another one offers to merge them.

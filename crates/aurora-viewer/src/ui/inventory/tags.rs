@@ -1259,7 +1259,7 @@ fn demo_mode() -> Option<String> {
 /// of `demo::seed_tags`.
 pub fn demo(st: &mut InventoryUi) {
     let mut editor = Editor::new(Target::Selection);
-    editor.lost_open = true;
+    editor.lost_open = demo_mode().as_deref() != Some("aurora-tags-takeback");
     st.tag_editor = Some(editor);
 }
 
@@ -1275,6 +1275,10 @@ pub fn demo(st: &mut InventoryUi) {
 ///
 /// `aurora-tags-lost`: at 600, the editor on the shirt, its list of the items
 /// no longer in the inventory open. Capture 620.
+///
+/// `aurora-tags-takeback`: the same with that list closed, and the HUD of it
+/// back in the inventory (`world::inventory::demo::taken_back`), which asks
+/// whether it gets its tags. Capture 660.
 ///
 /// `tag-view|aurora-tag-view|aurora-tag-view-medium`: at 600, `object` browsed, open in Aurora's
 /// column, and the item under two of its tags selected. Capture 620.
@@ -1314,7 +1318,7 @@ pub fn demo_frame(ctx: &egui::Context, inv: &Inventory, st: &mut InventoryUi, pr
         }
         return;
     }
-    let lost = mode == "aurora-tags-lost";
+    let lost = matches!(mode.as_str(), "aurora-tags-lost" | "aurora-tags-takeback");
     if lost && frame != 600 {
         return;
     }
@@ -1334,7 +1338,7 @@ pub fn demo_frame(ctx: &egui::Context, inv: &Inventory, st: &mut InventoryUi, pr
     } else {
         ctx.content_rect().right() - SIZE.x - 8.0
     };
-    widgets::place_floater(ctx, &window_id(st.ui_id), egui::pos2(x, 90.0), SIZE);
+    widgets::place_floater(ctx, &window_id(st.ui_id), egui::pos2(x, 90.0), SIZE + Vec2::new(0.0, 180.0));
     if let Some(editor) = &mut st.tag_editor {
         // (its list of the items no longer there comes in sight)
         editor.asked = lost;

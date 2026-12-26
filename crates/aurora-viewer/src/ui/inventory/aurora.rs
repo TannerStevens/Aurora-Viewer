@@ -161,6 +161,7 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-tag-view"
             | "aurora-tags-grouped"
             | "aurora-tags-lost"
+            | "aurora-tags-takeback"
             | "aurora-gallery-system-folders"
             | "aurora-filtered"
             | "aurora-recent-date-cleared"

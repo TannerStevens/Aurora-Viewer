@@ -15753,6 +15753,11 @@ impl App {
                 .extend(ui::inventory::delete_demo_events(&ctx, self.frame_count, &self.inventory_ui));
             ui::inventory::aurora_demo(&ctx, self.frame_count);
             ui::inventory::folder_colors_demo_frame(&ctx, &mut self.inventory_ui, &self.settings.inventory, self.frame_count);
+            if self.frame_count == 600
+                && let Some(taken) = crate::world::inventory::demo::taken_back(&self.world.inventory)
+            {
+                self.world.apply(taken);
+            }
             ui::inventory::tags_demo_frame(
                 &ctx,
                 &self.world.inventory,
@@ -27948,6 +27953,7 @@ impl ApplicationHandler for App {
                         | "tags-grouped"
                         | "aurora-tags-grouped"
                         | "aurora-tags-lost"
+                        | "aurora-tags-takeback"
                 );
                 if configured_view {
                     // the demo's settings outlive a run: each scenario
@@ -27970,7 +27976,7 @@ impl ApplicationHandler for App {
                     if view.contains("tag-view") || view.contains("tags-grouped") {
                         crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
                     }
-                    if view == "aurora-tags-lost" {
+                    if matches!(view.as_str(), "aurora-tags-lost" | "aurora-tags-takeback") {
                         crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
                         crate::world::inventory::demo::seed_lost_tag(&mut self.world.inventory);
                         ui::inventory::tags_demo(&mut self.inventory_ui);

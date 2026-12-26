@@ -390,6 +390,30 @@ pub fn seed_lost_tag(inv: &mut Inventory) {
     }
 }
 
+/// `AURORA_DEMO_INVENTORY=aurora-tags-takeback`, after [`seed_lost_tag`]: the
+/// HUD taken back, no copy and with another id, as the server would say.
+pub fn taken_back(inv: &Inventory) -> Option<NetEvent> {
+    if std::env::var("AURORA_DEMO_INVENTORY").ok()? != "aurora-tags-takeback" {
+        return None;
+    }
+    let object = inv.items.get(&Uuid::from_u128(8100))?;
+    let rights = super::actions::FULL & !super::actions::COPY;
+    let hud = InvItem {
+        id: Uuid::from_u128(8198),
+        name: aurora_i18n::tr!("common-demo-hud").into(),
+        asset_id: Uuid::nil(),
+        base_mask: rights,
+        owner_mask: rights,
+        favorite: false,
+        ..object.clone()
+    };
+    Some(NetEvent::InventoryUpdated {
+        folders: Vec::new(),
+        items: vec![hud],
+        bulk: false,
+    })
+}
+
 /// Enough top-level folders to scroll Aurora's expanded inventory sidebar.
 pub fn seed_sidebar(inv: &mut Inventory) {
     inv.created_folders(
