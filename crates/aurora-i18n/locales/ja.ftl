@@ -16351,6 +16351,16 @@ inventory-tags-merge-confirm = { $count ->
    *[other] 「{ $into }」は既にあります。「{ $tag }」を統合しますか？{ $count }個のアイテムが移ります。
 }
 inventory-tags-merge = 統合
+inventory-tags-lost = インベントリにないアイテム（{ $count }）
+inventory-tags-lost-help = タグを付けたこれらのアイテムは、削除・譲渡・Rezされたか、まだ読み込まれていないマーケットプレイスのリスティングにあります。取り戻したアイテムは新しいアイテムになるため、ここでタグを付け直してください。
+inventory-tags-lost-unknown = インベントリの読み込みが完了していないため、見つからないアイテムはまだ一覧にできません。
+inventory-tags-lost-find = この名前で検索
+inventory-tags-lost-give = 選択したアイテムにこのタグを付ける
+inventory-tags-lost-forget = 忘れる
+inventory-tags-lost-forget-all = すべて忘れる
+inventory-tags-lost-forget-all-confirm = { $count ->
+   *[other] { $count }個のアイテムのタグを忘れますか？
+}
 inventory-tags-untagged = タグなしのアイテム
 inventory-tags-private = タグはこのコンピュータにだけ保存されます。ほかの人には表示されません。
 inventory-tags-loading = タグを読み込み中…

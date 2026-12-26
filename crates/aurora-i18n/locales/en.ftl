@@ -16586,6 +16586,17 @@ inventory-tags-merge-confirm = { $count ->
    *[other] “{ $into }” already exists. Merge “{ $tag }” into it? { $count } items move to it.
 }
 inventory-tags-merge = Merge
+inventory-tags-lost = No longer in the inventory ({ $count })
+inventory-tags-lost-help = These tagged items were deleted, given away or rezzed, or are in Marketplace listings not loaded yet. An item you take back is a new one: give it the tags here.
+inventory-tags-lost-unknown = Your inventory is not fully loaded: missing items cannot be listed yet.
+inventory-tags-lost-find = Search for this name
+inventory-tags-lost-give = Give its tags to the selected items
+inventory-tags-lost-forget = Forget
+inventory-tags-lost-forget-all = Forget all
+inventory-tags-lost-forget-all-confirm = { $count ->
+    [one] Forget the tags of this item?
+   *[other] Forget the tags of these { $count } items?
+}
 inventory-tags-untagged = Untagged
 inventory-tags-private = Tags stay on this computer. Nobody else sees them.
 inventory-tags-loading = Loading your tags…

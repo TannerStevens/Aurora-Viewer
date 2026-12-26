@@ -1003,3 +1003,54 @@ fn what_is_deleted_for_good_loses_its_tags_and_no_undo_gives_them_back() {
     assert!(inv.tags.undo());
     assert!(inv.tags.find(&path("x")).is_some_and(|tag| inv.tags.index.items(tag).is_empty()));
 }
+
+fn lost_ids(inv: &Inventory) -> Option<Vec<Uuid>> {
+    match lost::lost(inv) {
+        lost::Found::Unknown => None,
+        lost::Found::Items(lost) => Some(lost.into_iter().map(|lost| lost.id).collect()),
+    }
+}
+
+#[test]
+fn an_item_is_lost_only_when_the_whole_inventory_was_read() {
+    use crate::world::inventory::FetchState;
+    let (mut inv, ids) = fixture();
+    for folder in inv.folders.values_mut() {
+        folder.state = FetchState::Fetched;
+    }
+    assign(&mut inv.tags, &[ids.shirt.as_u128()], "demo");
+    assert_eq!(lost_ids(&inv), Some(vec![]), "none is missing: nothing to wait for");
+    inv.tags
+        .apply(Change::Assign {
+            items: vec![(id(700), named("b")), (id(701), named("A")), (id(702), named("linked"))],
+            tag: path("gone.tag"),
+        })
+        .unwrap();
+    assert_eq!(lost_ids(&inv), None, "still loading");
+    inv.set_background_idle(true);
+    link(&mut inv, 900, id(702), 24);
+    assert_eq!(
+        lost_ids(&inv),
+        Some(vec![id(701), id(700)]),
+        "by name, without the one a link names"
+    );
+
+    // what may still hold them
+    for state in [FetchState::Unknown, FetchState::Fetching, FetchState::Failed] {
+        inv.folders.get_mut(&ids.objects).unwrap().state = state;
+        assert_eq!(lost_ids(&inv), None);
+        // the listings are never read by themselves
+        let kind = std::mem::replace(
+            &mut inv.folders.get_mut(&ids.objects).unwrap().info.type_default,
+            crate::world::inventory::background::MARKETPLACE_LISTINGS,
+        );
+        assert!(lost_ids(&inv).is_some());
+        inv.folders.get_mut(&ids.objects).unwrap().info.type_default = kind;
+    }
+    inv.folders.get_mut(&ids.objects).unwrap().state = FetchState::Fetched;
+    inv.too_big.insert(id(1000));
+    assert_eq!(lost_ids(&inv), None);
+    inv.too_big.clear();
+    inv.retrying_folders.insert(id(1000));
+    assert_eq!(lost_ids(&inv), None);
+}

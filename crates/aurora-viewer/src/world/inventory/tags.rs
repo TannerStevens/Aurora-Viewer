@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 pub mod follow;
 mod index;
+pub mod lost;
 mod path;
 mod store;
 #[cfg(test)]

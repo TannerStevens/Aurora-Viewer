@@ -72,6 +72,12 @@ impl Window {
         frames.run(events, |ui| show(ui.ctx(), &p, inv, st, prefs, &mut Vec::new()))
     }
 
+    fn frames(&mut self, count: usize) {
+        for _ in 0..count {
+            self.frame(Vec::new());
+        }
+    }
+
     fn key(&mut self, key: Key) {
         self.frame(vec![egui::Event::Key {
             key,
@@ -1158,4 +1164,89 @@ fn turning_the_groups_on_opens_the_one_of_the_selected_item() {
     st.selected = Some(id(2));
     st.flip_by_tag();
     assert!(st.selection.is_empty() && st.selected.is_none() && st.reveal.is_none());
+}
+
+/// The demo's inventory, all of it read, and an item of `gone.away` and
+/// `demo` that is no longer in it.
+fn with_a_lost_item() -> Inventory {
+    let mut inv = inventory();
+    for folder in inv.folders.values_mut() {
+        folder.state = FetchState::Fetched;
+    }
+    inv.set_background_idle(true);
+    for tag in ["gone.away", "demo"] {
+        let items = vec![(
+            id(7777),
+            Snapshot {
+                name: "Old lamp".into(),
+                ..Default::default()
+            },
+        )];
+        inv.tags.apply(Change::Assign { items, tag: path(tag) }).unwrap();
+    }
+    inv
+}
+
+#[test]
+fn a_lost_item_gives_its_tags_to_the_selected_ones_in_one_step() {
+    let mut inv = with_a_lost_item();
+    let (mut editor, selection) = editor(&inv, &[8104, 8000]);
+    assert!(matches!(&editor.lost, Found::Items(lost) if lost.len() == 1 && lost[0].tags == [path("demo"), path("gone.away")]));
+    editor.perform(&mut inv, Ask::Adopt(id(7777)));
+    editor.refresh(&inv, &selection);
+    assert!(matches!(&editor.lost, Found::Items(lost) if lost.is_empty()));
+    assert_eq!(tags_of(&inv, 8104), ["build.texture", "demo", "gone.away"]);
+    editor.perform(&mut inv, Ask::Undo);
+    assert_eq!(tags_of(&inv, 8104), ["build.texture"]);
+    assert_eq!(tags_of(&inv, 7777), ["demo", "gone.away"]);
+    // forgotten, and back
+    editor.perform(&mut inv, Ask::Forget(vec![id(7777)]));
+    assert!(tags_of(&inv, 7777).is_empty() && editor.error.is_none());
+    editor.perform(&mut inv, Ask::Undo);
+    assert_eq!(tags_of(&inv, 7777), ["demo", "gone.away"]);
+}
+
+#[test]
+fn the_lost_items_show_only_when_there_are_some() {
+    let mut window = Window::new(inventory(), &[]);
+    let title = aurora_i18n::tr!("inventory-tags-lost", count = 1usize);
+    let unknown = aurora_i18n::tr!("inventory-tags-lost-unknown");
+    assert!(!window.shows(&title) && !window.shows(unknown));
+    let mut window = Window::new(with_a_lost_item(), &[]);
+    assert!(!window.shows("Old lamp"), "closed at first");
+    window.click(&title);
+    window.frames(20);
+    assert!(window.shows("Old lamp"));
+    // Forget all asks first
+    let all = aurora_i18n::tr!("inventory-tags-lost-forget-all");
+    window.click(all);
+    assert_eq!(tags_of(&window.inv, 7777).len(), 2);
+    assert!(window.shows(&aurora_i18n::tr!("inventory-tags-lost-forget-all-confirm", count = 1usize)));
+    window.click(all);
+    assert!(tags_of(&window.inv, 7777).is_empty());
+    assert!(!window.shows(&title));
+    // the inventory still loading: it says why there is no list
+    let mut inv = with_a_lost_item();
+    inv.set_background_idle(false);
+    let mut window = Window::new(inv, &[]);
+    assert!(window.shows(unknown) && !window.shows(&title));
+}
+
+#[test]
+fn a_lost_name_is_searched_in_the_list() {
+    let inv = with_a_lost_item();
+    let mut st = browsing(&inv, "object");
+    let mut prefs = InventoryPreferences {
+        search_field: view::SearchField::Creator,
+        ..Default::default()
+    };
+    let mut actions = Vec::new();
+    // a window without a list of its own: the main one does it
+    find_from(&inv, &mut st, &mut prefs, "Old lamp".into(), &mut actions);
+    assert!(matches!(actions.as_slice(), [InvAction::SearchName(name)] if name == "Old lamp"));
+    assert!(st.search.is_empty());
+    st.was_open = true;
+    find_from(&inv, &mut st, &mut prefs, "Old lamp".into(), &mut actions);
+    assert_eq!((st.search.as_str(), actions.len()), ("Old lamp", 1));
+    assert!(st.tag_view.is_none() && prefs.search_field == view::SearchField::Name);
 }

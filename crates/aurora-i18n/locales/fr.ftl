@@ -16603,6 +16603,17 @@ inventory-tags-merge-confirm = { $count ->
    *[other] « { $into } » existe déjà. Y fusionner « { $tag } » ? { $count } éléments y passent.
 }
 inventory-tags-merge = Fusionner
+inventory-tags-lost = Absents de l’inventaire ({ $count })
+inventory-tags-lost-help = Ces objets étiquetés ont été supprimés, donnés ou posés dans le monde, ou sont dans des annonces de la Place du marché pas encore chargées. Un objet repris est un nouvel objet : donnez-lui les étiquettes ici.
+inventory-tags-lost-unknown = Votre inventaire n’est pas entièrement chargé : les objets manquants ne peuvent pas encore être listés.
+inventory-tags-lost-find = Rechercher ce nom
+inventory-tags-lost-give = Donner ses étiquettes aux objets sélectionnés
+inventory-tags-lost-forget = Oublier
+inventory-tags-lost-forget-all = Tout oublier
+inventory-tags-lost-forget-all-confirm = { $count ->
+    [one] Oublier les étiquettes de cet objet ?
+   *[other] Oublier les étiquettes de ces { $count } objets ?
+}
 inventory-tags-untagged = Sans étiquette
 inventory-tags-private = Les étiquettes restent sur cet ordinateur. Personne d’autre ne les voit.
 inventory-tags-loading = Chargement de vos étiquettes…

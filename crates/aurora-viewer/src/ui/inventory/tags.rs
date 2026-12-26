@@ -10,8 +10,12 @@ use super::tag_complete;
 use super::*;
 use crate::ui::scroll_area::ScrollArea;
 use crate::ui::widgets::{self, ActionKind, Floater, TagPill};
-use crate::world::inventory::tags::{Change, MAX_PATH, MAX_SEGMENT, MAX_SEGMENTS, PathError, Refused, TagPath, Tags, snapshot, subject};
+use crate::world::inventory::tags::lost::{Found, Lost, lost};
+use crate::world::inventory::tags::{
+    Change, MAX_PATH, MAX_SEGMENT, MAX_SEGMENTS, PathError, Refused, Snapshot, TagPath, Tags, snapshot, subject,
+};
 use egui::Sense;
+use std::collections::BTreeMap;
 
 /// The paths offered under the add field, "Create" apart.
 const OFFERED: usize = 8;
@@ -20,6 +24,8 @@ const SIZE: Vec2 = Vec2::new(380.0, 460.0);
 const PILLS: f32 = 3.0 * widgets::TAG_PILL + 2.0 * GAP;
 const GAP: f32 = 4.0;
 const ROW: f32 = 24.0;
+/// The items no longer in the inventory scroll past this many rows.
+const LOST_ROWS: f32 = 5.0;
 /// The lines of pills of the details and the properties.
 const LINES: usize = 2;
 
@@ -41,14 +47,31 @@ pub(crate) fn browse(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPre
     st.search.clear();
 }
 
-/// `tag` shown in the main tab, out of the advanced search and an item's
-/// links; the text typed narrows it.
-pub(super) fn enter(st: &mut InventoryUi, prefs: &InventoryPreferences, tag: TagPath) {
+/// Searches the inventory of this window for `name`, in place of what it was
+/// searched for. The quick filters stay.
+pub(crate) fn find_name(inv: &Inventory, st: &mut InventoryUi, prefs: &mut InventoryPreferences, name: &str) {
+    aurora::browse(st, prefs, aurora::base(inv, st));
+    leave_search(st, prefs);
+    st.tag_view = None;
+    prefs.search_field = view::SearchField::Name;
+    st.search = name.to_owned();
+    st.fetch_all = true;
+    st.view_changed();
+}
+
+/// Out of the advanced search and an item's links.
+fn leave_search(st: &mut InventoryUi, prefs: &InventoryPreferences) {
     controls::init_filters(st, prefs);
     st.leave_advanced();
     if st.links_filter.take().is_some() {
         st.restore_saved_filters();
     }
+}
+
+/// `tag` shown in the main tab, out of the advanced search and an item's
+/// links; the text typed narrows it.
+pub(super) fn enter(st: &mut InventoryUi, prefs: &InventoryPreferences, tag: TagPath) {
+    leave_search(st, prefs);
     st.tag_view = Some(tag);
     st.fetch_all = true;
 }
@@ -61,6 +84,14 @@ pub(super) fn browse_from(inv: &Inventory, st: &mut InventoryUi, prefs: &Invento
         actions.push(InvAction::SearchTag(tag));
     } else {
         browse(inv, st, prefs, &tag);
+    }
+}
+
+fn find_from(inv: &Inventory, st: &mut InventoryUi, prefs: &mut InventoryPreferences, name: String, actions: &mut Vec<InvAction>) {
+    if hosted_panel(st.ui_id) || !st.was_open {
+        actions.push(InvAction::SearchName(name));
+    } else {
+        find_name(inv, st, prefs, &name);
     }
 }
 
@@ -129,6 +160,13 @@ pub(super) struct Editor {
     /// The revision `tree` shows.
     tree_of: u64,
     tree: Vec<Node>,
+    /// The tagged items that are gone, and what they were looked for in: the
+    /// tags' revision and the inventory's state.
+    lost: Found,
+    lost_of: Option<(u64, u64, usize, usize)>,
+    lost_open: bool,
+    /// "Forget all" asks.
+    forget_all: bool,
     /// The add field: its text, the row of its list highlighted, whether the
     /// list is wanted and whether it was drawn last frame.
     text: String,
@@ -152,6 +190,12 @@ enum Ask {
     Merge(TagPath, TagPath),
     Delete(TagPath),
     Undo,
+    /// Takes every tag off these items, which are gone.
+    Forget(Vec<Uuid>),
+    /// Gives the selected items the tags of this one, which is gone.
+    Adopt(Uuid),
+    /// Searches the list for this name, not a change.
+    Find(String),
     /// Its items in the list, not a change.
     Show(TagPath),
 }
@@ -165,6 +209,10 @@ impl Editor {
             summary: Summary::default(),
             tree_of: 0,
             tree: Vec::new(),
+            lost: Found::Items(Vec::new()),
+            lost_of: None,
+            lost_open: false,
+            forget_all: false,
             text: String::new(),
             picked: None,
             listing: false,
@@ -195,6 +243,13 @@ impl Editor {
             self.key = Some(key);
             self.summary = summary(inv, entries);
         }
+        let lost_of = Some((revision, inv.generation, inv.too_big.len(), inv.retrying_folders.len()));
+        if self.lost_of != lost_of {
+            self.lost_of = lost_of;
+            self.lost = lost(inv);
+            // what it asks about is no longer the same
+            self.forget_all = false;
+        }
         if self.tree_of != revision {
             self.tree_of = revision;
             self.tree = tree(&inv.tags);
@@ -219,7 +274,16 @@ impl Editor {
                 inv.tags.undo();
                 return;
             }
-            Ask::Show(_) => return,
+            Ask::Show(_) | Ask::Find(_) => return,
+            Ask::Forget(items) => {
+                self.error = step(inv, &items, None);
+                return;
+            }
+            Ask::Adopt(item) => {
+                let selected = self.summary.items.iter().filter_map(|(entry, _)| snapshot(inv, *entry)).collect();
+                self.error = step(inv, &[item], Some(selected));
+                return;
+            }
             Ask::Merge(from, to) => {
                 self.merge = None;
                 self.error = inv.tags.merge(&from, &to).err().map(|refused| refusal(refused, &to));
@@ -274,6 +338,29 @@ impl Editor {
             }
         }
     }
+}
+
+/// Takes their tags off the `gone` items, and gives them to `heirs`, as one
+/// step to undo; why it was refused.
+fn step(inv: &mut Inventory, gone: &[Uuid], heirs: Option<Vec<(Uuid, Snapshot)>>) -> Option<String> {
+    let mut tagged: BTreeMap<TagPath, Vec<Uuid>> = BTreeMap::new();
+    for item in gone {
+        for tag in inv.tags.of(*item) {
+            tagged.entry(inv.tags.path(*tag).clone()).or_default().push(*item);
+        }
+    }
+    let named = tagged.keys().next()?.clone();
+    let mut changes = Vec::new();
+    for (tag, items) in tagged {
+        if let Some(heirs) = &heirs {
+            changes.push(Change::Assign {
+                items: heirs.clone(),
+                tag: tag.clone(),
+            });
+        }
+        changes.push(Change::Unassign { items, tag });
+    }
+    inv.tags.step(changes, true).err().map(|refused| refusal(refused, &named))
 }
 
 fn summary(inv: &Inventory, entries: &HashSet<Uuid>) -> Summary {
@@ -356,7 +443,7 @@ pub(super) fn show(
     p: &Palette,
     inv: &mut Inventory,
     st: &mut InventoryUi,
-    prefs: &InventoryPreferences,
+    prefs: &mut InventoryPreferences,
     actions: &mut Vec<InvAction>,
 ) {
     let Some(mut editor) = st.tag_editor.take().filter(|_| prefs.tags_enabled) else {
@@ -379,6 +466,7 @@ pub(super) fn show(
     }
     match ask {
         Some(Ask::Show(tag)) => browse_from(inv, st, prefs, tag, actions),
+        Some(Ask::Find(name)) => find_from(inv, st, prefs, name, actions),
         Some(ask) => editor.perform(inv, ask),
         None => {}
     }
@@ -407,6 +495,7 @@ impl Editor {
             }
             ask = self.pills(ui, p, editable);
             ask = self.add_field(ui, p, tags, editable).or(ask);
+            ask = self.lost_items(ui, p, editable).or(ask);
             ask = self.all_tags(ui, p, editable).or(ask);
         }
         footer.show(ui, |ui| note(ui, aurora_i18n::tr!("inventory-tags-private"), p.muted));
@@ -614,6 +703,61 @@ impl Editor {
         offered
     }
 
+    /// The tagged items that are gone, if any: what they were called and their
+    /// tags, to give to the item that took their place or to forget.
+    fn lost_items(&mut self, ui: &mut egui::Ui, p: &Palette, editable: bool) -> Option<Ask> {
+        let lost = match &self.lost {
+            Found::Items(lost) if lost.is_empty() => return None,
+            Found::Items(lost) => lost,
+            Found::Unknown => {
+                note(ui, aurora_i18n::tr!("inventory-tags-lost-unknown"), p.muted);
+                return None;
+            }
+        };
+        let mut ask = None;
+        let mut forget_all = self.forget_all;
+        let any = !self.summary.items.is_empty();
+        let title = aurora_i18n::tr!("inventory-tags-lost", count = lost.len());
+        widgets::collapsing(ui, p, "inventory_tags_lost", title, self.lost_open, |ui| {
+            note(ui, aurora_i18n::tr!("inventory-tags-lost-help"), p.muted);
+            ScrollArea::vertical()
+                .id_salt("inventory_tags_lost_rows")
+                .max_height(LOST_ROWS * ROW)
+                .auto_shrink([false, true])
+                .show_rows(ui, ROW, lost.len(), |ui, range| {
+                    for item in &lost[range] {
+                        ask = lost_row(ui, p, item, editable, any).or(ask.take());
+                    }
+                });
+            if !editable {
+                return;
+            }
+            let size = Vec2::new(0.0, ROW);
+            if !forget_all {
+                let label = aurora_i18n::tr!("inventory-tags-lost-forget-all");
+                forget_all = widgets::action_button(ui, p, "", label, ActionKind::Flat, size).clicked();
+                return;
+            }
+            note(
+                ui,
+                aurora_i18n::tr!("inventory-tags-lost-forget-all-confirm", count = lost.len()),
+                p.ink,
+            );
+            ui.horizontal(|ui| {
+                let label = aurora_i18n::tr!("inventory-tags-lost-forget-all");
+                if widgets::action_button(ui, p, "", label, ActionKind::Danger, size).clicked() {
+                    ask = Some(Ask::Forget(lost.iter().map(|item| item.id).collect()));
+                    forget_all = false;
+                }
+                if widgets::action_button(ui, p, "", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked() {
+                    forget_all = false;
+                }
+            });
+        });
+        self.forget_all = forget_all;
+        ask
+    }
+
     /// Every tag, to show its items, rename and delete it.
     fn all_tags(&mut self, ui: &mut egui::Ui, p: &Palette, editable: bool) -> Option<Ask> {
         let mut ask = None;
@@ -810,6 +954,46 @@ impl Editor {
         }
         ask
     }
+}
+
+/// An item that is gone, its tags after its name, and its buttons.
+fn lost_row(ui: &mut egui::Ui, p: &Palette, item: &Lost, editable: bool, any: bool) -> Option<Ask> {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::hover());
+    if ui.rect_contains_pointer(rect) {
+        ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
+    }
+    let buttons = if editable { 76.0 } else { 28.0 };
+    let x = rect.left() + 6.0;
+    let room = rect.right() - buttons - 6.0 - x;
+    let tags = item.tags.iter().map(TagPath::as_str).collect::<Vec<_>>().join(", ");
+    // the tags keep a part of the line, whatever the length of the name
+    let wide = widgets::elided_galley(ui, RichText::new(&tags).size(12.0).color(p.muted), room * 0.5);
+    let name = widgets::elided_galley(ui, RichText::new(&item.name).size(13.0).color(p.ink), room - wide.size().x - 8.0);
+    let after = x + name.size().x + 8.0;
+    widgets::paint_row_text(ui.painter(), name, x, rect.center().y, p.ink);
+    widgets::paint_row_text(ui.painter(), wide, after, rect.center().y, p.muted);
+    response.on_hover_text(format!("{}\n{tags}", item.name));
+    let place = egui::Rect::from_min_max(egui::pos2(rect.right() - buttons, rect.top()), rect.max).shrink2(Vec2::new(4.0, 0.0));
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("inventory_tags_lost_buttons", item.id))
+            .max_rect(place)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    ui.spacing_mut().item_spacing.x = GAP;
+    let mut ask = None;
+    if editable {
+        if widgets::icon_button(&mut ui, p, "trash-filled", aurora_i18n::tr!("inventory-tags-lost-forget"), true) {
+            ask = Some(Ask::Forget(vec![item.id]));
+        }
+        if widgets::icon_button(&mut ui, p, "tag-filled", aurora_i18n::tr!("inventory-tags-lost-give"), any) {
+            ask = Some(Ask::Adopt(item.id));
+        }
+    }
+    if widgets::icon_button(&mut ui, p, "search-filled", aurora_i18n::tr!("inventory-tags-lost-find"), true) {
+        ask = Some(Ask::Find(item.name.clone()));
+    }
+    ask
 }
 
 /// Puts the caret of the field `id` after its text, or selects all of it.

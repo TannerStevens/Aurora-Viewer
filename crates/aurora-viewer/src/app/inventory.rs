@@ -955,6 +955,11 @@ impl App {
                 ui::inventory::browse_tag(inv, &mut self.inventory_ui, &self.settings.inventory, &tag);
                 ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
             }
+            InvAction::SearchName(name) => {
+                let inv = &self.world.inventory;
+                ui::inventory::find_name(inv, &mut self.inventory_ui, &mut self.settings.inventory, &name);
+                ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
+            }
             InvAction::MarketplacePaste { to, ids, copy } => self.paste_marketplace_inventory(to, ids, copy),
             InvAction::ExportTextures { items, png } => self.texture_library.begin_exports(&self.egui_ctx, &self.world, items, png),
             InvAction::WearLibrary { item, replace, point } => self.wear_copy_at(item, replace, point),
