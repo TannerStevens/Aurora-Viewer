@@ -6,6 +6,8 @@
 //! What a frame keeps names tags by their path: an id can go (a deleted tag
 //! an undo brings back has another).
 
+pub(crate) mod file;
+
 use super::tag_complete;
 use super::*;
 use crate::ui::scroll_area::ScrollArea;
@@ -178,6 +180,8 @@ pub(super) struct Editor {
     delete: Option<TagPath>,
     /// A tag and the one it was renamed to, which exists: asks to merge.
     merge: Option<(TagPath, TagPath)>,
+    /// The question just asked comes in sight, whole.
+    asked: bool,
 }
 
 /// What the window asked for, done once it is drawn.
@@ -194,6 +198,9 @@ enum Ask {
     Forget(Vec<Uuid>),
     /// Gives the selected items the tags of this one, which is gone.
     Adopt(Uuid),
+    /// To a file, or from one: the application's dialogs.
+    Export,
+    Import,
     /// Searches the list for this name, not a change.
     Find(String),
     /// Its items in the list, not a change.
@@ -221,6 +228,7 @@ impl Editor {
             rename: None,
             delete: None,
             merge: None,
+            asked: false,
         }
     }
 
@@ -246,9 +254,14 @@ impl Editor {
         let lost_of = Some((revision, inv.generation, inv.too_big.len(), inv.retrying_folders.len()));
         if self.lost_of != lost_of {
             self.lost_of = lost_of;
+            let count = |found: &Found| match found {
+                Found::Items(lost) => lost.len(),
+                Found::Unknown => 0,
+            };
+            let before = count(&self.lost);
             self.lost = lost(inv);
             // what it asks about is no longer the same
-            self.forget_all = false;
+            self.forget_all &= count(&self.lost) == before;
         }
         if self.tree_of != revision {
             self.tree_of = revision;
@@ -274,7 +287,7 @@ impl Editor {
                 inv.tags.undo();
                 return;
             }
-            Ask::Show(_) | Ask::Find(_) => return,
+            Ask::Show(_) | Ask::Find(_) | Ask::Export | Ask::Import => return,
             Ask::Forget(items) => {
                 self.error = step(inv, &items, None);
                 return;
@@ -326,6 +339,7 @@ impl Editor {
                 {
                     self.delete = None;
                     self.merge = Some((rename.from, named));
+                    self.asked = true;
                     return;
                 }
                 match &mut self.rename {
@@ -466,6 +480,8 @@ pub(super) fn show(
     }
     match ask {
         Some(Ask::Show(tag)) => browse_from(inv, st, prefs, tag, actions),
+        Some(Ask::Export) => actions.push(InvAction::ExportTags),
+        Some(Ask::Import) => actions.push(InvAction::ImportTags),
         Some(Ask::Find(name)) => find_from(inv, st, prefs, name, actions),
         Some(ask) => editor.perform(inv, ask),
         None => {}
@@ -498,7 +514,21 @@ impl Editor {
             ask = self.lost_items(ui, p, editable).or(ask);
             ask = self.all_tags(ui, p, editable).or(ask);
         }
-        footer.show(ui, |ui| note(ui, aurora_i18n::tr!("inventory-tags-private"), p.muted));
+        let any = !self.tree.is_empty();
+        footer.show(ui, |ui| {
+            note(ui, aurora_i18n::tr!("inventory-tags-private-export"), p.muted);
+            ui.horizontal(|ui| {
+                let size = Vec2::new(0.0, ROW);
+                let export = aurora_i18n::tr!("inventory-tags-export");
+                if widgets::action_button_if(ui, p, "", export, ActionKind::Flat, size, any).clicked() {
+                    ask = Some(Ask::Export);
+                }
+                let import = aurora_i18n::tr!("inventory-tags-import");
+                if widgets::action_button_if(ui, p, "", import, ActionKind::Flat, size, editable).clicked() {
+                    ask = Some(Ask::Import);
+                }
+            });
+        });
         ask
     }
 
@@ -773,6 +803,7 @@ impl Editor {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let tree = std::mem::take(&mut self.tree);
                     for node in &tree {
+                        let top = ui.cursor().min;
                         if self.rename.as_ref().is_some_and(|rename| rename.from == node.path) {
                             ask = self.rename_row(ui, p).or(ask.take());
                         } else if self.delete.as_ref().is_some_and(|tag| *tag == node.path) {
@@ -781,6 +812,12 @@ impl Editor {
                             ask = self.merge_row(ui, p, node).or(ask.take());
                         } else {
                             ask = self.node_row(ui, p, node, editable).or(ask.take());
+                            continue;
+                        }
+                        // (its buttons could be under the last row in sight)
+                        if self.rename.is_none() && std::mem::take(&mut self.asked) {
+                            let row = egui::Rect::from_min_max(top, egui::pos2(top.x, ui.cursor().top()));
+                            ui.scroll_to_rect_animation(row, None, egui::style::ScrollAnimation::none());
                         }
                     }
                     self.tree = tree;
@@ -840,6 +877,7 @@ impl Editor {
                 self.rename = None;
                 self.merge = None;
                 self.delete = Some(node.path.clone());
+                self.asked = true;
             }
         }
         if editable && widgets::icon_button(&mut ui, p, "pencil-filled", aurora_i18n::tr!("common-rename"), true) {

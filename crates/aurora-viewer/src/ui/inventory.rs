@@ -127,7 +127,7 @@ mod smart_builder;
 pub(crate) mod smart_store;
 mod tag_complete;
 mod tags;
-pub(crate) use tags::{browse as browse_tag, find_name};
+pub(crate) use tags::{browse as browse_tag, file::TagsFile, find_name};
 pub use tags::{demo as tags_demo, demo_frame as tags_demo_frame};
 pub(crate) mod task_drop;
 pub(crate) mod task_selection;
@@ -345,6 +345,9 @@ pub enum InvAction {
     /// The items of a tag, asked by a window without a list of its own: the
     /// main window shows them.
     SearchTag(crate::world::inventory::tags::TagPath),
+    /// The tags to a file, or from one (`tags::file`).
+    ExportTags,
+    ImportTags,
     /// The items of this name, likewise.
     SearchName(String),
     MarketplacePaste {

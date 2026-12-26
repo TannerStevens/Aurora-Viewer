@@ -16316,7 +16316,7 @@ inventory-folder-color-private = この色はあなたにだけ表示されま�
 inventory-folder-color-many = { $count }個のフォルダ
 inventory-folder-color-none = 色を付けるフォルダを選択してください。
 inventory-tags = タグ
-inventory-tags-help = アイテムのメニューに「タグ…」を追加し、自分のタグでアイテムを整理・検索できるようにします。アイテムのタグは詳細にも表示されます。タグはこのコンピュータにだけ保存され、ほかの人には表示されません。
+inventory-tags-enable-help = アイテムのメニューに「タグ…」を追加し、自分のタグでアイテムを整理・検索できるようにします。アイテムのタグは詳細にも表示されます。タグは、エクスポートしない限りこのコンピュータにだけ保存され、ほかの人には表示されません。
 inventory-tags-copy = コピーに元のアイテムのタグを付ける
 inventory-tags-copy-help = インベントリでアイテムをコピーして貼り付けると、コピーにも同じタグが付きます。
 inventory-tags-menu = タグ…
@@ -16362,7 +16362,18 @@ inventory-tags-lost-forget-all-confirm = { $count ->
    *[other] { $count }個のアイテムのタグを忘れますか？
 }
 inventory-tags-untagged = タグなしのアイテム
-inventory-tags-private = タグはこのコンピュータにだけ保存されます。ほかの人には表示されません。
+inventory-tags-private-export = タグは、エクスポートしない限りこのコンピュータにだけ保存されます。ほかの人には表示されません。
+inventory-tags-export = エクスポート…
+inventory-tags-import = インポート…
+inventory-tags-file-type = Auroraのインベントリタグ
+inventory-tags-exported = タグをエクスポートしました。ファイルにはタグを付けたアイテムの名前が含まれます。
+inventory-tags-imported = { $count ->
+   *[other] タグをインポートしました：{ $count }個のアイテムにタグを付けました（このインベントリにないもの：{ $skipped }個）。
+}
+inventory-tags-import-wait = インベントリの読み込みが完了していません。完了してからタグをインポートしてください。
+inventory-tags-import-invalid = このファイルには、Auroraからエクスポートしたインベントリタグが含まれていません。
+inventory-tags-import-newer = このファイルは、より新しいバージョンのAuroraでエクスポートされたものです。
+inventory-tags-file-failed = タグのファイルを読み書きできませんでした。
 inventory-tags-loading = タグを読み込み中…
 inventory-tags-read-only = タグは表示できますが、変更できません。ファイルが新しいバージョンのAuroraで保存されたか、書き込めません。
 inventory-tags-error-empty = タグに空の部分があります。

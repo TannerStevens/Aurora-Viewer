@@ -16551,7 +16551,7 @@ inventory-folder-color-private = Only you see these colors.
 inventory-folder-color-many = { $count } folders
 inventory-folder-color-none = Select a folder to color it.
 inventory-tags = Tags
-inventory-tags-help = Add “Tags…” to an item’s menu, to sort and find your items by tags of your own, and show an item’s tags in its details. The tags stay on this computer: nobody else sees them.
+inventory-tags-enable-help = Add “Tags…” to an item’s menu, to sort and find your items by tags of your own, and show an item’s tags in its details. The tags stay on this computer unless you export them: nobody else sees them.
 inventory-tags-copy = Copies keep the tags of their original
 inventory-tags-copy-help = When you copy and paste items in the inventory, the copies get the same tags.
 inventory-tags-menu = Tags…
@@ -16598,7 +16598,19 @@ inventory-tags-lost-forget-all-confirm = { $count ->
    *[other] Forget the tags of these { $count } items?
 }
 inventory-tags-untagged = Untagged
-inventory-tags-private = Tags stay on this computer. Nobody else sees them.
+inventory-tags-private-export = Tags stay on this computer unless you export them. Nobody else sees them.
+inventory-tags-export = Export…
+inventory-tags-import = Import…
+inventory-tags-file-type = Aurora inventory tags
+inventory-tags-exported = Tags exported. The file lists the names of your tagged items.
+inventory-tags-imported = { $count ->
+    [one] Tags imported: { $count } item tagged, { $skipped } not in this inventory.
+   *[other] Tags imported: { $count } items tagged, { $skipped } not in this inventory.
+}
+inventory-tags-import-wait = Your inventory is not fully loaded: import your tags once it is.
+inventory-tags-import-invalid = This file does not hold inventory tags exported by Aurora.
+inventory-tags-import-newer = This file was exported by a newer version of Aurora.
+inventory-tags-file-failed = The tags file could not be read or written.
 inventory-tags-loading = Loading your tags…
 inventory-tags-read-only = Your tags can be seen but not changed: their file was saved by a newer version of Aurora, or cannot be written.
 inventory-tags-error-empty = A part of the tag is empty.

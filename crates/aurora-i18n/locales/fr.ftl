@@ -16568,7 +16568,7 @@ inventory-folder-color-private = Ces couleurs ne sont visibles que par vous.
 inventory-folder-color-many = { $count } dossiers
 inventory-folder-color-none = Sélectionnez un dossier pour le colorer.
 inventory-tags = Étiquettes
-inventory-tags-help = Ajoute « Étiquettes… » au menu d’un élément, pour classer et retrouver vos éléments avec vos propres étiquettes, et montre celles d’un élément dans ses détails. Les étiquettes restent sur cet ordinateur : personne d’autre ne les voit.
+inventory-tags-enable-help = Ajoute « Étiquettes… » au menu d’un élément, pour classer et retrouver vos éléments avec vos propres étiquettes, et montre celles d’un élément dans ses détails. Les étiquettes restent sur cet ordinateur, sauf si vous les exportez : personne d’autre ne les voit.
 inventory-tags-copy = Les copies gardent les étiquettes de leur original
 inventory-tags-copy-help = Quand vous copiez et collez des éléments dans l’inventaire, les copies reçoivent les mêmes étiquettes.
 inventory-tags-menu = Étiquettes…
@@ -16615,7 +16615,19 @@ inventory-tags-lost-forget-all-confirm = { $count ->
    *[other] Oublier les étiquettes de ces { $count } objets ?
 }
 inventory-tags-untagged = Sans étiquette
-inventory-tags-private = Les étiquettes restent sur cet ordinateur. Personne d’autre ne les voit.
+inventory-tags-private-export = Les étiquettes restent sur cet ordinateur, sauf si vous les exportez. Personne d’autre ne les voit.
+inventory-tags-export = Exporter…
+inventory-tags-import = Importer…
+inventory-tags-file-type = Étiquettes d’inventaire Aurora
+inventory-tags-exported = Étiquettes exportées. Le fichier contient les noms de vos objets étiquetés.
+inventory-tags-imported = { $count ->
+    [one] Étiquettes importées : { $count } objet étiqueté, { $skipped } hors de cet inventaire.
+   *[other] Étiquettes importées : { $count } objets étiquetés, { $skipped } hors de cet inventaire.
+}
+inventory-tags-import-wait = Votre inventaire n’est pas entièrement chargé : importez vos étiquettes une fois qu’il le sera.
+inventory-tags-import-invalid = Ce fichier ne contient pas d’étiquettes d’inventaire exportées par Aurora.
+inventory-tags-import-newer = Ce fichier a été exporté par une version plus récente d’Aurora.
+inventory-tags-file-failed = Le fichier d’étiquettes n’a pas pu être lu ou écrit.
 inventory-tags-loading = Chargement de vos étiquettes…
 inventory-tags-read-only = Vos étiquettes sont visibles mais pas modifiables : leur fichier vient d’une version plus récente d’Aurora, ou ne peut pas être écrit.
 inventory-tags-error-empty = Une partie de l’étiquette est vide.

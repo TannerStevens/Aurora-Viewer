@@ -570,7 +570,7 @@ fn the_window_keeps_its_size() {
     widgets::steady_tests::assert_window_steady(
         &window_id(ui_id),
         &[SIZE, Vec2::new(300.0, 320.0)],
-        aurora_i18n::tr!("inventory-tags-private"),
+        aurora_i18n::tr!("inventory-tags-private-export"),
         || {
             let mut inv = inventory();
             for n in 0..40 {
@@ -1001,7 +1001,7 @@ fn the_editor_shows_the_items_of_a_tag() {
     window.st.was_open = true;
     // the first tag's row, its first button
     let at = window.at("animation");
-    let right = window.at(aurora_i18n::tr!("inventory-tags-private"));
+    let right = window.at(aurora_i18n::tr!("inventory-tags-private-export"));
     window.frame(vec![egui::Event::PointerMoved(at)]);
     let mut x = at.x;
     while window.st.tag_view.is_none() && x < right.x + 400.0 {

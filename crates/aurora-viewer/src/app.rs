@@ -1624,6 +1624,8 @@ pub struct App {
     demo_script_sources: std::collections::HashMap<aurora_net::scripts::ScriptTarget, String>,
     demo_script_experiences: std::collections::HashMap<aurora_net::scripts::ScriptTarget, uuid::Uuid>,
     inventory_images: inventory_thumbnail::ImageJobs,
+    /// The export or import of the inventory's tags under way.
+    tags_file: ui::inventory::TagsFile,
     /// The outfit's auto portrait or square photo mode under way.
     outfit_portrait: Option<outfit_portrait::Session>,
     /// The outfits' batch portraits, from their window's opening.
@@ -3038,6 +3040,7 @@ impl App {
             demo_script_sources: Default::default(),
             demo_script_experiences: Default::default(),
             inventory_images: Default::default(),
+            tags_file: Default::default(),
             outfit_portrait: None,
             outfit_batch: None,
             appearance_ui,
@@ -12865,6 +12868,7 @@ impl App {
         self.world.inventory.trash_origins.poll();
         self.world.inventory.tags.poll();
         crate::world::inventory::tags::follow::apply(&mut self.world.inventory);
+        self.tags_file.poll(&mut self.world);
         self.net_profile.events_left(self.net.events.len());
         let corrections = self.world.agent.take_corrections();
         if corrections.count > 0 {

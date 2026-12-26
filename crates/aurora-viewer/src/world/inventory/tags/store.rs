@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// The file format this build writes.
-const VERSION: u64 = 1;
+pub const VERSION: u64 = 1;
 
 /// The waits of the thread, shorter in the tests.
 #[derive(Clone, Copy)]
@@ -272,8 +272,9 @@ struct Document<'a> {
     items: BTreeMap<Uuid, &'a Snapshot>,
 }
 
-pub fn encode(index: &Index) -> serde_json::Result<Vec<u8>> {
-    let tags = index
+/// Every tag with its items, both sorted.
+pub fn by_path(index: &Index) -> BTreeMap<&str, Vec<Uuid>> {
+    index
         .all()
         .into_iter()
         .map(|tag| {
@@ -281,10 +282,13 @@ pub fn encode(index: &Index) -> serde_json::Result<Vec<u8>> {
             items.sort_unstable();
             (index.path(tag).as_str(), items)
         })
-        .collect();
+        .collect()
+}
+
+pub fn encode(index: &Index) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec(&Document {
         version: VERSION,
-        tags,
+        tags: by_path(index),
         items: index.snapshots().iter().map(|(id, snapshot)| (*id, snapshot)).collect(),
     })
 }
@@ -301,7 +305,10 @@ pub struct Read {
 /// tags file. Paths that normalize to the same tag are one tag, and
 /// ancestors missing from the list are made.
 pub fn parse(bytes: &[u8]) -> Result<Read, String> {
-    let root: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    parse_value(&serde_json::from_slice(bytes).map_err(|error| error.to_string())?)
+}
+
+pub fn parse_value(root: &Value) -> Result<Read, String> {
     let version = root["version"].as_u64().ok_or("no version")?;
     let newer = version > VERSION;
     let mut read = Read {

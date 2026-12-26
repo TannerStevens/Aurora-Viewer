@@ -955,6 +955,8 @@ impl App {
                 ui::inventory::browse_tag(inv, &mut self.inventory_ui, &self.settings.inventory, &tag);
                 ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
             }
+            InvAction::ExportTags => self.tags_file.export(&self.egui_ctx, &self.world),
+            InvAction::ImportTags => self.tags_file.import(&self.egui_ctx, &mut self.world),
             InvAction::SearchName(name) => {
                 let inv = &self.world.inventory;
                 ui::inventory::find_name(inv, &mut self.inventory_ui, &mut self.settings.inventory, &name);

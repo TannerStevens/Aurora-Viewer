@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use uuid::Uuid;
 
+pub mod file;
 pub mod follow;
 mod index;
 pub mod lost;
