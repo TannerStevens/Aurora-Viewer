@@ -131,6 +131,8 @@ pub struct Inventory {
     /// The user's own tags on the items (`tags`), loaded for the account at
     /// login; of this run only without one.
     pub tags: tags::Tags,
+    /// What becomes of the tags when an item gets another id (`tags::follow`).
+    pub tag_follow: tags::follow::Follow,
     /// The user names of the residents keyed calling cards name, once known
     /// (`name_calling_cards`): a card read again takes its name at once.
     pub(crate) card_names: HashMap<Uuid, String>,

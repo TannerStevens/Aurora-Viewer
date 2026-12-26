@@ -511,6 +511,7 @@ impl App {
             self.places_ui.expect_legacy_folder(request, requested);
         }
         let inv = &mut self.world.inventory;
+        inv.tag_follow.submitted(request, &change, self.settings.inventory.tags_copy);
         let moves = crate::world::inventory::trash_origins::TrashOrigins::moves(inv, &change);
         inv.trash_origins.begin(request, moves);
         match undo {
@@ -1062,6 +1063,10 @@ impl App {
     }
 
     pub(super) fn inventory_result(&mut self, request: Uuid, result: Result<aurora_net::inventory::operations::Reply, String>) {
+        // (else its copies are still to be made)
+        if !result.as_ref().is_ok_and(|reply| !reply.copies.is_empty()) {
+            self.world.inventory.tag_follow.ended(request);
+        }
         if let Some(refresh) = self.inventory_ui.finish_copy(request, result.is_ok()) {
             // the copies arrived: the step holds them now
             let created = result.as_ref().map(|reply| reply.created.clone()).unwrap_or_default();
@@ -1252,6 +1257,7 @@ impl App {
                         w.state.preview = Some(it.id);
                     }
                 }
+                crate::world::inventory::tags::follow::replaced(&mut self.world.inventory, item, &it);
                 self.world.inventory.remove(&[item]);
             }
             self.world.inventory.add_items(vec![it.clone()]);

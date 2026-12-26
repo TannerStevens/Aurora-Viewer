@@ -3647,18 +3647,25 @@ impl App {
                 return;
             }
             if let NetCommand::FinishInventoryCopies { request, reply } = &cmd {
-                let items = reply
+                let copies: Vec<_> = reply
                     .copies
                     .iter()
                     .filter_map(|c| {
                         self.world.inventory.items.get(&c.item).cloned().map(|mut it| {
                             it.id = uuid::Uuid::new_v4();
                             it.parent = c.parent;
-                            it
+                            (c.item, it)
                         })
                     })
                     .collect();
-                self.world.inventory.add_items(items);
+                for (source, item) in &copies {
+                    self.on_app_event(NetEvent::InventoryCopyPaired {
+                        request: *request,
+                        source: *source,
+                        item: item.clone(),
+                    });
+                }
+                self.world.inventory.add_items(copies.into_iter().map(|(_, item)| item).collect());
                 let change = aurora_net::inventory::operations::Mutation {
                     refresh: reply.refresh.clone(),
                     ..Default::default()
@@ -4883,6 +4890,10 @@ impl App {
             self.inventory_ui.message = reason;
             return;
         }
+        if let NetEvent::InventoryCopyPaired { request, source, item } = ev {
+            crate::world::inventory::tags::follow::copied(&mut self.world.inventory, request, source, &item);
+            return;
+        }
         if let NetEvent::InventoryProgress { request, progress } = ev {
             self.inventory_ui.update_mutation_progress(request, progress);
             return;
@@ -5426,6 +5437,7 @@ impl App {
                     self.world.inventory.tags = crate::world::inventory::tags::Tags::open(
                         crate::settings::account_dir(&l.agent_id).join(crate::world::inventory::tags::FILE),
                     );
+                    self.world.inventory.tag_follow = Default::default();
                 }
                 // the environments saved for parcels, on the grid of the
                 // login; the demo keeps them in memory
@@ -12852,6 +12864,7 @@ impl App {
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
         self.world.inventory.tags.poll();
+        crate::world::inventory::tags::follow::apply(&mut self.world.inventory);
         self.net_profile.events_left(self.net.events.len());
         let corrections = self.world.agent.take_corrections();
         if corrections.count > 0 {
@@ -24953,7 +24966,12 @@ impl App {
                             self.settings.save();
                         }
                         PlacesAction::StopConfirmingTeleports => self.stop_confirming_teleports(),
-                        PlacesAction::Edit(change) => self.apply_inventory_action(ui::inventory::InvAction::Edit(change)),
+                        PlacesAction::Edit(change) => {
+                            // (the star's copy in the Favorites is not a paste)
+                            self.world.inventory.tag_follow.paused = true;
+                            self.apply_inventory_action(ui::inventory::InvAction::Edit(change));
+                            self.world.inventory.tag_follow.paused = false;
+                        }
                         PlacesAction::CreateLegacyFolder(change) => self.edit_places_folder(change),
                         PlacesAction::Notice(reason) => {
                             self.places_ui.legacy_folder_notice(reason.clone());

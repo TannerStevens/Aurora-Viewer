@@ -848,3 +848,99 @@ fn the_demo_seeds_its_tags() {
         .collect();
     assert!(!tagged.is_empty() && tagged.iter().all(|item| inv.items.contains_key(item)));
 }
+
+fn paste() -> aurora_net::inventory::operations::Mutation {
+    aurora_net::inventory::operations::Mutation {
+        copies: vec![aurora_net::inventory::operations::CopyItem {
+            item: id(30),
+            owner: id(2),
+            parent: id(21),
+            name: String::new(),
+        }],
+        ..Default::default()
+    }
+}
+
+fn copy_of(inv: &Inventory, item: Uuid, n: u128) -> InvItem {
+    InvItem {
+        id: id(n),
+        ..inv.items[&item].clone()
+    }
+}
+
+#[test]
+fn the_copies_of_a_paste_take_the_tags_in_one_step() {
+    let (mut inv, ids) = fixture();
+    let shirt = ids.shirt.as_u128();
+    assign(&mut inv.tags, &[shirt], "clothing.shirt");
+    assign(&mut inv.tags, &[shirt], "demo");
+    assign(&mut inv.tags, &[ids.hat.as_u128()], "demo");
+    let to_shirt = link(&mut inv, 900, ids.shirt, 24);
+    inv.tag_follow.submitted(id(1), &paste(), true);
+    for n in 500..600 {
+        let item = copy_of(&inv, ids.shirt, n);
+        follow::copied(&mut inv, id(1), ids.shirt, &item);
+    }
+    // a link's copy is a link, and shows the tags of its target already
+    let item = copy_of(&inv, to_shirt, 901);
+    follow::copied(&mut inv, id(1), to_shirt, &item);
+    inv.tag_follow.ended(id(1));
+    assert!(inv.tags.of(id(500)).is_empty(), "not before the end of the frame");
+    let (revision, steps) = (inv.tags.revision(), inv.tags.undo.len());
+    follow::apply(&mut inv);
+    for n in [500, 599] {
+        assert_eq!(paths(&inv.tags, inv.tags.of(id(n))), ["clothing.shirt", "demo"]);
+    }
+    assert!(inv.tags.of(id(901)).is_empty());
+    assert_eq!(inv.tags.undo.len(), steps, "no step of the user's");
+    let after = inv.tags.revision();
+    assert!(after > revision);
+    follow::apply(&mut inv);
+    assert_eq!(inv.tags.revision(), after, "nothing left to give");
+}
+
+#[test]
+fn only_a_paste_of_the_inventory_gives_its_tags_and_only_until_it_ends() {
+    let (mut inv, ids) = fixture();
+    assign(&mut inv.tags, &[ids.shirt.as_u128()], "demo");
+    let item = copy_of(&inv, ids.shirt, 500);
+    // turned off, the star of a place, an edit without copies
+    inv.tag_follow.submitted(id(1), &paste(), false);
+    inv.tag_follow.paused = true;
+    inv.tag_follow.submitted(id(2), &paste(), true);
+    inv.tag_follow.paused = false;
+    inv.tag_follow.submitted(id(3), &Default::default(), true);
+    // over, whatever its end
+    inv.tag_follow.submitted(id(4), &paste(), true);
+    inv.tag_follow.ended(id(4));
+    for request in 1..=5 {
+        follow::copied(&mut inv, id(request), ids.shirt, &item);
+    }
+    follow::apply(&mut inv);
+    assert!(inv.tags.of(id(500)).is_empty());
+    // a tag deleted in the meantime stays deleted
+    inv.tag_follow.submitted(id(6), &paste(), true);
+    follow::copied(&mut inv, id(6), ids.shirt, &item);
+    inv.tags.apply(Change::Delete { tag: path("demo") }).unwrap();
+    follow::apply(&mut inv);
+    assert_eq!(count(&inv.tags), 0);
+    // tags that cannot be edited: the paste goes on without them
+    assign(&mut inv.tags, &[ids.shirt.as_u128()], "demo");
+    follow::copied(&mut inv, id(6), ids.shirt, &item);
+    inv.tags.state = State::ReadOnly;
+    follow::apply(&mut inv);
+    assert!(inv.tags.of(id(500)).is_empty());
+}
+
+#[test]
+fn an_item_the_server_replaces_keeps_its_tags() {
+    let (mut inv, ids) = fixture();
+    assign(&mut inv.tags, &[ids.shirt.as_u128()], "a.b");
+    assign(&mut inv.tags, &[ids.shirt.as_u128()], "c");
+    let steps = inv.tags.undo.len();
+    let item = copy_of(&inv, ids.shirt, 500);
+    follow::replaced(&mut inv, ids.shirt, &item);
+    assert!(inv.tags.of(ids.shirt).is_empty());
+    assert_eq!(paths(&inv.tags, inv.tags.of(id(500))), ["a.b", "c"]);
+    assert_eq!(inv.tags.undo.len(), steps);
+}

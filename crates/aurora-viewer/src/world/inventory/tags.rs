@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use uuid::Uuid;
 
+pub mod follow;
 mod index;
 mod path;
 mod store;
@@ -50,6 +51,16 @@ pub struct Snapshot {
     pub creator: Uuid,
     /// The inventory type.
     pub kind: i32,
+}
+
+impl Snapshot {
+    pub fn of(item: &aurora_net::inventory::InvItem) -> Self {
+        Snapshot {
+            name: item.name.clone(),
+            creator: item.creator,
+            kind: item.inv_type,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
