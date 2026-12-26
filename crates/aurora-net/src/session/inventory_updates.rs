@@ -18,6 +18,10 @@ use crate::inventory::{InvFolder, InvItem, folder_from_llsd, item_from_llsd};
 
 struct Update {
     transaction: Uuid,
+    /// What the take trace names: the message, and its transaction even when
+    /// it is no delivery's.
+    message: &'static str,
+    stated: Uuid,
     items: Vec<(u32, InvItem)>,
     folders: Vec<InvFolder>,
 }
@@ -54,8 +58,11 @@ fn parse(agent: Uuid, method: &[u8], parameter: &[u8], expected: Uuid) -> Option
                 f
             })
             .collect();
+        let transaction = document["transaction_id"].as_uuid();
         Ok(Update {
-            transaction: document["transaction_id"].as_uuid(),
+            transaction,
+            message: "BulkUpdateInventory/generic",
+            stated: transaction,
             items,
             folders,
         })
@@ -133,12 +140,16 @@ fn parse_template(event: &EqEvent, expected: Uuid) -> Result<Update, ()> {
             ..Default::default()
         })
         .collect();
+    let stated = b["AgentData"].at(0)["TransactionID"].as_uuid();
+    let bulk = event.message == "BulkUpdateInventory";
     Ok(Update {
-        transaction: if event.message == "BulkUpdateInventory" {
-            b["AgentData"].at(0)["TransactionID"].as_uuid()
+        transaction: if bulk { stated } else { Uuid::nil() },
+        message: if bulk {
+            "BulkUpdateInventory/eq"
         } else {
-            Uuid::nil()
+            "UpdateCreateInventoryItem/eq"
         },
+        stated,
         items,
         folders,
     })
@@ -172,6 +183,9 @@ impl Session<'_> {
         let mut items = Vec::new();
         let mut created = Vec::new();
         for (callback, item) in update.items {
+            if !self.inventory_callbacks.contains_key(&callback) && !item.id.is_nil() {
+                self.take_trace.arrived(update.message, update.stated, callback, item.id);
+            }
             self.asset_created(callback, &item);
             let new = self.inventory_callbacks.remove(&callback).is_some_and(|(_, new)| new);
             self.accept_inventory_copy(callback, &item);
@@ -440,6 +454,7 @@ mod tests {
             inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
+            take_trace: Default::default(),
             inventory_copies: Default::default(),
             attach_queue: Default::default(),
             inventory_merchant_pending: false,

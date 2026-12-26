@@ -121,6 +121,7 @@ mod render_info_net;
 mod scripts;
 mod sim_requests;
 mod slm_net;
+mod take_trace;
 mod task_notecard;
 mod terrain_raw;
 mod wearable_save;
@@ -620,6 +621,7 @@ struct Session<'a> {
     inventory_folder_scope: Arc<()>,
     script_transfers: scripts::ScriptTransfers,
     inventory_callbacks: HashMap<u32, (Instant, bool)>,
+    take_trace: take_trace::TakeTrace,
     inventory_copies: inventory_copies::Pending,
     attach_queue: attach_queue::AttachQueue,
     inventory_merchant_pending: bool,
@@ -921,6 +923,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
         inventory_folder_scope: Arc::default(),
         script_transfers: Default::default(),
         inventory_callbacks: HashMap::new(),
+        take_trace: Default::default(),
         inventory_copies: inventory_copies::Pending::default(),
         attach_queue: Default::default(),
         notecard_copy_tx,
@@ -5862,7 +5865,9 @@ impl Session<'_> {
             );
         } else if id == ObjectProperties::ID {
             let m: ObjectProperties = pkt.decode()?;
-            emit(self.sh, NetEvent::ObjectProperties(build_cmds::parse_properties(&m)));
+            let objects = build_cmds::parse_properties(&m);
+            take_trace::selected(self.agent_id(), &objects);
+            emit(self.sh, NetEvent::ObjectProperties(objects));
         } else if id == ObjectPropertiesFamily::ID {
             let m: ObjectPropertiesFamily = pkt.decode()?;
             emit(self.sh, NetEvent::ObjectProperties(vec![build_cmds::parse_family(&m)]));
@@ -6708,6 +6713,11 @@ impl Session<'_> {
                     .iter()
                     .map(|it| {
                         let item = crate::inventory::operations::item_from_udp(it);
+                        if !self.inventory_callbacks.contains_key(&it.callback_id) {
+                            let transaction = m.agent_data.transaction_id;
+                            self.take_trace
+                                .arrived("UpdateCreateInventoryItem/udp", transaction, it.callback_id, item.id);
+                        }
                         self.asset_created(it.callback_id, &item);
                         self.accept_inventory_copy(it.callback_id, &item);
                         if let Some((editor, notecard, open)) = self.notecard_copies.remove(&it.callback_id) {
@@ -6747,6 +6757,11 @@ impl Session<'_> {
                     .item_data
                     .iter()
                     .map(|it| {
+                        if !self.inventory_callbacks.contains_key(&it.callback_id) {
+                            let transaction = m.agent_data.transaction_id;
+                            self.take_trace
+                                .arrived("BulkUpdateInventory/udp", transaction, it.callback_id, it.item_id);
+                        }
                         let new = self.inventory_callbacks.remove(&it.callback_id).is_some_and(|(_, new)| new);
 
                         let item = crate::inventory::InvItem {
@@ -8858,6 +8873,7 @@ mod event_queue_tests {
             inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
+            take_trace: Default::default(),
             inventory_copies: inventory_copies::Pending::default(),
             attach_queue: Default::default(),
             inventory_merchant_pending: false,
@@ -11156,6 +11172,7 @@ mod script_dialog_tests {
             inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
+            take_trace: Default::default(),
             inventory_copies: super::inventory_copies::Pending::default(),
             attach_queue: Default::default(),
             inventory_merchant_pending: false,

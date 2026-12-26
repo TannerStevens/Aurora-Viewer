@@ -10019,6 +10019,16 @@ Viewer's upload window.
   In any mode with tags, a copy and paste of a tagged item gives the copy its
   tags (Preferences, "Copies keep the tags of their original"), and renaming
   a tag to another one offers to merge them.
+- **Take trace** (the grid only, no variable): whether an item that arrives
+  names the take it answers. In `aurora.log`, search `take-trace:`. Take an
+  object: `take-trace: sent take transaction=… objects=1` (`take-copy` for a
+  copy), then `take-trace: arrived <message> transaction=… callback=… item=…
+  of_a_take=true` when the simulator gave the transaction back, `false` when
+  not. Items that arrive in answer to a request of the viewer's (a copy, a new
+  notecard) are not logged. `take-trace: selected object=… from_item=…
+  from_folder=… from_task=…` is what an object of yours says, once selected,
+  of the item it was rezzed from: compare it with the item before the rez and
+  the one after the take.
 - **`AURORA_DEMO_INVENTORY=bulk-multi|bulk-folder|bulk-permissions`**: selected items
   and folder context menus expose Bulk permissions; the last mode opens the
   shared type/permission controls directly. Apply/OK use synthetic inventory

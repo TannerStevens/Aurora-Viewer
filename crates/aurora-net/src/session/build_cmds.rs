@@ -188,6 +188,7 @@ impl Session<'_> {
                     m.agent_block.packet_count = count;
                     m.agent_block.packet_number = i as u8;
                     m.object_data = chunk.iter().map(|&id| de_rez_object::ObjectData { object_local_id: id }).collect();
+                    self.take_trace.sent(destination, transaction, chunk.len());
                     self.send(addr, &m, true);
                 }
             }

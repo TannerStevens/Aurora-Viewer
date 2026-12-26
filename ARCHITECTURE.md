@@ -4637,7 +4637,8 @@ Inventory links read and modify their original's favorite through
 rule. Multi-selection sets a common state and deduplicates aliases,
 following `set_favorite` / `doToSelected` (llinventoryfunctions.cpp).
 
-`session/inventory_updates.rs` receives `UpdateCreateInventoryItem` and
+`session/take_trace.rs` only writes the `take-trace:` lines of the log
+(docs/TESTING.md). `session/inventory_updates.rs` receives `UpdateCreateInventoryItem` and
 `BulkUpdateInventory` directly over HTTP, like Firestorm's `LLEventPollImpl`,
 and the LLSD variants of `LargeGenericMessage` / `GenericMessage`, in
 addition to the UDP transport. `InventoryUpdated` applies items and folders

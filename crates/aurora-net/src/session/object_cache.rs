@@ -409,6 +409,7 @@ mod tests {
             inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
+            take_trace: Default::default(),
             inventory_copies: inventory_copies::Pending::default(),
             attach_queue: Default::default(),
             inventory_merchant_pending: false,
