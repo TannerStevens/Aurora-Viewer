@@ -484,10 +484,21 @@ mod tests {
             session.on_eq_event(response);
             let result = tokio::time::timeout(Duration::from_secs(5), async {
                 let mut updated = false;
+                let mut paired = false;
                 let mut delivered = false;
                 let mut completion = None;
                 loop {
                     while let Ok((_, event)) = received.try_recv() {
+                        if let NetEvent::InventoryCopyPaired {
+                            request: of,
+                            source,
+                            ref item,
+                        } = event
+                        {
+                            assert!(!paired && !updated, "told once, before the item is in the model");
+                            assert_eq!((of, source, item.id), (request, Uuid::from_u128(3), Uuid::from_u128(103)));
+                            paired = true;
+                        }
                         if let NetEvent::InventoryUpdated { ref items, .. } = event {
                             updated |= items.iter().any(|item| item.id == Uuid::from_u128(103));
                         }
@@ -498,6 +509,7 @@ mod tests {
                         }
                         if let NetEvent::InventoryEdited { request: done, result } = event {
                             assert!(updated, "server items are visible before completion");
+                            assert!(paired, "the copy's source is told before completion");
                             assert_eq!(done, request);
                             completion = Some(result);
                         }

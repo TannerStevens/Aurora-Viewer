@@ -43,6 +43,12 @@ pub(super) struct Completion {
     result: Result<(Reply, Vec<InvItem>), String>,
 }
 
+#[derive(Default)]
+pub(super) struct Accepted {
+    source: Option<Uuid>,
+    completion: Option<Completion>,
+}
+
 impl Pending {
     pub(super) fn request_for(&self, callback: u32) -> Option<Uuid> {
         self.callbacks.get(&callback).map(|(request, _)| *request)
@@ -73,17 +79,26 @@ impl Pending {
         }
     }
 
-    pub(super) fn accept(&mut self, callback: u32, item: &InvItem) -> Option<Completion> {
-        let (request, copy) = self.callbacks.remove(&callback)?;
-        let batch = self.batches.get_mut(&request)?;
+    /// The answer to `callback`: what `item` is confirmed as the copy of,
+    /// and the end of its request.
+    pub(super) fn accept(&mut self, callback: u32, item: &InvItem) -> Accepted {
+        let Some((request, copy)) = self.callbacks.remove(&callback) else {
+            return Accepted::default();
+        };
+        let Some(batch) = self.batches.get_mut(&request) else {
+            return Accepted::default();
+        };
         if item.id.is_nil() || item.id == copy.item || item.parent != copy.parent || batch.received.iter().any(|old| old.id == item.id) {
-            return self.complete(request, Some(aurora_i18n::tr!("inventory-copy-unconfirmed").into()));
+            return Accepted {
+                source: None,
+                completion: self.complete(request, Some(aurora_i18n::tr!("inventory-copy-unconfirmed").into())),
+            };
         }
         batch.received.push(item.clone());
-        if batch.received.len() == batch.callbacks.len() {
-            self.complete(request, None)
-        } else {
-            None
+        let last = batch.received.len() == batch.callbacks.len();
+        Accepted {
+            source: Some(copy.item),
+            completion: last.then(|| self.complete(request, None)).flatten(),
         }
     }
 
@@ -160,7 +175,18 @@ impl Session<'_> {
             return;
         }
         let request = self.inventory_copies.request_for(callback);
-        if let Some(completion) = self.inventory_copies.accept(callback, item) {
+        let accepted = self.inventory_copies.accept(callback, item);
+        if let (Some(request), Some(source)) = (request, accepted.source) {
+            emit(
+                self.sh,
+                NetEvent::InventoryCopyPaired {
+                    request,
+                    source,
+                    item: item.clone(),
+                },
+            );
+        }
+        if let Some(completion) = accepted.completion {
             self.finish_inventory_copies(completion);
         } else if let Some(request) = request
             && let Some(progress) = self.inventory_copies.progress(request)
@@ -301,10 +327,16 @@ mod tests {
     fn completion_waits_for_every_copy_and_ignores_duplicate_or_foreign_callbacks() {
         let mut pending = Pending::default();
         pending.begin(id(1), reply(), vec![(41, copy(3)), (42, copy(4))]);
-        assert!(pending.accept(42, &copied(104)).is_none());
-        assert!(pending.accept(42, &copied(104)).is_none());
-        assert!(pending.accept(99, &copied(999)).is_none());
-        let done = pending.accept(41, &copied(103)).expect("all copies acknowledged");
+        let first = pending.accept(42, &copied(104));
+        assert!(first.completion.is_none());
+        assert_eq!(first.source, Some(id(4)), "the copy of that callback's item");
+        for (callback, item) in [(42, 104), (99, 999)] {
+            let ignored = pending.accept(callback, &copied(item));
+            assert!(ignored.completion.is_none() && ignored.source.is_none());
+        }
+        let last = pending.accept(41, &copied(103));
+        assert_eq!(last.source, Some(id(3)));
+        let done = last.completion.expect("all copies acknowledged");
         let (reply, items) = done.result.expect("confirmed callbacks");
         assert_eq!(items.len(), 2);
         assert_eq!(reply.created[&id(10)], id(100));
@@ -323,7 +355,9 @@ mod tests {
         ] {
             let mut pending = Pending::default();
             pending.begin(id(1), reply(), vec![(41, copy(3)), (42, copy(4))]);
-            let done = pending.accept(41, &invalid).expect("invalid copy reported");
+            let refused = pending.accept(41, &invalid);
+            assert_eq!(refused.source, None, "no pair for what is no copy");
+            let done = refused.completion.expect("invalid copy reported");
             assert!(done.result.is_err());
             assert_eq!(done.callbacks.len(), 2);
             assert!(pending.callbacks.is_empty() && pending.batches.is_empty());

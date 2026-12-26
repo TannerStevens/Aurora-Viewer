@@ -1537,6 +1537,15 @@ pub enum NetEvent {
         open: bool,
         result: Result<crate::inventory::InvItem, String>,
     },
+    /// The server made `item` as the copy of `source`, one of the copies of
+    /// `NetCommand::FinishInventoryCopies`: told for each one confirmed, also
+    /// when others of the request fail later, and before `item` is in an
+    /// `InventoryUpdated`.
+    InventoryCopyPaired {
+        request: Uuid,
+        source: Uuid,
+        item: crate::inventory::InvItem,
+    },
     /// The new item of a `NetCommand::CopyInventoryItem`, as the server
     /// created it, or why it never arrived.
     InventoryItemCopied {
