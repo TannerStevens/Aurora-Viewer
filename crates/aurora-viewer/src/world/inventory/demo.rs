@@ -370,6 +370,26 @@ pub fn seed_tags(inv: &mut Inventory) {
     }
 }
 
+/// A tagged HUD that is no longer in the inventory, all of it read
+/// (`AURORA_DEMO_INVENTORY=aurora-tags-lost`), after [`seed_tags`].
+pub fn seed_lost_tag(inv: &mut Inventory) {
+    use super::tags::{Change, Snapshot, TagPath};
+    for folder in inv.folders.values_mut() {
+        folder.state = FetchState::Fetched;
+    }
+    inv.set_background_idle(true);
+    for tag in ["hud.map", "favorite"] {
+        let Ok(tag) = TagPath::parse(tag) else { continue };
+        let snapshot = Snapshot {
+            name: aurora_i18n::tr!("common-demo-hud").into(),
+            kind: 6,
+            ..Default::default()
+        };
+        let items = vec![(Uuid::from_u128(8199), snapshot)];
+        let _ = inv.tags.apply(Change::Assign { items, tag });
+    }
+}
+
 /// Enough top-level folders to scroll Aurora's expanded inventory sidebar.
 pub fn seed_sidebar(inv: &mut Inventory) {
     inv.created_folders(

@@ -2559,6 +2559,12 @@ impl TreeState {
         self.key = None;
     }
 
+    /// The demo's open tag, when all the results are under their tags.
+    pub fn open_group(&mut self, tag: &TagPath) {
+        self.opened.insert(Some(tag.clone()));
+        self.key = None;
+    }
+
     pub fn toggle_cluster(&mut self, clusters: &Clustered, index: u32) {
         if let Some(cluster) = clusters.get(index) {
             self.set_shown(clusters, cluster.path.as_ref(), !self.shows(clusters, cluster));

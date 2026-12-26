@@ -3123,6 +3123,26 @@ is `TreeState::row_of`. The list takes no drop meanwhile. Aurora's column
 lists the tags (`aurora/sidebar.rs`, `TagTree`): a click browses one, items
 dropped on one take it.
 
+`InventoryUi::by_tag`, one per tab and never saved, lists the results of any
+search under their tags too (`Clustered::all`: every tag they have, then
+"Untagged"). It acts on a list of results only (`InventoryUi::grouped`): a
+folder is as if it were off. The tags open there are kept apart
+(`TreeState::opened`, all closed at first) from the ones closed in a tag
+browsed. What depends on the rows being under tags asks
+`InventoryUi::clustered`; what depends on a tag being browsed, `tag_view`.
+
+Several changes make one step to undo, and one message to the writer
+(`Tags::step`); `Tags::merge` joins two tags, which a rename refuses. What the
+viewer does on its own is no step (`tags/follow.rs`): the copies of a paste
+take the tags of their original (`NetEvent::InventoryCopyPaired` tells which
+is which, `tags_copy` turns it off), an item the server replaces on a save
+keeps its own, and what the inventory deletes for good is forgotten, in the
+undo too. `tags/lost.rs` tells the tagged items that are gone, only once the
+whole inventory is read; the editor lists them, to give their tags to other
+items or to forget them. `tags/file.rs` is the format of an exported file and
+what an import adds; `ui/inventory/tags/file.rs` runs its dialogs on a thread,
+its state on the application.
+
 `creation_permissions.rs` stores independent creation defaults and resolves them
 before asynchronous uploads, including new scripts in object contents. The
 inventory's New menu opens `ui/inventory/default_permissions.rs`, which edits

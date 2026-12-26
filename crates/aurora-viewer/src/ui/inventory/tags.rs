@@ -1157,13 +1157,15 @@ fn fitting(widths: &[f32], more: f32, room: f32) -> usize {
 fn demo_mode() -> Option<String> {
     std::env::var("AURORA_DEMO_INVENTORY")
         .ok()
-        .filter(|mode| matches!(mode.as_str(), "tags" | "aurora-tags") || mode.contains("tag-view"))
+        .filter(|mode| mode == "tags" || mode.starts_with("aurora-tags") || mode == "tags-grouped" || mode.contains("tag-view"))
 }
 
 /// `AURORA_DEMO_INVENTORY=tags|aurora-tags`: the editor open, over the tags
 /// of `demo::seed_tags`.
 pub fn demo(st: &mut InventoryUi) {
-    st.tag_editor = Some(Editor::new(Target::Selection));
+    let mut editor = Editor::new(Target::Selection);
+    editor.lost_open = true;
+    st.tag_editor = Some(editor);
 }
 
 /// The frames of the tag demos, after the demo's own start-up selection:
@@ -1172,6 +1174,12 @@ pub fn demo(st: &mut InventoryUi) {
 ///   properties;
 /// - 700: with the shirt and the script. Capture 750: "demo" on the three,
 ///   the others "1 of 3".
+///
+/// `tags-grouped|aurora-tags-grouped`: at 600, "demo" searched and grouped by
+/// tag, the tag `demo` opened by the item selected. Capture 620.
+///
+/// `aurora-tags-lost`: at 600, the editor on the shirt, its list of the items
+/// no longer in the inventory open. Capture 620.
 ///
 /// `tag-view|aurora-tag-view|aurora-tag-view-medium`: at 600, `object` browsed, open in Aurora's
 /// column, and the item under two of its tags selected. Capture 620.
@@ -1193,8 +1201,34 @@ pub fn demo_frame(ctx: &egui::Context, inv: &Inventory, st: &mut InventoryUi, pr
         }
         return;
     }
-    st.selection = selected.iter().map(|id| Uuid::from_u128(*id)).collect();
-    st.selected = Some(Uuid::from_u128(8100));
+    if mode.ends_with("tags-grouped") {
+        if frame == 600 {
+            st.selection.clear();
+            st.selected = None;
+            // (the word the demo's items share, in this language)
+            let (object, animation) = (rules::name(inv, Uuid::from_u128(8100)), rules::name(inv, Uuid::from_u128(8101)));
+            let shared = object
+                .split(' ')
+                .filter(|word| animation.contains(word))
+                .max_by_key(|word| word.len());
+            st.search = shared.unwrap_or(&object).to_owned();
+            st.by_tag = true;
+            if let Ok(tag) = TagPath::parse("demo") {
+                st.result_tree.open_group(&tag);
+            }
+        }
+        return;
+    }
+    let lost = mode == "aurora-tags-lost";
+    if lost && frame != 600 {
+        return;
+    }
+    let first = if lost { 8111 } else { 8100 };
+    st.selection = if lost { &[8111][..] } else { selected }
+        .iter()
+        .map(|id| Uuid::from_u128(*id))
+        .collect();
+    st.selected = Some(Uuid::from_u128(first));
     if frame != 600 {
         return;
     }

@@ -27943,6 +27943,9 @@ impl ApplicationHandler for App {
                         | "tag-view"
                         | "aurora-tag-view"
                         | "aurora-tag-view-medium"
+                        | "tags-grouped"
+                        | "aurora-tags-grouped"
+                        | "aurora-tags-lost"
                 );
                 if configured_view {
                     // the demo's settings outlive a run: each scenario
@@ -27962,8 +27965,13 @@ impl ApplicationHandler for App {
                         crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
                         ui::inventory::tags_demo(&mut self.inventory_ui);
                     }
-                    if view.contains("tag-view") {
+                    if view.contains("tag-view") || view.contains("tags-grouped") {
                         crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
+                    }
+                    if view == "aurora-tags-lost" {
+                        crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
+                        crate::world::inventory::demo::seed_lost_tag(&mut self.world.inventory);
+                        ui::inventory::tags_demo(&mut self.inventory_ui);
                     }
                     if view == "lost" {
                         crate::world::inventory::demo::seed_lost(&mut self.world.inventory, self.world.agent_id);

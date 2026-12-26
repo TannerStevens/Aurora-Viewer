@@ -107,7 +107,13 @@ fn view_button(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, prefs: &mut
         .iter()
         .find(|(view, ..)| *view == current)
         .map_or("list-filled", |(_, icon, _)| icon);
-    let button = tool_button(ui, p, icon, aurora_i18n::tr!("inventory-view-menu"), current != ExplorerView::List);
+    let button = tool_button(
+        ui,
+        p,
+        icon,
+        aurora_i18n::tr!("inventory-view-menu"),
+        current != ExplorerView::List || st.grouped(),
+    );
     menu::dropdown(&button, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
         for (view, icon, label) in views {
             if menu::check(ui, p, icon, label, current == view, true) {

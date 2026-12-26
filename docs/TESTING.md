@@ -9981,6 +9981,26 @@ Viewer's upload window.
   it. In Aurora's inventory, Back, Forward and their right-click lists go
   through the tags browsed as through the folders, and Up goes to the tag
   above.
+- **`AURORA_DEMO_INVENTORY=tags-grouped|aurora-tags-grouped`**: a name search
+  with its results grouped by tag ("By tag" in the Legacy inventory, "Group
+  results by tag" in the View menu of Aurora's, or in the Sort menu of a
+  narrow one). At frame 600 the word the demo's items share is searched.
+  Capture 620: a header for each tag of the results with its number of items,
+  all closed but "demo", and "Untagged" last. Check that the button is lit,
+  that clearing the search shows the folders as ever with the button greyed,
+  that the next search comes up grouped, and that turning it on with an item
+  selected opens the tag of that item.
+- **`AURORA_DEMO_INVENTORY=aurora-tags-lost`**: a tagged HUD that is no
+  longer in the inventory. At frame 600 the demo shirt is selected, the Tags
+  window beside it. Capture 620: "No longer in the inventory (1)" open, the
+  HUD with its two tags and its three buttons. Check that the first searches
+  its name, that the second gives its two tags to the shirt and takes the
+  HUD off the list, that the last forgets it, each undone by Undo, and that
+  "Forget all" asks first. Export and import by the two buttons at the
+  bottom: the file has the items' names and ids, no asset id.
+  In any mode with tags, a copy and paste of a tagged item gives the copy its
+  tags (Preferences, "Copies keep the tags of their original"), and renaming
+  a tag to another one offers to merge them.
 - **`AURORA_DEMO_INVENTORY=bulk-multi|bulk-folder|bulk-permissions`**: selected items
   and folder context menus expose Bulk permissions; the last mode opens the
   shared type/permission controls directly. Apply/OK use synthetic inventory
