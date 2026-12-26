@@ -66,10 +66,21 @@ fn details_button(ui: &mut egui::Ui, p: &Palette, prefs: &mut InventoryPreferenc
     }
 }
 
+/// "Group results by tag": the search results under their tags. It only acts
+/// on a list of results, so it keeps its state but cannot be changed in a
+/// folder; a tag browsed is such a list already.
+fn by_tag_row(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
+    let on = st.by_tag || st.tag_view.is_some();
+    if menu::check(ui, p, "tag-filled", aurora_i18n::tr!("inventory-group-by-tag"), on, st.groupable()) {
+        st.flip_by_tag();
+    }
+}
+
 /// The explorer's views, the Legacy Viewer's "List view", "Gallery view"
 /// and "Combination view" of its single folder mode
 /// (menu_inventory_view_default.xml), and the tiles' sizes.
-fn view_button(ui: &mut egui::Ui, p: &Palette, prefs: &mut InventoryPreferences, folder: Uuid) {
+fn view_button(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, prefs: &mut InventoryPreferences) {
+    let folder = st.browse;
     use super::super::groups::GroupBy;
     use super::super::view::ExplorerView;
     let views = [
@@ -111,6 +122,8 @@ fn view_button(ui: &mut egui::Ui, p: &Palette, prefs: &mut InventoryPreferences,
             aurora_i18n::tr!("inventory-view-per-folder"),
             &mut prefs.view_per_folder,
         );
+        menu::separator(ui, p);
+        by_tag_row(ui, p, st);
         menu::separator(ui, p);
         // the Details list's groups (Explorer's Group by)
         menu::section(ui, p, aurora_i18n::tr!("inventory-group-by"));
@@ -347,6 +360,11 @@ fn sort_menu(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, prefs: &mut I
         }
         menu::separator(ui, p);
     }
+    // (the wider layouts have it in their "View" menu)
+    if layout == Layout::Compact {
+        by_tag_row(ui, p, st);
+        menu::separator(ui, p);
+    }
     menu::submenu(ui, p, "search", aurora_i18n::tr!("inventory-search-in"), true, |ui| {
         for (field, label) in [
             (SearchField::Name, aurora_i18n::tr!("common-name")),
@@ -561,7 +579,7 @@ pub(super) fn explorer_row(
             }
             details_button(ui, p, prefs, layout);
             rights::button(ui, p, &mut prefs.rights, BAR);
-            view_button(ui, p, prefs, st.browse);
+            view_button(ui, p, st, prefs);
             let columns = tool_button(ui, p, "layout-columns", aurora_i18n::tr!("inventory-columns"), false);
             menu::dropdown(&columns, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                 super::columns::options(ui, p, &mut prefs.explorer, &mut prefs.rights, &st.column_fit, layout);
@@ -589,7 +607,7 @@ pub(super) fn explorer_row(
             }
             details_button(ui, p, prefs, layout);
             rights::button(ui, p, &mut prefs.rights, BAR);
-            view_button(ui, p, prefs, st.browse);
+            view_button(ui, p, st, prefs);
             let columns = tool_button(ui, p, "layout-columns", aurora_i18n::tr!("inventory-columns"), false);
             menu::dropdown(&columns, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                 super::columns::options(ui, p, &mut prefs.explorer, &mut prefs.rights, &st.column_fit, layout);
@@ -999,7 +1017,7 @@ pub(super) fn status_bar(ui: &mut egui::Ui, p: &Palette, st: &InventoryUi, explo
             tree::status_text(ui, &text, color).on_hover_text(text);
         }
         None => {
-            let listed = if explore { st.flat.order.len() } else { st.result_tree.order.len() };
+            let listed = if explore { st.flat.order.len() } else { st.listed_count() };
             let text = aurora_i18n::tr!(
                 "inventory-status-counts",
                 count = listed,

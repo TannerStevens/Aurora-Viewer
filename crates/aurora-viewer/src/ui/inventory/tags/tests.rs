@@ -596,7 +596,8 @@ fn browsing(inv: &Inventory, tag: &str) -> InventoryUi {
 fn listed(inv: &Inventory, st: &mut InventoryUi) -> Vec<u128> {
     let facts = Facts::default();
     let prefs = InventoryPreferences::default();
-    st.view.search(
+    let mut view = std::mem::take(&mut st.view);
+    view.search(
         inv,
         inv.root,
         &st.search,
@@ -604,11 +605,12 @@ fn listed(inv: &Inventory, st: &mut InventoryUi) -> Vec<u128> {
         &st.filters,
         st.tab,
         st.links_filter,
-        st.tag_view.as_ref(),
+        st.clusters(),
         &facts,
         facts.agent,
         1000,
     );
+    st.view = view;
     let mut ids: Vec<u128> = st.view.results.iter().map(|id| id.as_u128()).collect();
     ids.sort_unstable();
     ids
@@ -770,7 +772,7 @@ fn rows(st: &InventoryUi) -> Vec<String> {
             let text = match row.kind {
                 view::RowKind::Cluster(index) => {
                     let cluster = clusters.get(index).unwrap();
-                    format!("{}{} {}", if row.open { '-' } else { '+' }, cluster.path.leaf(), cluster.count)
+                    format!("{}{} {}", if row.open { '-' } else { '+' }, cluster.label(), cluster.count)
                 }
                 view::RowKind::Entry => row.id.as_u128().to_string(),
                 view::RowKind::Proxy(_) => format!("*{}", row.id.as_u128()),
@@ -792,6 +794,15 @@ fn list(inv: &Inventory, st: &mut InventoryUi) {
 fn assign(inv: &mut Inventory, items: &[u128], tag: &str) {
     let items = items.iter().filter_map(|n| tags::snapshot(inv, id(*n))).collect();
     inv.tags.apply(Change::Assign { items, tag: path(tag) }).unwrap();
+}
+
+/// A click on the header of a tag, "" for the results without one.
+fn toggle(st: &mut InventoryUi, tag: &str) {
+    let clusters = st.view.clusters.as_ref().expect("listed under tags");
+    let index = (0..)
+        .map_while(|index| clusters.get(index))
+        .position(|cluster| cluster.key() == tag);
+    st.toggle_cluster(index.unwrap_or_else(|| panic!("{tag} is listed")) as u32);
 }
 
 /// A few items named so that they sort by number, tagged under `a`.
@@ -867,11 +878,11 @@ fn closing_a_cluster_moves_an_items_place_to_the_next_one_in_sight() {
     st.selection = [11, 13].map(id).into();
     st.selected = Some(id(13));
     st.anchor = Some(id(13));
-    st.toggle_cluster(&path("a.b.deep"));
+    toggle(&mut st, "a.b.deep");
     assert_eq!(rows(&st)[..4], ["-b 3", " +deep 2", " 11", " 12"]);
     assert_eq!(st.selection, HashSet::from([id(11)]), "13 has no row left");
     assert_eq!((st.selected, st.anchor), (None, None));
-    st.toggle_cluster(&path("a.b"));
+    toggle(&mut st, "a.b");
     assert_eq!(rows(&st), ["+b 3", "-c 2", " 12", " 14", "11", "15"]);
     assert_eq!(st.selection, HashSet::from([id(11)]));
 
@@ -898,7 +909,7 @@ fn closing_a_cluster_moves_an_items_place_to_the_next_one_in_sight() {
 #[test]
 fn a_closed_cluster_follows_a_rename_and_another_tag_starts_at_the_top() {
     let (mut inv, mut st) = clustered();
-    st.toggle_cluster(&path("a.b"));
+    toggle(&mut st, "a.b");
     st.scroll_restore = None;
     inv.tags
         .apply(Change::Rename {
@@ -1001,4 +1012,150 @@ fn the_editor_shows_the_items_of_a_tag() {
     }
     assert_eq!(window.st.tag_view, Some(path("animation")));
     assert!(window.st.tag_editor.is_some(), "the window stays");
+}
+
+/// A name search with its results under their tags.
+fn grouped() -> (Inventory, InventoryUi) {
+    let (mut inv, _) = clustered();
+    inv.created_folders(vec![aurora_net::inventory::InvFolder {
+        id: id(2),
+        parent: id(1),
+        name: "item folder".into(),
+        ..Default::default()
+    }]);
+    let mut st = InventoryUi {
+        search: "item".into(),
+        by_tag: true,
+        ..Default::default()
+    };
+    list(&inv, &mut st);
+    (inv, st)
+}
+
+#[test]
+fn results_under_their_tags_start_closed_with_the_untagged_last() {
+    let (inv, mut st) = grouped();
+    let untagged = aurora_i18n::tr!("inventory-tags-untagged");
+    let last = format!("+{untagged} 4");
+    assert_eq!(rows(&st), ["+a 5", "+z 1", &last]);
+    assert!(order(&st).is_empty());
+    assert_eq!(st.view.results.len(), 10, "each item once, and no folder");
+    assert!(st.view.lists(&inv, inv.root, id(17)) && !st.view.lists(&inv, inv.root, id(2)));
+
+    toggle(&mut st, "a");
+    assert_eq!(rows(&st), ["-a 5", " +b 3", " +c 2", " 11", " 15", "+z 1", &last]);
+    toggle(&mut st, "");
+    assert_eq!(rows(&st)[6..], [format!("-{untagged} 4").as_str(), " 10", " 17", " 18", " 19"]);
+    // the search narrows them, and what is open stays so
+    st.search = "item 1+9".into();
+    list(&inv, &mut st);
+    assert_eq!(rows(&st), [format!("-{untagged} 1").as_str(), " 19"]);
+    st.search = "item".into();
+    list(&inv, &mut st);
+    assert_eq!(rows(&st)[0], "-a 5");
+
+    // a reveal opens the way to an item, Expand all everything
+    st.reveal = Some(id(13));
+    list(&inv, &mut st);
+    assert_eq!(rows(&st)[..5], ["-a 5", " -b 3", "  -deep 2", "   11", "   13"]);
+    st.reveal = None;
+    st.expand_all = Some(false);
+    list(&inv, &mut st);
+    assert_eq!(st.result_tree.rows.len(), 3);
+    st.expand_all = Some(true);
+    list(&inv, &mut st);
+    assert_eq!(order(&st).len(), 10);
+}
+
+#[test]
+fn grouping_and_browsing_a_tag_keep_their_own_closed_tags() {
+    let (mut inv, mut st) = grouped();
+    toggle(&mut st, "a");
+    toggle(&mut st, "a.b");
+    // browsing: open by default, whatever the groups are
+    st.search.clear();
+    st.tag_view = Some(path("a"));
+    assert!(!st.groupable() && !st.grouped());
+    list(&inv, &mut st);
+    assert_eq!(rows(&st)[..2], ["-b 3", " -deep 2"]);
+    toggle(&mut st, "a.b");
+    st.tag_view = None;
+    st.search = "item".into();
+    list(&inv, &mut st);
+    assert_eq!(rows(&st)[..3], ["-a 5", " -b 3", "  +deep 2"]);
+    // the groups open follow a rename, and a change of the tags shows
+    inv.tags
+        .apply(Change::Rename {
+            tag: path("a"),
+            to: path("n"),
+        })
+        .unwrap();
+    st.rename_tag(&path("a"), &path("n"));
+    assign(&mut inv, &[17], "z");
+    list(&inv, &mut st);
+    assert_eq!(rows(&st)[..3], ["-n 5", " -b 3", "  +deep 2"]);
+    assert!(rows(&st).contains(&"+z 2".to_owned()));
+}
+
+#[test]
+fn grouping_stays_on_for_its_tab_and_only_touches_results() {
+    let (mut inv, mut st) = grouped();
+    assert!(st.clustered() && !st.takes_drops());
+    // a folder browsed is as if it were off
+    st.search.clear();
+    assert!(st.by_tag && !st.groupable() && !st.clustered() && st.clusters().is_none());
+    assert!(st.takes_drops());
+    // each tab has its own
+    st.switch_filter_tab(2);
+    assert!(!st.by_tag && !st.clustered());
+    st.switch_filter_tab(0);
+    st.search = "item".into();
+    list(&inv, &mut st);
+    assert!(st.grouped() && st.view.clusters.is_some(), "the next search is grouped");
+    // nothing to group by: the folders again, then back with the tags
+    st.leave_lost_tags(&inv.tags, false);
+    assert!(!st.groupable() && !st.grouped());
+    list(&inv, &mut st);
+    assert!(st.view.clusters.is_none());
+    st.leave_lost_tags(&Tags::memory(), true);
+    assert!(!st.groupable());
+    st.leave_lost_tags(&inv.tags, true);
+    assert!(st.grouped());
+    // a link is listed under the tags of its item
+    let link = InvItem {
+        id: id(30),
+        parent: id(1),
+        name: "item link".into(),
+        asset_type: 24,
+        asset_id: id(16),
+        ..Default::default()
+    };
+    inv.add_items(vec![link]);
+    list(&inv, &mut st);
+    assert!(rows(&st).contains(&"+z 2".to_owned()));
+}
+
+#[test]
+fn turning_the_groups_on_opens_the_one_of_the_selected_item() {
+    let (inv, mut st) = grouped();
+    st.flip_by_tag();
+    list(&inv, &mut st);
+    assert!(st.view.clusters.is_none());
+    st.reveal = None;
+    st.selection = [10, 13, 14].map(id).into();
+    st.selected = Some(id(13));
+    st.flip_by_tag();
+    list(&inv, &mut st);
+    assert_eq!(rows(&st)[..5], ["-a 5", " -b 3", "  -deep 2", "   11", "   13"]);
+    assert_eq!(st.selection, HashSet::from([id(13)]), "the others are hidden");
+    assert_eq!((st.listed_count(), order(&st).len()), (10, 4), "the closed tags count too");
+
+    // a folder has no place there
+    st.flip_by_tag();
+    list(&inv, &mut st);
+    st.reveal = None;
+    st.selection = HashSet::from([id(2)]);
+    st.selected = Some(id(2));
+    st.flip_by_tag();
+    assert!(st.selection.is_empty() && st.selected.is_none() && st.reveal.is_none());
 }

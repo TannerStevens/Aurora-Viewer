@@ -235,6 +235,22 @@ fn filter_actions(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     if underlined_button(ui, p, aurora_i18n::tr!("common-preferences"), st.preferences_open).clicked() {
         widgets::flip_floater(ui.ctx(), &format!("inventory_preferences_{}", st.ui_id), &mut st.preferences_open);
     }
+    // (Aurora's own; lit while it acts on the list)
+    let clickable = st.groupable();
+    let by_tag = ui
+        .add_enabled_ui(clickable, |ui| {
+            underlined_button(
+                ui,
+                p,
+                aurora_i18n::tr!("inventory-group-by-tag-short"),
+                st.by_tag || st.tag_view.is_some(),
+            )
+        })
+        .inner
+        .on_hover_text(aurora_i18n::tr!("inventory-group-by-tag"));
+    if by_tag.clicked() {
+        st.flip_by_tag();
+    }
     // LLPanelMainInventory::toggleViewMode hides `collapse_expand_buttons`
     // in single folder mode: its list opens no folder in place.
     if st.single_folder.is_none() {

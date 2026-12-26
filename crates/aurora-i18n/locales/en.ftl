@@ -1551,6 +1551,8 @@ inventory-view-combination = Combination view
 inventory-view-compact = Compact view
 inventory-view-tiles = Tiles view
 inventory-view-per-folder = Remember each folder’s view
+inventory-group-by-tag = Group results by tag
+inventory-group-by-tag-short = By tag
 inventory-group-by = Group by
 inventory-group-none = None
 inventory-group-folders = Folders
@@ -16584,6 +16586,7 @@ inventory-tags-merge-confirm = { $count ->
    *[other] “{ $into }” already exists. Merge “{ $tag }” into it? { $count } items move to it.
 }
 inventory-tags-merge = Merge
+inventory-tags-untagged = Untagged
 inventory-tags-private = Tags stay on this computer. Nobody else sees them.
 inventory-tags-loading = Loading your tags…
 inventory-tags-read-only = Your tags can be seen but not changed: their file was saved by a newer version of Aurora, or cannot be written.

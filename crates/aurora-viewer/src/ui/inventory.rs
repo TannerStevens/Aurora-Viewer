@@ -617,7 +617,7 @@ struct PendingSelect {
     id: Uuid,
     selected: Option<Uuid>,
     selection: HashSet<Uuid>,
-    view: (usize, String, view::Filters, Option<TagPath>),
+    view: (usize, String, view::Filters, Option<TagPath>, bool),
     /// The text the explorer's folder filter applies (`aurora::filter`).
     folder_filter: String,
     /// `InventoryUi::view_changes` then: the changes of the view the
@@ -648,7 +648,7 @@ impl PendingSelect {
             id,
             selected: st.selected,
             selection: st.selection.clone(),
-            view: (st.tab, st.search.clone(), st.filters.clone(), st.tag_view.clone()),
+            view: (st.tab, st.search.clone(), st.filters.clone(), st.tag_view.clone(), st.by_tag),
             folder_filter: st.folder_filter.clone().unwrap_or_default(),
             view_changes: st.view_changes,
             browse: st.browse,
@@ -666,6 +666,7 @@ impl PendingSelect {
             || self.view.1 != st.search
             || self.view.2 != st.filters
             || self.view.3 != st.tag_view
+            || self.view.4 != st.by_tag
             || self.folder_filter != st.folder_filter.as_deref().unwrap_or_default()
             || self.view_changes != st.view_changes
             || self.browse != st.browse
@@ -995,6 +996,7 @@ struct TabFilters {
     similar: bool,
     links_filter: Option<Uuid>,
     tag_view: Option<TagPath>,
+    by_tag: bool,
 }
 /// A search on the Recent tab, as `LLSaveFolderState` keeps it: the folders
 /// closed before it started, and those it has already opened.
@@ -1219,8 +1221,16 @@ pub struct InventoryUi {
     /// or under it, the other filters still on. Never with the advanced
     /// search or Find links.
     tag_view: Option<TagPath>,
-    /// The one the result tree listed last: another starts at its top.
+    /// The one the result tree listed last, or whether it listed them all
+    /// (`grouped`): another starts at its top.
     tag_shown: Option<TagPath>,
+    grouped_shown: bool,
+    /// The results are listed under their tags, whatever is searched. It
+    /// stays on for its tab until it is turned off, and does nothing while
+    /// the list is not one of results.
+    by_tag: bool,
+    /// There is no tag to group by, or the tags are turned off.
+    no_tags: bool,
     pub windows: Vec<InventoryWindow>,
     pub thumbnail: thumbnail::ThumbnailUi,
     hover: hover::State,
@@ -2374,6 +2384,7 @@ impl InventoryUi {
         }
         let here = aurora::Place::of(self);
         self.history.leave_tags(lost, here);
+        self.no_tags = !enabled || tags.roots().is_empty();
         self.tabs.leave_tags(lost);
         for window in &mut self.windows {
             window.state.leave_lost_tags(tags, enabled);
@@ -2399,6 +2410,7 @@ impl InventoryUi {
         std::mem::swap(&mut self.similar, &mut next.similar);
         std::mem::swap(&mut self.links_filter, &mut next.links_filter);
         std::mem::swap(&mut self.tag_view, &mut next.tag_view);
+        std::mem::swap(&mut self.by_tag, &mut next.by_tag);
         self.tab_filters[self.tab.min(4)] = next;
         self.tab = tab;
         self.fetch_generation = None;
@@ -2415,6 +2427,56 @@ impl InventoryUi {
             || self.links_filter.is_some()
             || self.tag_view.is_some()
             || self.tab >= RECEIVED_TAB
+    }
+
+    /// Whether the results can be put under their tags: they are results,
+    /// and not under the tag browsed already.
+    fn groupable(&self) -> bool {
+        !self.no_tags && self.tag_view.is_none() && self.result_view()
+    }
+
+    /// All the results are listed under their tags.
+    fn grouped(&self) -> bool {
+        self.by_tag && self.groupable()
+    }
+
+    /// Lists the results under their tags, or under their folders again.
+    fn flip_by_tag(&mut self) {
+        self.by_tag = !self.by_tag;
+        self.view_changed();
+        if self.by_tag {
+            // the tags start closed: the one of the selected item opens, and
+            // what would be hidden is no longer selected
+            let kept = self
+                .selected
+                .filter(|id| self.view.results.contains(id) && !self.view.is_folder(*id));
+            self.selection = kept.into_iter().collect();
+            self.selected = kept;
+            self.anchor = kept;
+        }
+        self.reveal = self.selected;
+    }
+
+    /// The items the list shows: under tags, those of the closed ones too.
+    fn listed_count(&self) -> usize {
+        if self.clustered() {
+            self.view.results.len()
+        } else {
+            self.result_tree.order.len()
+        }
+    }
+
+    /// How the results are listed under tags, when they are.
+    fn clusters(&self) -> Option<view::Clusters<'_>> {
+        match &self.tag_view {
+            Some(tag) => Some(view::Clusters::Of(tag)),
+            None => self.grouped().then_some(view::Clusters::All),
+        }
+    }
+
+    /// The rows are under tags, not under folders.
+    fn clustered(&self) -> bool {
+        self.clusters().is_some()
     }
 
     /// The list shows one folder flat, the Legacy Viewer's single folder
@@ -2435,9 +2497,10 @@ impl InventoryUi {
 
     /// Opens or closes a tag's cluster. The items left with no row are
     /// deselected; those still under another tag stay.
-    fn toggle_cluster(&mut self, path: &TagPath) {
+    fn toggle_cluster(&mut self, index: u32) {
+        let Some(clusters) = &self.view.clusters else { return };
         let before = std::mem::take(&mut self.result_tree.order);
-        self.result_tree.toggle_tag(path);
+        self.result_tree.toggle_cluster(clusters, index);
         self.result_tree.refresh(&self.view);
         self.result_width = 0.0;
         self.deselect_hidden(&before);
@@ -2453,11 +2516,7 @@ impl InventoryUi {
         let view::RowKind::Cluster(index) = tree.rows[header].kind else {
             return;
         };
-        let cluster = self.view.clusters.as_ref().and_then(|clusters| clusters.get(index));
-        let Some(path) = cluster.map(|cluster| cluster.path.clone()) else {
-            return;
-        };
-        self.toggle_cluster(&path);
+        self.toggle_cluster(index);
         if self.selection.contains(&id) {
             return;
         }
@@ -2472,10 +2531,10 @@ impl InventoryUi {
         self.keyboard_selection = true;
     }
 
-    /// Whether the lists take what is dropped on them: not a tag browsed,
-    /// whose rows are in many folders.
+    /// Whether the lists take what is dropped on them: not under tags, where
+    /// the rows are in many folders.
     fn takes_drops(&self) -> bool {
-        self.tag_view.is_none()
+        !self.clustered()
     }
 
     /// Deselects what the result tree listed `before` and no longer does.
@@ -3137,7 +3196,8 @@ fn folder_window_contents(
         load_tree(inv, root, st);
     }
     if filtered {
-        st.view.search(
+        let mut view = std::mem::take(&mut st.view);
+        view.search(
             inv,
             root,
             &q,
@@ -3145,11 +3205,12 @@ fn folder_window_contents(
             &st.filters,
             0,
             st.links_filter,
-            st.tag_view.as_ref(),
+            st.clusters(),
             facts,
             facts.agent,
             view::now(),
         );
+        st.view = view;
     }
     let list_h = list_height(ui);
     let zone = egui::Frame::new().fill(p.field).show(ui, |ui| {
@@ -3178,14 +3239,15 @@ fn prepare_result_tree(st: &mut InventoryUi, inv: &Inventory, root: Uuid) {
         st.result_tree.set_all(&st.view, root, st.tab, open);
         if !open {
             st.scroll_restore = Some(rows::top_after_collapse(st));
-            if st.tag_view.is_some() {
+            if st.clustered() {
                 collapsed.clone_from(&st.result_tree.order);
             }
         }
     }
     // Another tag, or none any more: from the top.
-    if st.tag_shown != st.tag_view {
+    if st.tag_shown != st.tag_view || st.grouped_shown != st.grouped() {
         st.tag_shown.clone_from(&st.tag_view);
+        st.grouped_shown = st.grouped();
         st.scroll_restore = Some(rows::top_after_collapse(st));
     }
     // "Copy to inventory"'s waiting folder opens its path only once the
@@ -3603,8 +3665,7 @@ fn search_rows(
                 })
                 .inner;
             if clicked {
-                let path = cluster.path.clone();
-                st.toggle_cluster(&path);
+                st.toggle_cluster(index);
             }
             continue;
         }
@@ -3630,7 +3691,7 @@ fn search_rows(
         let salt = match row.kind {
             view::RowKind::Proxy(index) => {
                 let cluster = st.view.clusters.as_ref().and_then(|clusters| clusters.get(index));
-                Some(("inventory_proxy", cluster.map(|cluster| cluster.path.as_str().to_owned()), row.id))
+                Some(("inventory_proxy", cluster.map(|cluster| cluster.key().to_owned()), row.id))
             }
             _ => None,
         };
@@ -3942,7 +4003,8 @@ fn list_scope(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPrefer
         load_tree(inv, root, st);
     } else if filtered {
         request_search(inv, root, st, prefs);
-        st.view.search(
+        let mut view = std::mem::take(&mut st.view);
+        view.search(
             inv,
             root,
             &st.search,
@@ -3950,11 +4012,12 @@ fn list_scope(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPrefer
             &st.filters,
             st.tab,
             st.links_filter,
-            st.tag_view.as_ref(),
+            st.clusters(),
             facts,
             facts.agent,
             view::now(),
         );
+        st.view = view;
     }
     (root, filtered)
 }

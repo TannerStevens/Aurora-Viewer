@@ -284,9 +284,9 @@ pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explo
         let Some(mut to) = moved(here.unwrap_or(0), order.len(), page, step) else {
             continue;
         };
-        // a page is of rows: a tag browsed has some that are no entry
+        // a page is of rows: a list under tags has some that are no entry
         if matches!(step, Move::PageUp | Move::PageDown)
-            && st.tag_view.is_some()
+            && st.clustered()
             && let Some(id) = here.and_then(|at| st.result_tree.page(order[at], page, step == Move::PageDown))
             && let Some(at) = order.iter().position(|row| *row == id)
         {

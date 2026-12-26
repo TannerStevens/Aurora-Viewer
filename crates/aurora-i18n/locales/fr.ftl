@@ -1557,6 +1557,8 @@ inventory-view-combination = Vue combinée
 inventory-view-compact = Vue compacte
 inventory-view-tiles = Vue en mosaïque
 inventory-view-per-folder = Retenir la vue de chaque dossier
+inventory-group-by-tag = Regrouper les résultats par étiquette
+inventory-group-by-tag-short = Par étiquette
 inventory-group-by = Regrouper par
 inventory-group-none = Aucun
 inventory-group-folders = Dossiers
@@ -16601,6 +16603,7 @@ inventory-tags-merge-confirm = { $count ->
    *[other] « { $into } » existe déjà. Y fusionner « { $tag } » ? { $count } éléments y passent.
 }
 inventory-tags-merge = Fusionner
+inventory-tags-untagged = Sans étiquette
 inventory-tags-private = Les étiquettes restent sur cet ordinateur. Personne d’autre ne les voit.
 inventory-tags-loading = Chargement de vos étiquettes…
 inventory-tags-read-only = Vos étiquettes sont visibles mais pas modifiables : leur fichier vient d’une version plus récente d’Aurora, ou ne peut pas être écrit.

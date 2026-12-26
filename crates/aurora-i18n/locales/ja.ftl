@@ -1497,6 +1497,8 @@ inventory-view-combination = 複合表示
 inventory-view-compact = コンパクト表示
 inventory-view-tiles = タイル表示
 inventory-view-per-folder = フォルダーごとに表示を記憶
+inventory-group-by-tag = 結果をタグでグループ化
+inventory-group-by-tag-short = タグ別
 inventory-group-by = グループ化
 inventory-group-none = なし
 inventory-group-folders = フォルダー
@@ -16349,6 +16351,7 @@ inventory-tags-merge-confirm = { $count ->
    *[other] 「{ $into }」は既にあります。「{ $tag }」を統合しますか？{ $count }個のアイテムが移ります。
 }
 inventory-tags-merge = 統合
+inventory-tags-untagged = タグなしのアイテム
 inventory-tags-private = タグはこのコンピュータにだけ保存されます。ほかの人には表示されません。
 inventory-tags-loading = タグを読み込み中…
 inventory-tags-read-only = タグは表示できますが、変更できません。ファイルが新しいバージョンのAuroraで保存されたか、書き込めません。

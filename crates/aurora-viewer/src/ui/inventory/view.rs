@@ -1035,6 +1035,8 @@ struct Query {
     target: Option<Uuid>,
     /// The tag browsed (`InventoryUi::tag_view`).
     tag: Option<TagPath>,
+    /// Every result under its tags (`Clusters::All`).
+    grouped: bool,
     agent: Uuid,
     cutoff: i64,
     worn: HashSet<Uuid>,
@@ -1775,12 +1777,17 @@ impl ViewCache {
         filters: &Filters,
         tab: usize,
         target: Option<Uuid>,
-        tag: Option<&TagPath>,
+        clusters: Option<Clusters<'_>>,
         facts: &Facts,
         agent: Uuid,
         time: i64,
     ) {
         self.prepare(inv, prefs.sort_for(tab));
+        let grouped = clusters == Some(Clusters::All);
+        let tag = match clusters {
+            Some(Clusters::Of(tag)) => Some(tag),
+            _ => None,
+        };
         let age = if tab == 2 && filters.age == Age::Any {
             Age::SinceLogout
         } else {
@@ -1828,7 +1835,7 @@ impl ViewCache {
         };
         let uses_tags = smart.is_some_and(|q| q.uses_tags());
         let query = Query {
-            tags_revision: if uses_tags || tag.is_some() { inv.tags.revision() } else { 0 },
+            tags_revision: if uses_tags || clusters.is_some() { inv.tags.revision() } else { 0 },
             root,
             text,
             field: prefs.search_field,
@@ -1840,6 +1847,7 @@ impl ViewCache {
             flat_favorites: tab == 4 && !prefs.favorites_show_parent_folders,
             target,
             tag: tag.cloned(),
+            grouped,
             agent,
             cutoff,
             worn,
@@ -1936,7 +1944,8 @@ impl ViewCache {
                     return false;
                 }
                 if e.folder {
-                    if query.target.is_some() || browsed.is_some() {
+                    // (a folder has no tags to list it under)
+                    if query.target.is_some() || browsed.is_some() || query.grouped {
                         return false;
                     }
                     // A folder filter must not reintroduce ordinary parents
@@ -2088,9 +2097,12 @@ impl ViewCache {
             })
             .map(|e| e.id)
             .collect();
-        if let (Some(path), Some(browsed)) = (tag, &browsed) {
+        if clusters.is_some() {
             // The items under their tags, not under their folders.
-            self.clusters = Some(Clustered::new(inv, path, browsed, &self.results));
+            self.clusters = Some(match (tag, &browsed) {
+                (Some(path), Some(browsed)) => Clustered::new(inv, path, browsed, &self.results),
+                _ => Clustered::all(inv, &self.results),
+            });
             self.holding = None;
             self.result_children.clear();
             self.revision = self.revision.wrapping_add(1);
@@ -2197,6 +2209,10 @@ impl ViewCache {
     /// Whether the result tree lists `id`: under its parent, or at the top
     /// (`root`, where Favorites' flat list and Received Items put theirs),
     /// or under a tag browsed.
+    pub fn is_folder(&self, id: Uuid) -> bool {
+        self.folders.contains(&id)
+    }
+
     pub fn lists(&self, inv: &Inventory, root: Uuid, id: Uuid) -> bool {
         if self.clusters.is_some() {
             return self.results.contains(&id);
@@ -2206,9 +2222,19 @@ impl ViewCache {
     }
 }
 
+/// Lists the results under their tags instead of their folders.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Clusters<'a> {
+    /// The items tagged so or under it: the tag browsed.
+    Of(&'a TagPath),
+    /// All the results, under every tag they have.
+    All,
+}
+
 /// A tag under the one browsed, with the results it holds.
 pub struct Cluster {
-    pub path: TagPath,
+    /// None for the results without a tag (`Clustered::all`).
+    pub path: Option<TagPath>,
     pub depth: usize,
     /// The results tagged exactly so, in the list's order.
     items: Vec<Uuid>,
@@ -2218,11 +2244,27 @@ pub struct Cluster {
     pub count: usize,
 }
 
+impl Cluster {
+    /// Its header: the last segment of the tag.
+    pub fn label(&self) -> &str {
+        match &self.path {
+            Some(path) => path.leaf(),
+            None => aurora_i18n::tr!("inventory-tags-untagged"),
+        }
+    }
+
+    /// What tells it from the others from one frame to the next.
+    pub fn key(&self) -> &str {
+        self.path.as_ref().map_or("", TagPath::as_str)
+    }
+}
+
 /// The results of a tag browsed: a cluster for each tag under it, tags
 /// inside tags, those with no result left out. An item is in the cluster of
 /// every tag it has. Aurora's own, no Legacy Viewer source.
 pub struct Clustered {
-    tag: TagPath,
+    /// None: every tag, then the results without one.
+    tag: Option<TagPath>,
     /// A tag before the ones under it.
     list: Vec<Cluster>,
     top: Vec<u32>,
@@ -2231,6 +2273,42 @@ pub struct Clustered {
 }
 
 impl Clustered {
+    fn all(inv: &Inventory, results: &[Uuid]) -> Self {
+        let mut items: HashMap<TagId, Vec<Uuid>> = HashMap::new();
+        let mut untagged = Vec::new();
+        for id in results {
+            let tags = tags::subject(inv, *id).map_or(&[][..], |subject| inv.tags.of(subject));
+            if tags.is_empty() {
+                untagged.push(*id);
+            }
+            for tag in tags {
+                items.entry(*tag).or_default().push(*id);
+            }
+        }
+        let mut clustered = Clustered {
+            tag: None,
+            list: Vec::new(),
+            top: Vec::new(),
+            own: Vec::new(),
+        };
+        for root in inv.tags.roots() {
+            if let Some((index, _)) = clustered.add(inv, *root, 0, &mut items) {
+                clustered.top.push(index);
+            }
+        }
+        if !untagged.is_empty() {
+            clustered.top.push(clustered.list.len() as u32);
+            clustered.list.push(Cluster {
+                path: None,
+                depth: 0,
+                count: untagged.len(),
+                items: untagged,
+                children: Vec::new(),
+            });
+        }
+        clustered
+    }
+
     fn new(inv: &Inventory, tag: &TagPath, browsed: &HashSet<TagId>, results: &[Uuid]) -> Self {
         let mut items: HashMap<TagId, Vec<Uuid>> = HashMap::new();
         for id in results {
@@ -2240,7 +2318,7 @@ impl Clustered {
             }
         }
         let mut clustered = Clustered {
-            tag: tag.clone(),
+            tag: Some(tag.clone()),
             list: Vec::new(),
             top: Vec::new(),
             own: Vec::new(),
@@ -2261,7 +2339,7 @@ impl Clustered {
     fn add(&mut self, inv: &Inventory, tag: TagId, depth: usize, items: &mut HashMap<TagId, Vec<Uuid>>) -> Option<(u32, HashSet<Uuid>)> {
         let index = self.list.len();
         self.list.push(Cluster {
-            path: inv.tags.path(tag).clone(),
+            path: Some(inv.tags.path(tag).clone()),
             depth,
             items: items.remove(&tag).unwrap_or_default(),
             children: Vec::new(),
@@ -2335,6 +2413,10 @@ pub struct TreeState {
     hollow_closed: [HashSet<Uuid>; 5],
     /// The tags whose cluster is closed, on every tab.
     closed_tags: HashSet<TagPath>,
+    /// Those that are open when all the results are under their tags: there
+    /// they start closed, for the user to open the one looked for. None is
+    /// the results without a tag.
+    opened: HashSet<Option<TagPath>>,
     /// What `prepare` listed last (`refresh`).
     listed: (Uuid, usize, bool),
     pub rows: Vec<TreeRow>,
@@ -2401,7 +2483,7 @@ impl TreeState {
             match step {
                 Step::Tag(index) => {
                     let Some(cluster) = clusters.get(index) else { continue };
-                    let open = !self.closed_tags.contains(&cluster.path);
+                    let open = self.shows(clusters, cluster);
                     self.rows.push(TreeRow {
                         kind: RowKind::Cluster(index),
                         id: Uuid::nil(),
@@ -2449,11 +2531,38 @@ impl TreeState {
         self.prepare(view, root, tab, show_root);
     }
 
-    pub fn toggle_tag(&mut self, path: &TagPath) {
-        if !self.closed_tags.remove(path) {
-            self.closed_tags.insert(path.clone());
+    /// Whether `cluster`, of `clusters`, is open.
+    fn shows(&self, clusters: &Clustered, cluster: &Cluster) -> bool {
+        match &cluster.path {
+            Some(path) if clusters.tag.is_some() => !self.closed_tags.contains(path),
+            path => self.opened.contains(path),
+        }
+    }
+
+    fn set_shown(&mut self, clusters: &Clustered, path: Option<&TagPath>, open: bool) {
+        match path {
+            Some(path) if clusters.tag.is_some() => {
+                if open {
+                    self.closed_tags.remove(path);
+                } else {
+                    self.closed_tags.insert(path.clone());
+                }
+            }
+            path => {
+                if open {
+                    self.opened.insert(path.cloned());
+                } else {
+                    self.opened.remove(&path.cloned());
+                }
+            }
         }
         self.key = None;
+    }
+
+    pub fn toggle_cluster(&mut self, clusters: &Clustered, index: u32) {
+        if let Some(cluster) = clusters.get(index) {
+            self.set_shown(clusters, cluster.path.as_ref(), !self.shows(clusters, cluster));
+        }
     }
 
     /// The closed clusters follow a renamed tag.
@@ -2461,6 +2570,10 @@ impl TreeState {
         self.closed_tags = std::mem::take(&mut self.closed_tags)
             .into_iter()
             .map(|path| path.renamed(from, to).unwrap_or(path))
+            .collect();
+        self.opened = std::mem::take(&mut self.opened)
+            .into_iter()
+            .map(|path| path.map(|path| path.renamed(from, to).unwrap_or(path)))
             .collect();
         self.key = None;
     }
@@ -2471,24 +2584,32 @@ impl TreeState {
         if clusters.own.contains(&id) {
             return;
         }
-        // the clusters around a place, the browsed tag left out
-        let around = |cluster: &Cluster| {
-            let root = clusters.tag.clone();
-            std::iter::successors(Some(cluster.path.clone()), TagPath::parent)
-                .take_while(move |path| *path != root)
-                .collect::<Vec<_>>()
+        // the clusters around a place: a tag comes before what is under it,
+        // so the last one above it at each depth
+        let around = |at: usize| {
+            let mut around = vec![at];
+            let mut depth = clusters.list[at].depth;
+            for index in (0..at).rev() {
+                if clusters.list[index].depth < depth {
+                    depth = clusters.list[index].depth;
+                    around.push(index);
+                }
+            }
+            around
         };
         let mut first = None;
-        for cluster in clusters.list.iter().filter(|cluster| cluster.items.contains(&id)) {
-            let around = around(cluster);
-            if !around.iter().any(|path| self.closed_tags.contains(path)) {
+        for at in 0..clusters.list.len() {
+            if !clusters.list[at].items.contains(&id) {
+                continue;
+            }
+            let around = around(at);
+            if around.iter().all(|index| self.shows(clusters, &clusters.list[*index])) {
                 return;
             }
             first.get_or_insert(around);
         }
-        for path in first.into_iter().flatten() {
-            self.closed_tags.remove(&path);
-            self.key = None;
+        for index in first.into_iter().flatten() {
+            self.set_shown(clusters, clusters.list[index].path.as_ref(), true);
         }
     }
 
@@ -2636,11 +2757,7 @@ impl TreeState {
     pub fn set_all(&mut self, view: &ViewCache, root: Uuid, tab: usize, open: bool) {
         if let Some(clusters) = &view.clusters {
             for cluster in &clusters.list {
-                if open {
-                    self.closed_tags.remove(&cluster.path);
-                } else {
-                    self.closed_tags.insert(cluster.path.clone());
-                }
+                self.set_shown(clusters, cluster.path.as_ref(), open);
             }
             self.key = None;
             return;

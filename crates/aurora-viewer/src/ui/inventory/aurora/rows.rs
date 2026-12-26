@@ -880,7 +880,7 @@ pub fn group_header(ui: &mut egui::Ui, p: &Palette, name: &str, count: usize, op
 
 /// The width a cluster's header takes with its whole name.
 pub(in super::super) fn cluster_width(ui: &egui::Ui, p: &Palette, cluster: &Cluster) -> f32 {
-    let name = ui.painter().layout_job(sheet::semibold(ui, cluster.path.leaf(), SMALL, p.ink));
+    let name = ui.painter().layout_job(sheet::semibold(ui, cluster.label(), SMALL, p.ink));
     let count = aurora_i18n::integer(cluster.count as i64);
     let count = ui.painter().layout_no_wrap(count, egui::FontId::proportional(SMALL), p.muted_dim);
     PAD + CARET + 6.0 + name.size().x.ceil() + 8.0 + count.size().x.ceil() + PAD
@@ -895,14 +895,14 @@ pub(in super::super) fn cluster_header(ui: &mut egui::Ui, p: &Palette, cluster: 
     let width = ui.available_width().min(ui.clip_rect().right() - left).max(0.0);
     let (_, rect) = ui.allocate_space(Vec2::new(width, height));
     // by its path: the rows drawn before it change as the list scrolls
-    let id = ui.make_persistent_id(("inventory_tag_cluster", cluster.path.as_str()));
+    let id = ui.make_persistent_id(("inventory_tag_cluster", cluster.key()));
     let response = ui.interact(rect, id, Sense::click());
     #[cfg(test)]
     ui.ctx().data_mut(|data| {
-        let path = cluster.path.as_str().to_owned();
+        let path = cluster.key().to_owned();
         data.insert_temp(egui::Id::unique(("inventory_tag_cluster", path)), rect)
     });
-    section_head(ui, p, rect, response.hovered(), cluster.path.leaf(), cluster.count, open);
+    section_head(ui, p, rect, response.hovered(), cluster.label(), cluster.count, open);
     response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 

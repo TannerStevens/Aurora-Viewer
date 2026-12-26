@@ -1308,6 +1308,7 @@ struct DeleteView {
     search: String,
     filters: view::Filters,
     tag: Option<TagPath>,
+    grouped: bool,
     browse: Uuid,
     scope: Uuid,
     sort: Option<view::Sort>,
@@ -1321,6 +1322,7 @@ impl DeleteView {
             search: st.search.clone(),
             filters: st.filters.clone(),
             tag: st.tag_view.clone(),
+            grouped: st.grouped(),
             browse: st.browse,
             scope: st.scope,
             sort: st.view.selection_sort(),
@@ -1333,6 +1335,7 @@ impl DeleteView {
             && self.search == st.search
             && self.filters == st.filters
             && self.tag == st.tag_view
+            && self.grouped == st.grouped()
             && self.browse == st.browse
             && self.scope == st.scope
             && self.sort == st.view.selection_sort()

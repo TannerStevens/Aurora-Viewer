@@ -322,3 +322,37 @@ fn back_and_forward_go_through_the_tags_browsed() {
         }
     }
 }
+
+/// The results of a search under their tags, at every width, and nothing of
+/// it in a folder.
+#[test]
+fn results_grouped_by_tag_open_by_their_headers() {
+    for width in [420.0, 800.0, WIDE_SIZE] {
+        let mut h = Harness::new(width);
+        crate::world::inventory::demo::seed_tags(&mut h.inv);
+        h.frames(2);
+        h.st.show_original(&h.inv, id(8100));
+        h.frames(4);
+        h.st.by_tag = true;
+        h.frames(3);
+        assert!(h.st.view.clusters.is_none(), "a folder at {width} px is as before");
+        h.row(8100);
+        h.st.selection.clear();
+        h.st.selected = None;
+        h.st.search = "demo".into();
+        h.frames(4);
+        assert!(h.st.result_tree.order.is_empty(), "closed at first");
+        let header = cluster(&h, "demo");
+        h.click(header.center(), Default::default());
+        assert!(h.st.result_tree.row_of(id(8100)).is_some());
+        let at = name(h.row(8100));
+        h.click(at, Default::default());
+        assert_eq!(h.st.selected, Some(id(8100)));
+        // the untagged last
+        cluster(&h, "");
+        h.st.search.clear();
+        h.frames(3);
+        assert!(h.st.by_tag && !h.st.clustered());
+        h.row(8100);
+    }
+}
