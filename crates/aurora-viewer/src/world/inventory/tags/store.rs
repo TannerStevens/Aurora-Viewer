@@ -64,7 +64,8 @@ pub struct Loaded {
 
 pub struct Store {
     pub loaded: Receiver<Loaded>,
-    changes: Option<Sender<Change>>,
+    /// A step whole in each message, so that no write falls inside one.
+    changes: Option<Sender<Vec<Change>>>,
     worker: Option<JoinHandle<()>>,
     /// Closed when the thread ends.
     ended: Receiver<()>,
@@ -101,9 +102,9 @@ impl Store {
         }
     }
 
-    /// Hands a change to the writer; false when its thread is gone.
-    pub fn send(&self, change: Change) -> bool {
-        self.changes.as_ref().is_some_and(|changes| changes.send(change).is_ok())
+    /// Hands a step to the writer; false when its thread is gone.
+    pub fn send(&self, step: Vec<Change>) -> bool {
+        self.changes.as_ref().is_some_and(|changes| changes.send(step).is_ok())
     }
 }
 
@@ -134,7 +135,13 @@ fn turn(path: &Path) -> Arc<parking_lot::Mutex<()>> {
     TURNS.lock().entry(path.to_owned()).or_default().clone()
 }
 
-fn work(path: &Path, mut timing: Timing, mut read: impl FnMut(&Path) -> Published, loaded: &Sender<Loaded>, changes: &Receiver<Change>) {
+fn work(
+    path: &Path,
+    mut timing: Timing,
+    mut read: impl FnMut(&Path) -> Published,
+    loaded: &Sender<Loaded>,
+    changes: &Receiver<Vec<Change>>,
+) {
     let turn = turn(path);
     let _turn = turn.lock();
     let previous = loop {
@@ -168,9 +175,11 @@ fn work(path: &Path, mut timing: Timing, mut read: impl FnMut(&Path) -> Publishe
             Some(at) => changes.recv_timeout(at.saturating_duration_since(Instant::now())),
         };
         match got {
-            Ok(change) => {
-                if index.apply(&change).is_err() {
-                    log::warn!("inventory tags: the writer refused a change the viewer made");
+            Ok(step) => {
+                for change in &step {
+                    if index.apply(change).is_err() {
+                        log::warn!("inventory tags: the writer refused a change the viewer made");
+                    }
                 }
                 let now = Instant::now();
                 if now < *due.get_or_insert(now + timing.debounce) {

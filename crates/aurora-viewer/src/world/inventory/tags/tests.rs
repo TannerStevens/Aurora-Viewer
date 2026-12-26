@@ -381,6 +381,58 @@ fn the_writers_copy_stays_equal_to_the_frames() {
     assert!(undone > 100, "{undone}");
 }
 
+#[test]
+fn a_step_is_whole_or_nothing_and_one_undo() {
+    let mut tags = Tags::memory();
+    assign(&mut tags, &[1, 2], "a.b");
+    assign(&mut tags, &[1], "c");
+    let (before, revision, old) = (text(&tags), tags.revision(), tags.find(&path("a.b")).unwrap());
+    let delete = Change::Delete { tag: path("a") };
+    let give = Change::Assign {
+        items: vec![(id(3), named("3"))],
+        tag: path("new.one"),
+    };
+    let refused = Change::Create { tag: path("c") };
+    let rename = Change::Rename {
+        tag: path("c"),
+        to: path("d"),
+    };
+    let steps = tags.undo.len();
+    assert_eq!(
+        tags.step(
+            vec![delete.clone(), rename.clone(), give.clone(), Change::Create { tag: path("d") }],
+            true
+        ),
+        Err(Refused::Exists)
+    );
+    assert_eq!(text(&tags), before);
+    assert!(tags.revision() > revision, "the tag brought back has another id");
+    assert!(!tags.index.contains(old) && tags.find(&path("a.b")).is_some());
+    assert!(tags.take_renames().is_empty() && tags.undo.len() == steps);
+    // refused at once: nothing to tell
+    let revision = tags.revision();
+    assert_eq!(tags.step(vec![refused, delete.clone()], true), Err(Refused::Exists));
+    assert_eq!(tags.revision(), revision);
+
+    tags.step(vec![delete, rename, give], true).unwrap();
+    assert_eq!(tags.take_renames(), [(path("c"), path("d"))]);
+    assert_eq!(tags.undo.len(), steps + 1);
+    assert!(tags.undo());
+    assert_eq!(text(&tags), before, "one undo for the whole");
+
+    // the viewer's own step is no undo
+    tags.step(
+        vec![Change::Assign {
+            items: vec![(id(9), named("9"))],
+            tag: path("c"),
+        }],
+        false,
+    )
+    .unwrap();
+    assert_eq!(tags.undo.len(), steps);
+    assert_eq!(tags.of(id(9)).len(), 1);
+}
+
 /// The search asks from its parallel pass.
 #[test]
 fn the_tags_are_shared_between_threads() {
@@ -590,6 +642,42 @@ fn a_refused_write_is_tried_again() {
     std::fs::remove_file(folder.0.join("account")).unwrap();
     let now = text(&tags);
     wait(|| std::fs::read_to_string(folder.file()).is_ok_and(|text| text == now));
+}
+
+/// With no wait before a write, the file is written after every message: one
+/// that held a part of a step would show it.
+#[test]
+fn the_file_never_holds_a_part_of_a_step() {
+    let folder = Folder::new();
+    let timing = Timing {
+        debounce: Duration::ZERO,
+        ..soon()
+    };
+    let mut tags = loaded(open_with(&folder.file(), timing, crate::atomic_file::read_published));
+    assign(&mut tags, &[1], "a");
+    let mut last = text(&tags);
+    wait(|| std::fs::read_to_string(folder.file()).is_ok_and(|text| text == last));
+    let (mut from, mut to) = ("a", "b");
+    for _ in 0..20 {
+        let step = vec![
+            Change::Delete { tag: path(from) },
+            Change::Assign {
+                items: vec![(id(1), named("1"))],
+                tag: path(to),
+            },
+        ];
+        tags.step(step, true).unwrap();
+        let now = text(&tags);
+        wait(|| {
+            let Ok(text) = std::fs::read_to_string(folder.file()) else {
+                return false;
+            };
+            assert!(text == last || text == now, "{text}");
+            text == now
+        });
+        last = now;
+        std::mem::swap(&mut from, &mut to);
+    }
 }
 
 #[test]

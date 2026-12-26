@@ -281,12 +281,19 @@ impl Tags {
         }
     }
 
-    /// Makes `change`, whole or not at all. One that changes nothing (a tag
-    /// the items have already) is accepted and is no step to undo.
+    /// Makes `change`, whole or not at all, as one step to undo.
     pub fn apply(&mut self, change: Change) -> Result<(), Refused> {
+        self.step(vec![change], true)
+    }
+
+    /// Makes `changes` in order, all of them or none, as one step to undo;
+    /// without `journal` it is none (what the viewer does on its own, which
+    /// the user's undo would not expect). Changes that change nothing (a tag
+    /// the items have already) are accepted, and are no step.
+    pub fn step(&mut self, changes: Vec<Change>, journal: bool) -> Result<(), Refused> {
         self.editable()?;
-        let inverse = self.make(change)?;
-        if !inverse.is_empty() {
+        let inverse = self.make(changes)?;
+        if journal && !inverse.is_empty() {
             self.undo.push_back(inverse);
             while self.undo.len() > UNDO {
                 self.undo.pop_front();
@@ -295,39 +302,69 @@ impl Tags {
         Ok(())
     }
 
-    /// Makes `change` here and in the writer's copy; the changes that take
-    /// it back.
-    fn make(&mut self, change: Change) -> Result<Vec<Change>, Refused> {
-        let inverse = self.index.apply(&change)?.inverse;
-        if inverse.is_empty() {
-            return Ok(inverse);
+    /// Makes `changes` here, then in the writer's copy; the changes that take
+    /// them back. The writer gets the step in one message, once all of it is
+    /// accepted: the file never holds a part of one.
+    fn make(&mut self, changes: Vec<Change>) -> Result<Vec<Change>, Refused> {
+        let mut made = Vec::with_capacity(changes.len());
+        let mut inverses = Vec::new();
+        for change in changes {
+            match self.index.apply(&change) {
+                Ok(applied) if applied.inverse.is_empty() => {}
+                Ok(applied) => {
+                    inverses.push(applied.inverse);
+                    made.push(change);
+                }
+                Err(refused) => {
+                    self.take_back(inverses);
+                    return Err(refused);
+                }
+            }
+        }
+        if made.is_empty() {
+            return Ok(Vec::new());
         }
         self.revision = next_revision();
-        if let Change::Rename { tag, to } = &change {
-            self.renames.push((tag.clone(), to.clone()));
-        }
+        self.renames.extend(made.iter().filter_map(|change| match change {
+            Change::Rename { tag, to } => Some((tag.clone(), to.clone())),
+            _ => None,
+        }));
         if let Some(store) = &self.store
-            && !store.send(change)
+            && !store.send(made)
         {
             // the writer is gone: no more edits that would be lost
             log::warn!("the inventory tags' writer stopped: they can no longer be edited");
             self.state = State::ReadOnly;
         }
-        Ok(inverse)
+        Ok(inverses.into_iter().rev().flatten().collect())
     }
 
-    /// Takes back the last change; false when there is none.
+    /// Undoes the first changes of a refused step, which the writer never
+    /// saw.
+    fn take_back(&mut self, inverses: Vec<Vec<Change>>) {
+        if inverses.is_empty() {
+            return;
+        }
+        for change in inverses.into_iter().rev().flatten() {
+            // cannot be refused: the tags are as that change left them
+            if let Err(refused) = self.index.apply(&change) {
+                log::warn!("inventory tags: a refused step was not wholly taken back ({refused:?})");
+            }
+        }
+        // (a tag deleted then brought back has another id)
+        self.revision = next_revision();
+    }
+
+    /// Takes back the last step; false when there is none.
     pub fn undo(&mut self) -> bool {
         if self.editable().is_err() {
             return false;
         }
         let Some(step) = self.undo.pop_back() else { return false };
-        for change in step {
-            // cannot be refused: the tags are as that change left them
-            if let Err(refused) = self.make(change) {
-                log::warn!("inventory tags: undo refused ({refused:?})");
-                break;
-            }
+        // cannot be refused: the tags are as the step left them
+        if let Err(refused) = self.make(step) {
+            log::warn!("inventory tags: undo refused ({refused:?})");
+            return false;
         }
         true
     }
