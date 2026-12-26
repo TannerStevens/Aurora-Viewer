@@ -327,10 +327,10 @@ fn a_tag_is_renamed_in_its_row_and_a_refusal_is_said_there() {
     };
     // the text is selected: what is typed replaces it
     start(&mut window, "object.prim");
-    window.write("demo");
+    window.write("object.prim.inside");
     window.key(Key::Enter);
     let rename = window.editor().rename.as_ref().expect("still editing");
-    assert_eq!(rename.error, Some(aurora_i18n::tr!("inventory-tags-error-taken", tag = "demo")));
+    assert_eq!(rename.error.as_deref(), Some(aurora_i18n::tr!("inventory-tags-error-inside")));
     // (selected again)
     window.write("thing.prim");
     window.key(Key::Enter);
@@ -347,6 +347,54 @@ fn a_tag_is_renamed_in_its_row_and_a_refusal_is_said_there() {
     window.focus_field();
     assert!(window.editor().rename.is_none(), "a click elsewhere gives up");
     assert_eq!(tags_of(&window.inv, 8100), ["demo", "thing.prim"]);
+}
+
+#[test]
+fn a_rename_to_a_tag_that_exists_asks_to_merge() {
+    let mut window = Window::new(inventory(), &[8111]);
+    let rename = |window: &mut Window| {
+        window.st.tag_editor.as_mut().unwrap().rename = Some(Rename {
+            from: path("clothing.shirt"),
+            text: "clothing.shirt".into(),
+            focus: true,
+            error: None,
+        });
+        window.frame(Vec::new());
+        window.frame(Vec::new());
+        window.write("demo");
+        window.key(Key::Enter);
+    };
+    let question = aurora_i18n::tr!(
+        "inventory-tags-merge-confirm",
+        tag = "clothing.shirt",
+        into = "demo",
+        count = 1usize
+    );
+    rename(&mut window);
+    assert!(window.editor().rename.is_none() && window.shows(&question));
+    window.click(aurora_i18n::tr!("common-cancel"));
+    assert!(!window.shows(&question));
+    assert_eq!(tags_of(&window.inv, 8111), ["clothing.shirt", "demo"], "nothing changed");
+    rename(&mut window);
+    window.click(aurora_i18n::tr!("inventory-tags-merge"));
+    assert!(!window.shows(&question));
+    assert_eq!(tags_of(&window.inv, 8111), ["demo"]);
+    assert_eq!(window.inv.tags.take_renames(), [(path("clothing.shirt"), path("demo"))]);
+    window.click(aurora_i18n::tr!("inventory-undo"));
+    assert_eq!(tags_of(&window.inv, 8111), ["clothing.shirt", "demo"]);
+}
+
+#[test]
+fn a_search_of_two_tags_merged_keeps_one_rule() {
+    use super::super::smart::{Field, Node, Op, Rule, SmartQuery};
+    let mut query = SmartQuery::tagged_under(&path("a"));
+    for tag in ["b", "a.c"] {
+        query.root.nodes.push(Node::Rule(Rule::text(Field::Tag, Op::Is, tag)));
+    }
+    assert!(query.rename_tag(&path("b"), &path("a")));
+    let mut expected = SmartQuery::tagged_under(&path("a"));
+    expected.root.nodes.push(Node::Rule(Rule::text(Field::Tag, Op::Is, "a.c")));
+    assert_eq!(query, expected);
 }
 
 #[test]

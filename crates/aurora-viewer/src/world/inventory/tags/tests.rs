@@ -433,6 +433,67 @@ fn a_step_is_whole_or_nothing_and_one_undo() {
     assert_eq!(tags.of(id(9)).len(), 1);
 }
 
+#[test]
+fn a_merge_joins_two_branches_and_is_one_undo() {
+    let mut tags = Tags::memory();
+    assign(&mut tags, &[1, 2], "old.shoes");
+    assign(&mut tags, &[3], "old.shoes.red");
+    assign(&mut tags, &[4], "old");
+    tags.apply(Change::Create { tag: path("old.empty") }).unwrap();
+    assign(&mut tags, &[2, 5], "clothing.shoes");
+    tags.apply(Change::Create {
+        tag: path("clothing.empty"),
+    })
+    .unwrap();
+    let before = text(&tags);
+    let steps = tags.undo.len();
+    tags.merge(&path("old"), &path("clothing")).unwrap();
+    assert_eq!(tags.take_renames(), [(path("old"), path("clothing"))]);
+    assert!(tags.find(&path("old")).is_none());
+    assert_eq!(count(&tags), 4);
+    assert_eq!(paths(&tags, tags.of(id(1))), ["clothing.shoes"]);
+    assert_eq!(paths(&tags, tags.of(id(2))), ["clothing.shoes"], "it had both");
+    assert_eq!(paths(&tags, tags.of(id(3))), ["clothing.shoes.red"]);
+    assert_eq!(paths(&tags, tags.of(id(4))), ["clothing"]);
+    assert!(text(&tags).contains("\"name\":\"1\""), "the snapshots stay");
+    assert_eq!(tags.undo.len(), steps + 1);
+    assert!(tags.undo());
+    assert_eq!(text(&tags), before);
+    assert!(tags.take_renames().is_empty(), "what followed stays");
+}
+
+#[test]
+fn a_tag_merges_into_the_one_it_is_under() {
+    let mut tags = Tags::memory();
+    assign(&mut tags, &[1], "demo.demo");
+    assign(&mut tags, &[2], "demo.demo.demo");
+    assign(&mut tags, &[3], "demo.demo.demo.x");
+    let before = text(&tags);
+    tags.merge(&path("demo.demo"), &path("demo")).unwrap();
+    assert_eq!(paths(&tags, tags.of(id(1))), ["demo"]);
+    assert_eq!(paths(&tags, tags.of(id(2))), ["demo.demo"]);
+    assert_eq!(paths(&tags, tags.of(id(3))), ["demo.demo.x"]);
+    assert!(tags.undo());
+    assert_eq!(text(&tags), before);
+}
+
+#[test]
+fn a_merge_refused_changes_nothing() {
+    let mut tags = Tags::memory();
+    assign(&mut tags, &[1], "a.b.c.d");
+    assign(&mut tags, &[1], "k.l.m.n.o.p");
+    let (before, revision) = (text(&tags), tags.revision());
+    let mut merge = |from: &str, to: &str| tags.merge(&path(from), &path(to));
+    assert_eq!(merge("a", "a.b"), Err(Refused::IntoItself));
+    assert_eq!(merge("none", "a"), Err(Refused::UnknownTag));
+    assert_eq!(merge("a", "k.l.m.n.o.p"), Err(Refused::TooDeep));
+    assert_eq!(merge("a", "a"), Ok(()));
+    assert_eq!((text(&tags), tags.revision()), (before, revision));
+    assert!(tags.take_renames().is_empty());
+    let mut closed = Tags::from_store(None);
+    assert_eq!(closed.merge(&path("a"), &path("b")), Err(Refused::ReadOnly));
+}
+
 /// The search asks from its parallel pass.
 #[test]
 fn the_tags_are_shared_between_threads() {

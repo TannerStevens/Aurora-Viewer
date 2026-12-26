@@ -16576,6 +16576,12 @@ inventory-tags-delete-branch = { $count ->
     [one] Delete “{ $tag }” and all the tags under it? { $count } item loses them.
    *[other] Delete “{ $tag }” and all the tags under it? { $count } items lose them.
 }
+inventory-tags-merge-confirm = { $count ->
+    [0] “{ $into }” already exists. Merge “{ $tag }” into it?
+    [one] “{ $into }” already exists. Merge “{ $tag }” into it? { $count } item moves to it.
+   *[other] “{ $into }” already exists. Merge “{ $tag }” into it? { $count } items move to it.
+}
+inventory-tags-merge = Merge
 inventory-tags-private = Tags stay on this computer. Nobody else sees them.
 inventory-tags-loading = Loading your tags…
 inventory-tags-read-only = Your tags can be seen but not changed: their file was saved by a newer version of Aurora, or cannot be written.

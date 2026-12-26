@@ -138,6 +138,8 @@ pub(super) struct Editor {
     error: Option<String>,
     rename: Option<Rename>,
     delete: Option<TagPath>,
+    /// A tag and the one it was renamed to, which exists: asks to merge.
+    merge: Option<(TagPath, TagPath)>,
 }
 
 /// What the window asked for, done once it is drawn.
@@ -147,6 +149,7 @@ enum Ask {
     Take(TagPath),
     Create(TagPath),
     Rename(TagPath, TagPath),
+    Merge(TagPath, TagPath),
     Delete(TagPath),
     Undo,
     /// Its items in the list, not a change.
@@ -169,6 +172,7 @@ impl Editor {
             error: None,
             rename: None,
             delete: None,
+            merge: None,
         }
     }
 
@@ -201,6 +205,9 @@ impl Editor {
             if self.delete.as_ref().is_some_and(gone) {
                 self.delete = None;
             }
+            if self.merge.as_ref().is_some_and(|(from, to)| gone(from) || gone(to)) {
+                self.merge = None;
+            }
         }
     }
 
@@ -213,6 +220,11 @@ impl Editor {
                 return;
             }
             Ask::Show(_) => return,
+            Ask::Merge(from, to) => {
+                self.merge = None;
+                self.error = inv.tags.merge(&from, &to).err().map(|refused| refusal(refused, &to));
+                return;
+            }
             Ask::Give(tag) => Change::Assign {
                 items: self.summary.items.iter().filter_map(|(entry, _)| snapshot(inv, *entry)).collect(),
                 tag,
@@ -235,6 +247,7 @@ impl Editor {
             Ok(()) if renames => self.rename = None,
             Ok(()) => {
                 self.delete = None;
+                self.merge = None;
                 if adds {
                     self.text.clear();
                     self.listing = false;
@@ -243,6 +256,14 @@ impl Editor {
             }
             Err(refused) => {
                 let reason = refusal(refused, &named);
+                if renames
+                    && refused == Refused::Exists
+                    && let Some(rename) = self.rename.take()
+                {
+                    self.delete = None;
+                    self.merge = Some((rename.from, named));
+                    return;
+                }
                 match &mut self.rename {
                     Some(rename) if renames => {
                         rename.error = Some(reason);
@@ -612,6 +633,8 @@ impl Editor {
                             ask = self.rename_row(ui, p).or(ask.take());
                         } else if self.delete.as_ref().is_some_and(|tag| *tag == node.path) {
                             ask = self.delete_row(ui, p, node).or(ask.take());
+                        } else if self.merge.as_ref().is_some_and(|(from, _)| *from == node.path) {
+                            ask = self.merge_row(ui, p, node).or(ask.take());
                         } else {
                             ask = self.node_row(ui, p, node, editable).or(ask.take());
                         }
@@ -671,11 +694,13 @@ impl Editor {
                 ask = Some(Ask::Delete(node.path.clone()));
             } else {
                 self.rename = None;
+                self.merge = None;
                 self.delete = Some(node.path.clone());
             }
         }
         if editable && widgets::icon_button(&mut ui, p, "pencil-filled", aurora_i18n::tr!("common-rename"), true) {
             self.delete = None;
+            self.merge = None;
             self.rename = Some(Rename {
                 from: node.path.clone(),
                 text: node.path.as_str().to_owned(),
@@ -728,6 +753,35 @@ impl Editor {
         }
         if done {
             self.rename = None;
+        }
+        ask
+    }
+
+    /// The tag was given the name of another: they become one, or nothing
+    /// changes.
+    fn merge_row(&mut self, ui: &mut egui::Ui, p: &Palette, node: &Node) -> Option<Ask> {
+        let (from, to) = self.merge.clone()?;
+        let question = aurora_i18n::tr!(
+            "inventory-tags-merge-confirm",
+            tag = from.as_str(),
+            into = to.as_str(),
+            count = node.items
+        );
+        let (mut ask, mut cancel) = (None, false);
+        ui.add_space(GAP);
+        note(ui, question, p.ink);
+        ui.add_space(GAP);
+        ui.horizontal(|ui| {
+            let size = Vec2::new(0.0, ROW);
+            // (Undo takes it back: no danger button)
+            if widgets::action_button(ui, p, "", aurora_i18n::tr!("inventory-tags-merge"), ActionKind::Primary, size).clicked() {
+                ask = Some(Ask::Merge(from, to));
+            }
+            cancel = widgets::action_button(ui, p, "", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked();
+        });
+        ui.add_space(GAP);
+        if cancel {
+            self.merge = None;
         }
         ask
     }

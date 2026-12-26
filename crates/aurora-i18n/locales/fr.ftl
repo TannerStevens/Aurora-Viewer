@@ -16593,6 +16593,12 @@ inventory-tags-delete-branch = { $count ->
     [one] Supprimer « { $tag } » et toutes les étiquettes qu’elle contient ? { $count } élément les perd.
    *[other] Supprimer « { $tag } » et toutes les étiquettes qu’elle contient ? { $count } éléments les perdent.
 }
+inventory-tags-merge-confirm = { $count ->
+    [0] « { $into } » existe déjà. Y fusionner « { $tag } » ?
+    [one] « { $into } » existe déjà. Y fusionner « { $tag } » ? { $count } élément y passe.
+   *[other] « { $into } » existe déjà. Y fusionner « { $tag } » ? { $count } éléments y passent.
+}
+inventory-tags-merge = Fusionner
 inventory-tags-private = Les étiquettes restent sur cet ordinateur. Personne d’autre ne les voit.
 inventory-tags-loading = Chargement de vos étiquettes…
 inventory-tags-read-only = Vos étiquettes sont visibles mais pas modifiables : leur fichier vient d’une version plus récente d’Aurora, ou ne peut pas être écrit.

@@ -84,7 +84,7 @@ pub enum Refused {
     NotReady,
     ReadOnly,
     UnknownTag,
-    /// A tag has that path already: tags are not merged.
+    /// A tag has that path already: only [`Tags::merge`] joins two.
     Exists,
     IntoItself,
     TooDeep,
@@ -299,6 +299,21 @@ impl Tags {
                 self.undo.pop_front();
             }
         }
+        Ok(())
+    }
+
+    /// Puts all that is tagged `from` or under it on `to` and what is under
+    /// it, and deletes `from`: one step to undo. What named `from` elsewhere
+    /// follows it ([`Tags::take_renames`]), and an undo does not bring that
+    /// back.
+    pub fn merge(&mut self, from: &TagPath, to: &TagPath) -> Result<(), Refused> {
+        self.editable()?;
+        let changes = self.index.merged(from, to)?;
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.step(changes, true)?;
+        self.renames.push((from.clone(), to.clone()));
         Ok(())
     }
 

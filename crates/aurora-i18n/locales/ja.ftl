@@ -16341,6 +16341,12 @@ inventory-tags-delete-branch = { $count ->
     [one] 「{ $tag }」とその下のすべてのタグを削除しますか？{ $count }個のアイテムからタグが外れます。
    *[other] 「{ $tag }」とその下のすべてのタグを削除しますか？{ $count }個のアイテムからタグが外れます。
 }
+inventory-tags-merge-confirm = { $count ->
+    [0] 「{ $into }」は既にあります。「{ $tag }」を統合しますか？
+    [one] 「{ $into }」は既にあります。「{ $tag }」を統合しますか？{ $count }個のアイテムが移ります。
+   *[other] 「{ $into }」は既にあります。「{ $tag }」を統合しますか？{ $count }個のアイテムが移ります。
+}
+inventory-tags-merge = 統合
 inventory-tags-private = タグはこのコンピュータにだけ保存されます。ほかの人には表示されません。
 inventory-tags-loading = タグを読み込み中…
 inventory-tags-read-only = タグは表示できますが、変更できません。ファイルが新しいバージョンのAuroraで保存されたか、書き込めません。

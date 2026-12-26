@@ -274,6 +274,46 @@ impl Index {
         Ok(vec![Change::Assign { items, tag: path.clone() }])
     }
 
+    /// The branch of `tag`, `from`, with its paths once it is `to`.
+    fn moved(&self, tag: TagId, from: &TagPath, to: &TagPath) -> Result<Vec<(TagId, TagPath)>, Refused> {
+        self.subtree(tag)
+            .into_iter()
+            .map(|tag| self.path(tag).moved(from, to).map(|path| (tag, path)))
+            .collect::<Result<Vec<_>, PathError>>()
+            .map_err(|error| match error {
+                PathError::TooDeep => Refused::TooDeep,
+                _ => Refused::TooLong,
+            })
+    }
+
+    /// The changes that make `from` a part of `to`; none when they are the
+    /// same. `from` goes first: `to` may be the tag it is under, with a name
+    /// of the branch left behind among the new ones.
+    pub fn merged(&self, from: &TagPath, to: &TagPath) -> Result<Vec<Change>, Refused> {
+        let tag = self.find(from).ok_or(Refused::UnknownTag)?;
+        if from == to {
+            return Ok(Vec::new());
+        }
+        if to.is_or_under(from) {
+            return Err(Refused::IntoItself);
+        }
+        let mut changes = vec![Change::Delete { tag: from.clone() }];
+        // (a parent before what is under it: none is made by its child)
+        for (tag, path) in self.moved(tag, from, to)? {
+            let items = self.items(tag);
+            let stays = self.find(&path).is_some() && !path.is_or_under(from);
+            if !items.is_empty() {
+                changes.push(Change::Assign {
+                    items: self.with_snapshots(items.iter().copied()),
+                    tag: path,
+                });
+            } else if !stays {
+                changes.push(Change::Create { tag: path });
+            }
+        }
+        Ok(changes)
+    }
+
     fn rename(&mut self, from: &TagPath, to: &TagPath) -> Result<Vec<Change>, Refused> {
         let tag = self.find(from).ok_or(Refused::UnknownTag)?;
         if from == to {
@@ -286,15 +326,7 @@ impl Index {
             return Err(Refused::Exists);
         }
         // every new path is checked before anything moves
-        let moved = self
-            .subtree(tag)
-            .into_iter()
-            .map(|tag| self.path(tag).moved(from, to).map(|path| (tag, path)))
-            .collect::<Result<Vec<_>, PathError>>()
-            .map_err(|error| match error {
-                PathError::TooDeep => Refused::TooDeep,
-                _ => Refused::TooLong,
-            })?;
+        let moved = self.moved(tag, from, to)?;
         self.unlink(tag, self.parent(tag));
         for (tag, _) in &moved {
             let path = self.path(*tag).clone();

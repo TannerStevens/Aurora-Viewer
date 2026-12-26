@@ -257,6 +257,18 @@ impl Group {
                 Node::Group(group) => group.rename_tag(from, to),
             };
         }
+        if changed {
+            // two tags merged: a rule for each is now the same rule twice
+            let mut seen: Vec<Rule> = Vec::new();
+            self.nodes.retain(|node| match node {
+                Node::Rule(rule) if rule.field == Field::Tag => {
+                    let new = !seen.contains(rule);
+                    seen.extend(new.then(|| rule.clone()));
+                    new
+                }
+                _ => true,
+            });
+        }
         changed
     }
 
