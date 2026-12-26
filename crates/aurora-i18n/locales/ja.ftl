@@ -16354,6 +16354,12 @@ inventory-tags-merge-confirm = { $count ->
 }
 inventory-tags-merge = 統合
 inventory-tags-lost = インベントリにないアイテム（{ $count }）
+inventory-tags-back = 取り戻したアイテムのタグの復元を提案する
+inventory-tags-back-help = コピー不可のアイテムはRezするとインベントリからなくなり、取り戻すと新しいアイテムになります。なくなったタグ付きアイテムと同じ名前であれば、同じタグを付けるかどうかを通知でお知らせします。
+inventory-tags-back-title = タグを戻しますか？
+inventory-tags-back-body = 「{ $name }」という名前のアイテムには、インベントリからなくなったときに次のタグが付いていました：{ $tags }
+inventory-tags-back-restore = タグを戻す
+inventory-tags-back-later = 後で
 inventory-tags-lost-title = インベントリにないアイテム
 inventory-tags-lost-help = タグを付けたこれらのアイテムは、削除・譲渡・Rezされたか、まだ読み込まれていないマーケットプレイスのリスティングにあります。取り戻したアイテムは新しいアイテムになるため、ここでタグを付け直してください。
 inventory-tags-lost-unknown = インベントリの読み込みが完了していないため、見つからないアイテムはまだ一覧にできません。

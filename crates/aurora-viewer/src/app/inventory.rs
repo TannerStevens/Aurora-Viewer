@@ -36,6 +36,19 @@ enum Undo {
 }
 
 impl App {
+    /// "Restore tags" of the question about an item taken back
+    /// (`world/tags_back.rs`). The card goes with the usual answer.
+    pub(super) fn tags_back_answer(&mut self, id: u64, r: &crate::world::notifications::Response) {
+        use crate::world::notifications::{Data, Response};
+        if !matches!(r, Response::Accept) || !self.settings.inventory.tags_enabled {
+            return;
+        }
+        let asked = self.world.notifications.list.iter().find(|n| n.id == id).map(|n| &n.data);
+        if let Some(&Data::TagsBack { item, lost }) = asked {
+            crate::ui::inventory::restore_tags(&mut self.world.inventory, item, lost);
+        }
+    }
+
     pub(super) fn log_inventory_give_drop(&self, items: &[Uuid]) {
         if !log::log_enabled!(log::Level::Debug) {
             return;

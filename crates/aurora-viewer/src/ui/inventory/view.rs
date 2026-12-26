@@ -540,6 +540,8 @@ pub struct InventoryPreferences {
     pub tags_enabled: bool,
     /// The copies a paste or a drop makes have the tags of their original.
     pub tags_copy: bool,
+    /// Asks whether an item taken back gets the tags it had.
+    pub tags_restore_prompt: bool,
     /// The folders pinned to the explorer's column (Quick access), in their
     /// order. Aurora's.
     pub pinned: Vec<Uuid>,
@@ -605,6 +607,7 @@ impl Default for InventoryPreferences {
             folder_colors: Default::default(),
             tags_enabled: true,
             tags_copy: true,
+            tags_restore_prompt: true,
             pinned: Vec::new(),
             view_per_folder: false,
             folder_views: Default::default(),

@@ -3,8 +3,10 @@
 //! which wait here for the user to give them on or to forget them.
 
 use super::{Snapshot, TagPath};
+use crate::world::inventory::actions;
 use crate::world::inventory::background::MARKETPLACE_LISTINGS;
 use crate::world::inventory::{FetchState, Inventory};
+use aurora_net::inventory::InvItem;
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -12,6 +14,10 @@ pub struct Lost {
     pub id: Uuid,
     /// The item's name when it was tagged.
     pub name: String,
+    /// Its inventory type and its creator, nil when it was not loaded then.
+    pub kind: i32,
+    pub creator: Uuid,
+    /// By path.
     pub tags: Vec<TagPath>,
 }
 
@@ -47,14 +53,51 @@ pub fn lost(inv: &Inventory) -> Found {
     missing.retain(|(id, _)| !linked.contains(id));
     let mut lost: Vec<Lost> = missing
         .into_iter()
-        .map(|(id, snapshot)| Lost {
-            id: *id,
-            name: snapshot.name.clone(),
-            tags: inv.tags.of(*id).iter().map(|tag| inv.tags.path(*tag).clone()).collect(),
+        .map(|(id, snapshot)| {
+            let mut tags: Vec<TagPath> = inv.tags.of(*id).iter().map(|tag| inv.tags.path(*tag).clone()).collect();
+            tags.sort_unstable();
+            Lost {
+                id: *id,
+                name: snapshot.name.clone(),
+                kind: snapshot.kind,
+                creator: snapshot.creator,
+                tags,
+            }
         })
         .collect();
     lost.sort_by_cached_key(|lost| (lost.name.to_lowercase(), lost.id));
     Found::Items(lost)
+}
+
+/// The lost item that `item`, about to enter the inventory, may be: one the
+/// agent cannot copy (a copyable one never leaves when it is rezzed), without
+/// tags, of the same name, type and creator. Several can match; the first is
+/// told only when they all have the same tags, so that it matters to none.
+/// `claimed` are already offered to other items. It is a guess, from what is
+/// known here: the server does not say that an item was rezzed before.
+pub fn taken_back(inv: &Inventory, item: &InvItem, claimed: &[Uuid]) -> Option<Lost> {
+    let tags = &inv.tags;
+    if matches!(item.asset_type, 24 | 25)
+        || actions::held(inv, item) & actions::COPY != 0
+        || !tags.ready()
+        || tags.read_only()
+        || !tags.of(item.id).is_empty()
+        || actions::in_type(inv, item.parent, 14)
+    {
+        return None;
+    }
+    let same =
+        |name: &str, kind: i32, creator: Uuid| name == item.name && kind == item.inv_type && (creator.is_nil() || creator == item.creator);
+    // (before the whole inventory is looked at)
+    let snapshots = tags.index.snapshots();
+    if !snapshots.values().any(|s| same(&s.name, s.kind, s.creator)) {
+        return None;
+    }
+    let Found::Items(mut lost) = lost(inv) else { return None };
+    lost.retain(|lost| lost.id != item.id && same(&lost.name, lost.kind, lost.creator) && !claimed.contains(&lost.id));
+    let alike = lost.windows(2).all(|pair| pair[0].tags == pair[1].tags);
+    // (of one name, they are by id)
+    alike.then(|| lost.into_iter().next()).flatten()
 }
 
 /// Every folder of the inventory was read, so that an item not there is not

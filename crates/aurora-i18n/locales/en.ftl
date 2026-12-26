@@ -16589,6 +16589,12 @@ inventory-tags-merge-confirm = { $count ->
 }
 inventory-tags-merge = Merge
 inventory-tags-lost = No longer in the inventory ({ $count })
+inventory-tags-back = Offer to restore the tags of items you take back
+inventory-tags-back-help = A no-copy item you rez leaves the inventory, and is a new one when you take it back. If its name is the one of a tagged item that left, a notification offers to give it the same tags.
+inventory-tags-back-title = Restore tags?
+inventory-tags-back-body = An item named “{ $name }” had tags when it left your inventory: { $tags }
+inventory-tags-back-restore = Restore tags
+inventory-tags-back-later = Not now
 inventory-tags-lost-title = No longer in the inventory
 inventory-tags-lost-help = These tagged items were deleted, given away or rezzed, or are in Marketplace listings not loaded yet. An item you take back is a new one: give it the tags here.
 inventory-tags-lost-unknown = Your inventory is not fully loaded: missing items cannot be listed yet.

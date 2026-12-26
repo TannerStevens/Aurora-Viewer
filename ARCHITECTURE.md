@@ -3141,7 +3141,11 @@ keeps its own, and what the inventory deletes for good is forgotten, in the
 undo too. `tags/lost.rs` tells the tagged items that are gone, only once the
 whole inventory is read; the editor lists them under the last tag, closed at
 first, to give their tags to other
-items or to forget them. `tags/file.rs` is the format of an exported file and
+items or to forget them. When an item the agent cannot copy
+arrives in a server update and is like one of them (`lost::taken_back`),
+`world/tags_back.rs` asks in a notification (`Data::TagsBack`, never in the
+saved history) whether it gets their tags, `tags_restore_prompt` on.
+`tags/file.rs` is the format of an exported file and
 what an import adds; `ui/inventory/tags/file.rs` runs its dialogs on a thread,
 its state on the application.
 

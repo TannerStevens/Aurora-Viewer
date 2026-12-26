@@ -16606,6 +16606,12 @@ inventory-tags-merge-confirm = { $count ->
 }
 inventory-tags-merge = Fusionner
 inventory-tags-lost = Absents de l’inventaire ({ $count })
+inventory-tags-back = Proposer de rendre leurs étiquettes aux objets repris
+inventory-tags-back-help = Un objet non copiable que vous posez dans le monde quitte l’inventaire, et devient un nouvel objet quand vous le reprenez. S’il porte le nom d’un objet étiqueté qui est parti, une notification propose de lui donner les mêmes étiquettes.
+inventory-tags-back-title = Rendre les étiquettes ?
+inventory-tags-back-body = Un objet nommé « { $name } » avait des étiquettes quand il a quitté votre inventaire : { $tags }
+inventory-tags-back-restore = Rendre les étiquettes
+inventory-tags-back-later = Pas maintenant
 inventory-tags-lost-title = Absents de l’inventaire
 inventory-tags-lost-help = Ces objets étiquetés ont été supprimés, donnés ou posés dans le monde, ou sont dans des annonces de la Place du marché pas encore chargées. Un objet repris est un nouvel objet : donnez-lui les étiquettes ici.
 inventory-tags-lost-unknown = Votre inventaire n’est pas entièrement chargé : les objets manquants ne peuvent pas encore être listés.

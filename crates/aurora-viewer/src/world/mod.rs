@@ -260,6 +260,7 @@ pub mod staff;
 pub mod status;
 pub mod suitcase;
 pub mod system_messages;
+mod tags_back;
 pub mod teleport_access;
 pub mod teleport_cancel;
 pub mod teleport_failure;
@@ -1089,6 +1090,9 @@ pub struct World {
     pub teleport_invites: teleport_invites::TeleportInvites,
     /// Residents' inventory offers, as cards in their conversations.
     pub inventory_offers: inventory_offers::InventoryOffers,
+    /// Asks whether an item taken back gets its tags again (`tags_back.rs`),
+    /// from the preferences.
+    pub ask_tags_back: bool,
     /// Residents' direct payments, as cards in their conversations.
     pub payments: payments::Payments,
     /// The content rating chosen during the session and its sync with the
@@ -1556,6 +1560,7 @@ impl World {
             notifications: notifications::Notifications::default(),
             teleport_invites: teleport_invites::TeleportInvites::default(),
             inventory_offers: inventory_offers::InventoryOffers::default(),
+            ask_tags_back: false,
             payments: payments::Payments::default(),
             maturity: maturity::MaturityPreference::default(),
             teleport_access: Default::default(),
@@ -5658,6 +5663,7 @@ impl World {
             }
             NetEvent::InventoryUpdated { folders, items, bulk } => {
                 self.reveal_added(&folders, &items);
+                self.offer_tags_back(&items);
                 if bulk {
                     self.inventory.bulk_updated(folders, items);
                 } else {

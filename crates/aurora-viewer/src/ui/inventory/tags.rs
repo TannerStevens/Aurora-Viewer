@@ -395,6 +395,19 @@ fn step(inv: &mut Inventory, gone: &[Uuid], heirs: Option<Vec<(Uuid, Snapshot)>>
     inv.tags.step(changes, true).err().map(|refused| refusal(refused, &named))
 }
 
+/// Gives the tags of `lost`, which is gone, to `item`, which came in its
+/// place, and forgets them, as one step to undo. Not when one of them changed
+/// since that was asked.
+pub(crate) fn restore(inv: &mut Inventory, item: Uuid, lost: Uuid) {
+    if inv.items.contains_key(&lost) || taggable(inv, item) != Some(item) || !inv.tags.of(item).is_empty() {
+        return;
+    }
+    let Some(heir) = snapshot(inv, item) else { return };
+    if let Some(reason) = step(inv, &[lost], Some(vec![heir])) {
+        log::warn!("the tags of an item taken back were not restored: {reason}");
+    }
+}
+
 fn summary(inv: &Inventory, entries: &HashSet<Uuid>) -> Summary {
     let mut seen = HashSet::new();
     let mut items = Vec::new();

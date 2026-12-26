@@ -88,6 +88,10 @@ pub(super) fn preferences_for_tab(ui: &mut egui::Ui, p: &Palette, prefs: &mut In
             ui.add_space(20.0);
             changed |= check(ui, p, aurora_i18n::tr!("inventory-tags-copy"), &mut prefs.tags_copy);
         });
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            changed |= check(ui, p, aurora_i18n::tr!("inventory-tags-back"), &mut prefs.tags_restore_prompt);
+        });
     }
     changed |= check(ui, p, aurora_i18n::tr!("ui-inventory-controls-recent-tab"), &mut prefs.show_recent);
     if prefs.show_recent {

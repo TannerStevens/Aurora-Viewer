@@ -1357,3 +1357,25 @@ fn a_click_on_a_tag_does_nothing_without_items_or_while_a_row_asks() {
     window.click_row("build");
     assert_eq!(tags_of(&window.inv, 8104), ["build", "build.texture"]);
 }
+
+#[test]
+fn the_tags_of_an_item_taken_back_are_restored_if_nothing_changed() {
+    let mut inv = with_a_lost_item();
+    let untagged = 8107;
+    assert!(tags_of(&inv, untagged).is_empty());
+    let before = inv.tags.revision();
+    // tagged since; in no inventory; the lost one is there after all
+    restore(&mut inv, id(8104), id(7777));
+    restore(&mut inv, id(4242), id(7777));
+    restore(&mut inv, id(untagged), id(8104));
+    assert_eq!(inv.tags.revision(), before);
+    restore(&mut inv, id(untagged), id(7777));
+    assert_eq!(tags_of(&inv, untagged), ["demo", "gone.away"]);
+    assert!(tags_of(&inv, 7777).is_empty());
+    // a second click on another question about it
+    restore(&mut inv, id(8105), id(7777));
+    assert!(tags_of(&inv, 8105).is_empty());
+    inv.tags.undo();
+    assert!(tags_of(&inv, untagged).is_empty());
+    assert_eq!(tags_of(&inv, 7777), ["demo", "gone.away"]);
+}

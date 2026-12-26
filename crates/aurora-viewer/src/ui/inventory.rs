@@ -127,7 +127,7 @@ mod smart_builder;
 pub(crate) mod smart_store;
 mod tag_complete;
 mod tags;
-pub(crate) use tags::{browse as browse_tag, file::TagsFile, find_name};
+pub(crate) use tags::{browse as browse_tag, file::TagsFile, find_name, restore as restore_tags};
 pub use tags::{demo as tags_demo, demo_frame as tags_demo_frame};
 pub(crate) mod task_drop;
 pub(crate) mod task_selection;
