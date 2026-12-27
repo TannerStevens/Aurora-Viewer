@@ -172,6 +172,15 @@ fn one_assistant_at_a_time() {
     assert_eq!(read_line(&mut next.reader, MAX_REPLY).ok().unwrap_or(Line::End), Line::End);
 }
 
+/// An assistant can say nothing for hours.
+#[test]
+fn a_quiet_connection_stays() {
+    let rig = rig(Times::default());
+    let link = rig.link();
+    let timeout = |stream: &std::net::TcpStream| stream.read_timeout().expect("asked");
+    assert_eq!((timeout(&link.writer), timeout(link.reader.get_ref())), (None, None));
+}
+
 #[test]
 fn a_stranger_gets_nothing() {
     let mut rig = rig(Times::default());

@@ -124,7 +124,10 @@ fn connect(entry: &Entry) -> Result<Link, NoLink> {
         };
         Ok(match answer.verdict(&entry.secret, &last) {
             Verdict::Accepted => {
+                // Windows keeps the timeout for each handle of a socket: the one
+                // that reads would still give up after ten quiet seconds
                 writer.set_read_timeout(None)?;
+                reader.get_ref().set_read_timeout(None)?;
                 Ok(Link { reader, writer })
             }
             Verdict::Busy => Err(NoLink::Busy),
