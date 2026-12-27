@@ -3140,7 +3140,7 @@ take the tags of their original (`NetEvent::InventoryCopyPaired` tells which
 is which, `tags_copy` turns it off), an item the server replaces on a save
 keeps its own, and what the inventory deletes for good is forgotten, in the
 undo too. `tags/lost.rs` tells the tagged items that are gone, only once the
-whole inventory is read; the editor lists them under the last tag, closed at
+whole inventory is read; the editor lists them at its bottom, closed at
 first, to give their tags to other
 items or to forget them. When an item the agent cannot copy
 arrives in a server update, or in a folder read again, and is like one of

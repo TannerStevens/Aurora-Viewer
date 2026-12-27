@@ -9999,19 +9999,20 @@ Viewer's upload window.
   selected opens the tag of that item.
 - **`AURORA_DEMO_INVENTORY=aurora-tags-lost`**: a tagged HUD that is no
   longer in the inventory. At frame 600 the demo shirt is selected, the Tags
-  window beside it. Capture 620: "No longer in the inventory (1)" open under
-  the last tag, the HUD with its two tags and its three buttons. It is closed
-  in any other window, and tells that the inventory is still loading once
-  opened. Check that the first searches
+  window beside it. Capture 620: "No longer in the inventory (1)" open at the
+  bottom of the window, above the note and the two buttons, the HUD with its
+  two tags and its three buttons. It is closed in any other window, and not
+  there while the inventory is still loading. More than five scroll there, and
+  "All tags" closed leaves it in place. Check that the first searches
   its name, that the second gives its two tags to the shirt and takes the
   HUD off the list, that the last forgets it, each undone by Undo, and that
   "Forget all" asks first, in sight. Export and import by the two buttons at the
   bottom: the file has the items' names and ids, no asset id.
 - **`AURORA_DEMO_INVENTORY=aurora-tags-takeback|aurora-tags-contents`**:
-  that HUD, no copy, comes back at frame 600 as another item. Capture 660: the notification
-  "Restore tags?" with its name and its two tags, and the list of the items no
-  longer in the inventory closed under the tags. Check that "Restore tags"
-  puts both on the HUD and takes the old one off the list, that Undo in the
+  that HUD, no copy, comes back at frame 600 as another item. Capture 660: the
+  notification "Restore tags?" with its name and its two tags, and the list of
+  the items no longer in the inventory closed at the bottom of the Tags window.
+  Check that "Restore tags" puts both on the HUD and takes the old one off the list, that Undo in the
   Tags window takes that back, that "Not now" changes nothing, that neither
   leaves an entry in the notifications' history, and that none is asked with
   Preferences, "Offer to restore the tags of items you take back" off.

@@ -26,6 +26,8 @@ const SIZE: Vec2 = Vec2::new(380.0, 460.0);
 const PILLS: f32 = 3.0 * widgets::TAG_PILL + 2.0 * GAP;
 const GAP: f32 = 4.0;
 const ROW: f32 = 24.0;
+/// The lost items in sight, the others being scrolled to.
+const LOST_ROWS: f32 = 5.0;
 /// The lines of pills of the details and the properties.
 const LINES: usize = 2;
 
@@ -628,6 +630,7 @@ impl Editor {
         ui.spacing_mut().item_spacing.y = 6.0;
         let editable = tags.ready() && !tags.read_only();
         let mut ask = None;
+        let room = ui.available_height();
         let (mut above, footer) = widgets::above_footer(ui);
         self.heading(&mut above, p);
         if !tags.ready() {
@@ -643,6 +646,7 @@ impl Editor {
         }
         let any = !self.tree.is_empty();
         footer.show(ui, |ui| {
+            ask = self.lost_items(ui, p, editable, room).or(ask.take());
             note(ui, aurora_i18n::tr!("inventory-tags-private-export"), p.muted);
             ui.horizontal(|ui| {
                 let size = Vec2::new(0.0, ROW);
@@ -861,32 +865,34 @@ impl Editor {
     }
 
     /// The tagged items that are gone, if any: what they were called and their
-    /// tags, to give to the item that took their place or to forget. The last
-    /// row of the tags, closed at first: it can wait.
-    fn lost_items(&mut self, ui: &mut egui::Ui, p: &Palette, editable: bool) -> Option<Ask> {
-        const SECTION: &str = "inventory_tags_lost";
-        let lost = match &self.lost {
-            Found::Items(lost) if lost.is_empty() => return None,
-            Found::Items(lost) => lost,
-            Found::Unknown => {
-                let title = aurora_i18n::tr!("inventory-tags-lost-title");
-                widgets::collapsing(ui, p, SECTION, title, self.lost_open, |ui| {
-                    note(ui, aurora_i18n::tr!("inventory-tags-lost-unknown"), p.muted);
-                });
-                return None;
-            }
-        };
+    /// tags, to give to the item that took their place or to forget. At the
+    /// bottom of the window, closed at first: they can wait, and are found
+    /// without a scroll. `room` is what the window has for everything.
+    fn lost_items(&mut self, ui: &mut egui::Ui, p: &Palette, editable: bool, room: f32) -> Option<Ask> {
+        // (nothing either while some may just not be loaded)
+        let Found::Items(lost) = &self.lost else { return None };
+        if lost.is_empty() {
+            return None;
+        }
         let mut ask = None;
         let mut forget_all = self.forget_all;
-        let asked = self.delete.is_none() && self.merge.is_none() && std::mem::take(&mut self.asked);
         let any = !self.summary.items.is_empty();
         let title = aurora_i18n::tr!("inventory-tags-lost", count = lost.len());
-        let start = ui.cursor().min;
-        widgets::collapsing(ui, p, SECTION, title, self.lost_open, |ui| {
-            note(ui, aurora_i18n::tr!("inventory-tags-lost-help"), p.muted);
-            for item in lost {
-                ask = lost_row(ui, p, item, editable, any).or(ask.take());
-            }
+        let section = widgets::collapsing(ui, p, "inventory_tags_lost", title, self.lost_open, |ui| {
+            // (in a small window, the header stays in sight, to close it)
+            let rows = (room * 0.25).clamp(2.0 * ROW, LOST_ROWS * ROW);
+            ScrollArea::vertical()
+                .id_salt("inventory_tags_lost_rows")
+                .max_height(rows)
+                // (the footer gives no height to fill)
+                .min_scrolled_height(rows)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for item in lost {
+                        ask = lost_row(ui, p, item, editable, any).or(ask.take());
+                    }
+                });
             if !editable {
                 return;
             }
@@ -912,18 +918,12 @@ impl Editor {
                 }
             });
         });
-        if asked {
-            // (the end of a long list: where its question is)
-            let end = ui.cursor().top();
-            let row = egui::Rect::from_min_max(egui::pos2(start.x, start.y.max(end - 4.0 * ROW)), egui::pos2(start.x, end));
-            ui.scroll_to_rect_animation(row, None, egui::style::ScrollAnimation::none());
-        }
+        section.header.on_hover_text(aurora_i18n::tr!("inventory-tags-lost-help"));
         if forget_all && !self.forget_all {
             // one question at a time
             self.rename = None;
             self.delete = None;
             self.merge = None;
-            self.asked = true;
         }
         self.forget_all = forget_all;
         ask
@@ -967,9 +967,6 @@ impl Editor {
                         }
                     }
                     self.tree = tree;
-                    ui.add_space(GAP);
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    ask = self.lost_items(ui, p, editable).or(ask.take());
                 });
         });
         ask
@@ -1436,10 +1433,6 @@ pub fn demo_frame(ctx: &egui::Context, inv: &Inventory, st: &mut InventoryUi, pr
         ctx.content_rect().right() - SIZE.x - 8.0
     };
     widgets::place_floater(ctx, &window_id(st.ui_id), egui::pos2(x, 90.0), SIZE + Vec2::new(0.0, 180.0));
-    if let Some(editor) = &mut st.tag_editor {
-        // (its list of the items no longer there comes in sight)
-        editor.asked = lost;
-    }
     if mode == "tags" {
         st.dialog = Some(EditDialog::Properties(Uuid::from_u128(8100)));
     }

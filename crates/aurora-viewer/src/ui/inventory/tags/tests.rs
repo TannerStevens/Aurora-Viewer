@@ -127,20 +127,6 @@ impl Window {
         self.click_at(row.rect.center());
     }
 
-    /// Scrolls the tags to their last row.
-    fn scroll_down(&mut self) {
-        let over = self.at(aurora_i18n::tr!("inventory-tags-all")) + Vec2::new(0.0, 60.0);
-        self.frame(vec![egui::Event::PointerMoved(over)]);
-        self.frame(vec![egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: Vec2::new(0.0, -5000.0),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Wheel,
-            modifiers: egui::Modifiers::NONE,
-        }]);
-        self.frames(20);
-    }
-
     fn focus_field(&mut self) {
         self.click(aurora_i18n::tr!("inventory-tags-add-hint"));
     }
@@ -1228,41 +1214,79 @@ fn a_lost_item_gives_its_tags_to_the_selected_ones_in_one_step() {
 }
 
 #[test]
-fn the_lost_items_come_last_and_only_when_there_are_some() {
-    let mut window = Window::new(inventory(), &[]);
+fn the_lost_items_stay_at_the_bottom_and_only_when_there_are_some() {
     let title = aurora_i18n::tr!("inventory-tags-lost", count = 1usize);
-    let short = aurora_i18n::tr!("inventory-tags-lost-title");
-    let unknown = aurora_i18n::tr!("inventory-tags-lost-unknown");
-    window.scroll_down();
-    assert!(!window.shows(&title) && !window.shows(short));
+    let mut window = Window::new(inventory(), &[]);
+    assert!(!window.shows(&title));
     let mut window = Window::new(with_a_lost_item(), &[]);
-    window.scroll_down();
-    assert!(!window.shows("Old lamp"), "closed at first");
-    // under the last tag
-    assert!(window.at(&title).y > window.at("服").y);
+    // in sight without a scroll, above the note, and closed at first
+    let private = aurora_i18n::tr!("inventory-tags-private-export");
+    let place = window.at(&title);
+    assert!(place.y > window.at("animation").y && place.y < window.at(private).y);
+    assert!(!window.shows("Old lamp"));
     window.click(&title);
     window.frames(20);
-    window.scroll_down();
-    assert!(window.shows("Old lamp"));
-    // Forget all asks first, in sight
+    assert!(window.shows("Old lamp") && window.shows("animation"));
+    // Forget all asks first
     let all = aurora_i18n::tr!("inventory-tags-lost-forget-all");
     window.click(all);
     window.frames(2);
     assert_eq!(tags_of(&window.inv, 7777).len(), 2);
     assert!(window.shows(&aurora_i18n::tr!("inventory-tags-lost-forget-all-confirm", count = 1usize)));
+    // and stays there with the tags closed
+    window.click(aurora_i18n::tr!("inventory-tags-all"));
+    window.frames(20);
+    assert!(!window.shows("animation") && window.shows("Old lamp"));
     window.click(all);
     assert!(tags_of(&window.inv, 7777).is_empty());
     assert!(!window.shows(&title));
-    // the inventory still loading: it says why there is no list
+    // the inventory still loading: they cannot be told yet
     let mut inv = with_a_lost_item();
     inv.set_background_idle(false);
     let mut window = Window::new(inv, &[]);
-    window.scroll_down();
-    assert!(!window.shows(unknown) && !window.shows(&title));
-    window.click(short);
-    window.frames(20);
-    window.scroll_down();
-    assert!(window.shows(unknown));
+    assert!(!window.shows(&title));
+}
+
+/// Many of them scroll in their own few rows: the tags keep their place. In
+/// the smallest window the header does, to close them, and "Forget all" with
+/// its question.
+#[test]
+fn many_lost_items_leave_room_for_the_tags() {
+    let title = aurora_i18n::tr!("inventory-tags-lost", count = 31usize);
+    for small in [false, true] {
+        let mut inv = with_a_lost_item();
+        for n in 0..30 {
+            let snapshot = Snapshot {
+                name: format!("Lost {n:02}"),
+                ..Default::default()
+            };
+            let items = vec![(id(7800 + n), snapshot)];
+            inv.tags.apply(Change::Assign { items, tag: path("demo") }).unwrap();
+        }
+        let mut window = Window::new(inv, &[]);
+        if small {
+            let id = window_id(window.st.ui_id);
+            widgets::size_floater(&window.frames.ctx, &id, Vec2::new(280.0, 300.0));
+            window.frames(3);
+        }
+        window.click(&title);
+        window.frames(20);
+        let texts = window.frame(Vec::new());
+        let shown = texts.iter().filter(|t| t.source.starts_with("Lost ")).count();
+        assert!((2..=6).contains(&shown), "{shown}");
+        assert!(small || texts.iter().any(|t| t.source == "animation"));
+        let all = aurora_i18n::tr!("inventory-tags-lost-forget-all");
+        window.click(all);
+        window.frames(3);
+        let sure = aurora_i18n::tr!("inventory-tags-lost-forget-all-confirm", count = 31usize);
+        for text in [&title, &sure, all] {
+            assert!(window.shows(text), "{text} ({small})");
+        }
+        // (in the window, not cut)
+        window.click(&title);
+        window.frames(20);
+        assert!(!window.shows(all) && window.shows("animation"), "{small}");
+    }
 }
 
 #[test]
