@@ -15758,6 +15758,11 @@ impl App {
             {
                 self.world.apply(taken);
             }
+            if self.frame_count == 600 {
+                for command in crate::world::inventory::demo::from_contents(&self.world) {
+                    self.send(NetCommand::Build(command));
+                }
+            }
             ui::inventory::tags_demo_frame(
                 &ctx,
                 &self.world.inventory,
@@ -27954,6 +27959,7 @@ impl ApplicationHandler for App {
                         | "aurora-tags-grouped"
                         | "aurora-tags-lost"
                         | "aurora-tags-takeback"
+                        | "aurora-tags-contents"
                 );
                 if configured_view {
                     // the demo's settings outlive a run: each scenario
@@ -27976,7 +27982,7 @@ impl ApplicationHandler for App {
                     if view.contains("tag-view") || view.contains("tags-grouped") {
                         crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
                     }
-                    if matches!(view.as_str(), "aurora-tags-lost" | "aurora-tags-takeback") {
+                    if matches!(view.as_str(), "aurora-tags-lost" | "aurora-tags-takeback" | "aurora-tags-contents") {
                         crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
                         crate::world::inventory::demo::seed_lost_tag(&mut self.world.inventory);
                         ui::inventory::tags_demo(&mut self.inventory_ui);

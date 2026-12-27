@@ -5,15 +5,30 @@
 
 use super::World;
 use super::inventory::tags::TagPath;
-use super::inventory::tags::lost::taken_back;
+use super::inventory::tags::lost::{taken_back, whole};
 use super::notifications::{Data, Kind};
-use aurora_net::inventory::InvItem;
+use aurora_net::inventory::{FolderContents, InvItem};
 use uuid::Uuid;
 
 /// The tags named by the question, the others being counted by "…".
 const NAMED: usize = 8;
 
 impl World {
+    /// The items of folders read again, before they are applied. The first
+    /// read of the inventory is no arrival: it is not whole then, nor while
+    /// one of its folders is being read again.
+    pub(super) fn offer_contents_tags_back(&mut self, contents: &[FolderContents]) {
+        // (looked at once here, not for each of thousands of items)
+        if !self.ask_tags_back || !whole(&self.inventory) {
+            return;
+        }
+        for folder in contents {
+            if !self.inventory.stale(folder) {
+                self.offer_tags_back(&folder.items);
+            }
+        }
+    }
+
     /// The items of a server update, before it is applied.
     pub(super) fn offer_tags_back(&mut self, items: &[InvItem]) {
         if !self.ask_tags_back {
@@ -83,6 +98,11 @@ mod tests {
         w.agent_id = ME;
         w.inventory.root = Uuid::from_u128(1);
         w.inventory.owner = ME;
+        let root = aurora_net::inventory::InvFolder {
+            id: w.inventory.root,
+            ..Default::default()
+        };
+        w.inventory.add_folders(vec![root], false);
         crate::world::inventory::demo::seed(&mut w.inventory, ME);
         crate::world::inventory::demo::seed_lost_tag(&mut w.inventory);
         w.ask_tags_back = true;
@@ -110,6 +130,22 @@ mod tests {
             items,
             bulk: false,
         });
+    }
+
+    /// The root read, with `items` among what it holds.
+    fn read(w: &mut World, version: i32, items: Vec<InvItem>) {
+        let root = w.inventory.root;
+        let mut all: Vec<InvItem> = w.inventory.items.values().filter(|item| item.parent == root).cloned().collect();
+        all.extend(items);
+        let children = &w.inventory.folders[&root].children;
+        let folders = children.iter().map(|id| w.inventory.folders[id].info.clone()).collect();
+        w.apply(NetEvent::InventoryContents(vec![FolderContents {
+            folder_id: root,
+            owner_id: ME,
+            version,
+            folders,
+            items: all,
+        }]));
     }
 
     fn asked(w: &World) -> Vec<(u128, u128)> {
@@ -184,6 +220,47 @@ mod tests {
         w.inventory.set_background_idle(false);
         arrive(&mut w, vec![hud(9000)]);
         assert!(asked(&w).is_empty(), "loading");
+    }
+
+    #[test]
+    fn an_item_of_a_folder_read_again_asks_like_an_update() {
+        let next = |w: &World| w.inventory.folders[&w.inventory.root].info.version.max(0) + 1;
+        let mut w = world();
+        let version = next(&w);
+        read(&mut w, version, vec![hud(9000)]);
+        assert_eq!(asked(&w), [(9000, LOST.as_u128())]);
+        // known now
+        w.notifications.list.clear();
+        read(&mut w, version + 1, Vec::new());
+        assert!(asked(&w).is_empty());
+        // older than what is there: not applied, so nothing arrives
+        read(&mut w, version - 1, vec![hud(9001)]);
+        assert!(asked(&w).is_empty() && !w.inventory.items.contains_key(&Uuid::from_u128(9001)));
+        // turned off
+        let mut w = world();
+        w.ask_tags_back = false;
+        let version = next(&w);
+        read(&mut w, version, vec![hud(9000)]);
+        assert!(asked(&w).is_empty());
+    }
+
+    #[test]
+    fn the_first_read_of_the_inventory_asks_nothing() {
+        use crate::world::inventory::FetchState;
+        // the walk goes on; or it is over, and one folder is being read
+        for idle in [false, true] {
+            let mut w = world();
+            w.inventory.set_background_idle(idle);
+            let root = w.inventory.root;
+            for (id, folder) in &mut w.inventory.folders {
+                if !idle || *id == root {
+                    folder.state = FetchState::Fetching;
+                }
+            }
+            read(&mut w, 1, vec![hud(9000)]);
+            assert!(w.inventory.items.contains_key(&Uuid::from_u128(9000)));
+            assert!(asked(&w).is_empty(), "{idle}");
+        }
     }
 
     /// The rights are the agent's own (`actions::held`): the item of a group

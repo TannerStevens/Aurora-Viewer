@@ -415,6 +415,13 @@ impl Inventory {
         self.apply_snapshots(contents, false)
     }
 
+    /// Older than the contents confirmed here: [`Self::apply`] leaves it out.
+    pub(super) fn stale(&self, contents: &FolderContents) -> bool {
+        self.folders
+            .get(&contents.folder_id)
+            .is_some_and(|f| f.state == FetchState::Fetched && contents.version < f.info.version)
+    }
+
     pub(super) fn apply_snapshots(&mut self, contents: Vec<FolderContents>, acknowledge: bool) -> Vec<Uuid> {
         if acknowledge {
             self.accepted_snapshot_items.clear();
@@ -430,11 +437,7 @@ impl Inventory {
             // is canonical: AISUpdate::parseCategory resets the version to
             // unknown before it refetches), or a folder whose local version
             // ran ahead of the server's would be read again forever.
-            if self
-                .folders
-                .get(&c.folder_id)
-                .is_some_and(|f| f.state == FetchState::Fetched && c.version < f.info.version)
-            {
+            if self.stale(&c) {
                 stale.push(c.folder_id);
                 continue;
             }

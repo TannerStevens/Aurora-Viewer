@@ -396,9 +396,45 @@ pub fn taken_back(inv: &Inventory) -> Option<NetEvent> {
     if std::env::var("AURORA_DEMO_INVENTORY").ok()? != "aurora-tags-takeback" {
         return None;
     }
+    Some(NetEvent::InventoryUpdated {
+        folders: Vec::new(),
+        items: vec![other_hud(inv)?],
+        bulk: false,
+    })
+}
+
+/// `AURORA_DEMO_INVENTORY=aurora-tags-contents`, after [`seed_lost_tag`]: that
+/// HUD in the contents of the demo's cube, moved to the inventory.
+pub fn from_contents(world: &crate::world::World) -> Vec<aurora_net::build::BuildCmd> {
+    use aurora_net::build::BuildCmd;
+    if std::env::var("AURORA_DEMO_INVENTORY").as_deref() != Ok("aurora-tags-contents") {
+        return Vec::new();
+    }
+    let cube = world.objects.iter().find(|(_, object)| object.key.local_id == 118);
+    let (Some((_, cube)), Some(hud)) = (cube, other_hud(&world.inventory)) else {
+        return Vec::new();
+    };
+    let (handle, local_id) = (cube.key.region, cube.key.local_id);
+    vec![
+        BuildCmd::UpdateTaskInventory {
+            handle,
+            local_id,
+            item: Box::new(crate::build::task_inventory::from_inventory(cube.full_id, &hud)),
+        },
+        BuildCmd::MoveTaskInventory {
+            handle,
+            local_id,
+            item_id: hud.id,
+            folder_id: world.inventory.root,
+        },
+    ]
+}
+
+/// The HUD of [`seed_lost_tag`], no copy, as another item.
+fn other_hud(inv: &Inventory) -> Option<InvItem> {
     let object = inv.items.get(&Uuid::from_u128(8100))?;
     let rights = super::actions::FULL & !super::actions::COPY;
-    let hud = InvItem {
+    Some(InvItem {
         id: Uuid::from_u128(8198),
         name: aurora_i18n::tr!("common-demo-hud").into(),
         asset_id: Uuid::nil(),
@@ -406,11 +442,6 @@ pub fn taken_back(inv: &Inventory) -> Option<NetEvent> {
         owner_mask: rights,
         favorite: false,
         ..object.clone()
-    };
-    Some(NetEvent::InventoryUpdated {
-        folders: Vec::new(),
-        items: vec![hud],
-        bulk: false,
     })
 }
 

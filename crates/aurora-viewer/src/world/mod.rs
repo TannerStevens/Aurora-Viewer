@@ -5568,6 +5568,7 @@ impl World {
                 None
             }
             NetEvent::InventoryContents(c) => {
+                self.offer_contents_tags_back(&c);
                 self.inventory.apply_snapshots(c, true);
                 None
             }
