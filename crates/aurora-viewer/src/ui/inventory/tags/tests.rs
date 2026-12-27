@@ -1289,14 +1289,81 @@ fn ticks(editor: &Editor, tags: &[&str]) -> Vec<Tick> {
 }
 
 #[test]
-fn a_tag_is_ticked_when_all_the_selected_items_have_it_itself() {
+fn a_tag_is_ticked_as_the_selected_items_have_it_or_one_under_it() {
+    use Tick::{All, Covered, None, Some};
     let inv = inventory();
     // 8113 is a link to 8100
     let (one, _) = editor(&inv, &[8113, 8100]);
     let tags = ["demo", "object", "object.prim", "wishlist"];
-    assert_eq!(ticks(&one, &tags), [Tick::All, Tick::None, Tick::All, Tick::None]);
+    assert_eq!(ticks(&one, &tags), [All, Covered, All, None]);
     let (two, _) = editor(&inv, &[8100, 8102]);
-    assert_eq!(ticks(&two, &tags), [Tick::All, Tick::None, Tick::Some, Tick::None]);
+    assert_eq!(ticks(&two, &tags), [All, Covered, Some, None]);
+    assert_eq!(ticks(&two, &["build", "build.script", "build.texture"]), [Covered, Some, None]);
+    // two levels up, and an item with two tags of the branch is one
+    let (item, _) = editor(&inv, &[8112]);
+    assert_eq!(
+        ticks(&item, &["clothing", "clothing.accessory", "clothing.shirt"]),
+        [Covered, Covered, None]
+    );
+    let (item, _) = editor(&inv, &[8109]);
+    assert_eq!(item.summary.click(&path("object")), Click::Nothing);
+    // an item that has the tag itself, whatever another has under it
+    let mut inv = inv;
+    assign(&mut inv, &[8102], "object");
+    let (two, _) = editor(&inv, &[8100, 8102]);
+    assert_eq!(ticks(&two, &["object"]), [Some]);
+}
+
+/// Clicks on the row of `build` from there: what each says it does, what the
+/// items have then, and one step to undo each.
+#[test]
+fn a_click_gives_a_tag_only_where_nothing_covers_it() {
+    let has = |inv: &Inventory| [8100, 8102, 8104].map(|item| tags_of(inv, item).contains(&"build"));
+    let mut inv = inventory();
+    let tag = path("build");
+    // 8113 is a link to 8100, untagged under build; the two others have
+    // build.script and build.texture
+    let (mut mixed, selection) = editor(&inv, &[8113, 8102, 8104]);
+    assert_eq!(mixed.summary.tick(&tag), Tick::Covered);
+    assert_eq!(mixed.summary.click(&tag), Click::Give(1));
+    let help = mixed.summary.click_help(Tick::Covered, &tag);
+    let covered = aurora_i18n::tr!("inventory-tags-row-covered-more", tag = "build.script", count = 1usize);
+    let click = aurora_i18n::tr!("inventory-tags-row-give-rest", count = 1usize);
+    assert_eq!(help, format!("{covered}\n{click}"));
+    mixed.perform(&mut inv, Ask::Tick(tag.clone()));
+    mixed.refresh(&inv, &selection);
+    assert_eq!(has(&inv), [true, false, false]);
+    // no one is left without it: off the one that has it
+    assert_eq!(mixed.summary.tick(&tag), Tick::Some);
+    assert_eq!(mixed.summary.click(&tag), Click::Take(1));
+    mixed.perform(&mut inv, Ask::Tick(tag.clone()));
+    assert_eq!(has(&inv), [false; 3]);
+    inv.tags.undo();
+    assert_eq!(has(&inv), [true, false, false]);
+    inv.tags.undo();
+    assert_eq!(has(&inv), [false; 3]);
+    // all covered: nothing, and no step
+    let (mut all, selection) = editor(&inv, &[8102, 8104]);
+    let revision = inv.tags.revision();
+    assert_eq!((all.summary.tick(&tag), all.summary.click(&tag)), (Tick::Covered, Click::Nothing));
+    let help = all.summary.click_help(Tick::Covered, &tag);
+    assert!(help.ends_with(aurora_i18n::tr!("inventory-tags-row-nothing")), "{help}");
+    all.perform(&mut inv, Ask::Tick(tag.clone()));
+    assert_eq!(inv.tags.revision(), revision);
+    // typed, it is given all the same
+    all.perform(&mut inv, Ask::Give(tag.clone()));
+    all.refresh(&inv, &selection);
+    assert_eq!(has(&inv), [false, true, true]);
+    assert_eq!((all.summary.tick(&tag), all.summary.click(&tag)), (Tick::All, Click::Take(2)));
+    all.perform(&mut inv, Ask::Tick(tag.clone()));
+    assert_eq!(has(&inv), [false; 3]);
+    // one tag covers it
+    let (one, _) = editor(&inv, &[8104]);
+    let help = one.summary.click_help(Tick::Covered, &tag);
+    assert!(
+        help.starts_with(&aurora_i18n::tr!("inventory-tags-row-covered", tag = "build.texture")),
+        "{help}"
+    );
 }
 
 #[test]
@@ -1330,7 +1397,8 @@ fn a_click_on_a_tag_does_nothing_without_items_or_while_a_row_asks() {
     let revision = window.inv.tags.revision();
     window.click_row("build");
     assert_eq!(window.inv.tags.revision(), revision);
-    let mut window = Window::new(inventory(), &[8104]);
+    // (untagged: nothing covers the tag)
+    let mut window = Window::new(inventory(), &[8107]);
     let ask = |window: &mut Window, rename: bool| {
         let editor = window.st.tag_editor.as_mut().unwrap();
         if rename {
@@ -1349,13 +1417,13 @@ fn a_click_on_a_tag_does_nothing_without_items_or_while_a_row_asks() {
     ask(&mut window, true);
     window.click_row("build");
     assert!(window.editor().rename.is_none());
-    assert_eq!(tags_of(&window.inv, 8104), ["build.texture"]);
+    assert!(tags_of(&window.inv, 8107).is_empty());
     ask(&mut window, false);
     window.click_row("build");
-    assert_eq!(tags_of(&window.inv, 8104), ["build.texture"]);
+    assert!(tags_of(&window.inv, 8107).is_empty());
     window.st.tag_editor.as_mut().unwrap().delete = None;
     window.click_row("build");
-    assert_eq!(tags_of(&window.inv, 8104), ["build", "build.texture"]);
+    assert_eq!(tags_of(&window.inv, 8107), ["build"]);
 }
 
 #[test]

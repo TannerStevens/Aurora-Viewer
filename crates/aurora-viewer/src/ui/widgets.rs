@@ -4223,18 +4223,35 @@ fn check_row(ui: &mut egui::Ui, p: &Palette, on: &mut bool, label: egui::WidgetT
     if ui.is_rect_visible(rect) {
         let hot = resp.hovered() || resp.has_focus();
         let square = mark_square(ui, rect);
-        paint_check(ui, p, square, checked, mixed, hot);
+        let check = match (mixed, checked) {
+            (true, _) => Check::Mixed,
+            (false, true) => Check::On,
+            (false, false) => Check::Off,
+        };
+        paint_check(ui, p, square, check, hot);
         mark_label(ui, p, rect, square, galley);
     }
     resp
 }
 
+/// What [`paint_check`] shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    Off,
+    On,
+    Mixed,
+    /// Off, but as good as on by something else: an empty box with a quiet
+    /// tick.
+    Covered,
+}
+
 /// The square of [`checkbox`] and [`checkbox_mixed`], painted only: for a row
 /// that takes the click itself.
-pub fn paint_check(ui: &egui::Ui, p: &Palette, square: egui::Rect, checked: bool, mixed: bool, hot: bool) {
+pub fn paint_check(ui: &egui::Ui, p: &Palette, square: egui::Rect, check: Check, hot: bool) {
     let painter = ui.painter();
-    painter.rect_filled(square, ui.visuals().window_corner_radius, mark_fill(p, checked || mixed, hot));
-    if !(checked || mixed) {
+    let filled = matches!(check, Check::On | Check::Mixed);
+    painter.rect_filled(square, ui.visuals().window_corner_radius, mark_fill(p, filled, hot));
+    if !filled {
         // an empty box stays visible on a panel of nearly its own color
         painter.rect_stroke(
             square,
@@ -4243,14 +4260,15 @@ pub fn paint_check(ui: &egui::Ui, p: &Palette, square: egui::Rect, checked: bool
             egui::StrokeKind::Inside,
         );
     }
-    let mark = Stroke::new(1.6, p.on_accent);
-    if mixed {
+    let color = if filled { p.on_accent } else { p.muted };
+    let mark = Stroke::new(1.6, color);
+    if check == Check::Mixed {
         painter.hline(square.shrink(3.5).x_range(), square.center().y, mark);
-    } else if checked {
+    } else if check != Check::Off {
         match super::icons::global("check") {
             Some(icon) => {
                 let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                painter.image(icon.id(), square.shrink(1.0), uv, p.on_accent);
+                painter.image(icon.id(), square.shrink(1.0), uv, color);
             }
             // no icon theme: the tick is drawn
             None => {

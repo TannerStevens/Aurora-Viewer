@@ -9962,8 +9962,13 @@ Viewer's upload window.
   in the window and in the details or the properties. At 700 the demo script
   and shirt join the selection: capture 750 shows "demo" on the three and the
   other tags dimmed, "1 of 3". Under All tags, "demo" is ticked and those
-  that some have show a dash: a click on a row gives the tag to the three, the
-  next takes it off, and the text being typed stays. Check that typing completes a tag, that Enter
+  that some have show a dash. "build", "clothing" and "object", which none has
+  but whose subtags some have, show a quiet tick in an empty box: they are
+  covered, and their tooltip names by what. A click on a row gives the tag to
+  the items that have neither it nor a tag under it; when there is none left,
+  it takes it off those that have it, or does nothing when all are covered.
+  The tooltip says which, and the text being typed stays. A tag typed is given
+  to all, covered or not. Check that typing completes a tag, that Enter
   never makes a new one unless its "Create" row was chosen with the arrow,
   that Escape closes the list and not the window, a rename and a delete under
   All tags with Undo, and that a click on a tag of the details shows its

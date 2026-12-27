@@ -16590,6 +16590,20 @@ inventory-tags-create = Créer « { $tag } »
 inventory-tags-all = Toutes les étiquettes
 inventory-tags-row-give = Cliquez pour la donner aux éléments sélectionnés
 inventory-tags-row-take = Cliquez pour la retirer des éléments sélectionnés
+inventory-tags-row-give-rest = { $count ->
+    [one] Cliquez pour la donner à l’élément sélectionné qui n’a ni celle-ci ni une étiquette placée sous elle
+   *[other] Cliquez pour la donner aux { $count } éléments sélectionnés qui n’ont ni celle-ci ni une étiquette placée sous elle
+}
+inventory-tags-row-take-some = { $count ->
+    [one] Cliquez pour la retirer de l’élément sélectionné qui l’a
+   *[other] Cliquez pour la retirer des { $count } éléments sélectionnés qui l’ont
+}
+inventory-tags-row-nothing = Rien à donner : chaque élément sélectionné a une étiquette placée sous celle-ci
+inventory-tags-row-covered = Couverte par { $tag }
+inventory-tags-row-covered-more = { $count ->
+    [one] Couverte par { $tag } et { $count } autre
+   *[other] Couverte par { $tag } et { $count } autres
+}
 inventory-tags-delete-confirm = { $count ->
     [one] Supprimer « { $tag } » ? { $count } élément la perd.
    *[other] Supprimer « { $tag } » ? { $count } éléments la perdent.

@@ -16573,6 +16573,20 @@ inventory-tags-create = Create “{ $tag }”
 inventory-tags-all = All tags
 inventory-tags-row-give = Click to give it to the selected items
 inventory-tags-row-take = Click to take it off the selected items
+inventory-tags-row-give-rest = { $count ->
+    [one] Click to give it to the selected item that has neither it nor a tag under it
+   *[other] Click to give it to the { $count } selected items that have neither it nor a tag under it
+}
+inventory-tags-row-take-some = { $count ->
+    [one] Click to take it off the selected item that has it
+   *[other] Click to take it off the { $count } selected items that have it
+}
+inventory-tags-row-nothing = Nothing to give: every selected item has a tag under it
+inventory-tags-row-covered = Covered by { $tag }
+inventory-tags-row-covered-more = { $count ->
+    [one] Covered by { $tag } and { $count } more
+   *[other] Covered by { $tag } and { $count } more
+}
 inventory-tags-delete-confirm = { $count ->
     [one] Delete “{ $tag }”? { $count } item loses it.
    *[other] Delete “{ $tag }”? { $count } items lose it.

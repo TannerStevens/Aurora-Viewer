@@ -129,23 +129,93 @@ struct Summary {
     items: Vec<(Uuid, Uuid)>,
     /// The tags some of them have, by path, and how many have it.
     tags: Vec<(TagPath, usize)>,
+    /// These and the ones above them, by path, and how many items have it or
+    /// one under it.
+    covered: Vec<(TagPath, usize)>,
 }
 
-/// Which of the selected items have a tag itself, not one under it.
+/// Which of the selected items have a tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tick {
+    /// None, nor one under it.
     None,
+    /// None has it itself, but some have one under it, which says as much.
+    Covered,
+    /// Some have it itself.
     Some,
+    /// All have it itself.
     All,
+}
+
+/// What a click on the row of a tag does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Click {
+    /// Gives it to these many: the items that have neither it nor one under
+    /// it, for which it would say nothing new.
+    Give(usize),
+    /// There is none of those: takes it off these many, which have it itself.
+    Take(usize),
+    /// Every item has one under it.
+    Nothing,
+}
+
+fn count_of(counts: &[(TagPath, usize)], tag: &TagPath) -> usize {
+    counts.binary_search_by(|(other, _)| other.cmp(tag)).map_or(0, |at| counts[at].1)
 }
 
 impl Summary {
     fn tick(&self, tag: &TagPath) -> Tick {
-        match self.tags.binary_search_by(|(other, _)| other.cmp(tag)) {
-            Ok(at) if self.tags[at].1 >= self.items.len() => Tick::All,
-            Ok(_) => Tick::Some,
-            Err(_) => Tick::None,
+        match count_of(&self.tags, tag) {
+            0 if count_of(&self.covered, tag) > 0 => Tick::Covered,
+            0 => Tick::None,
+            some if some < self.items.len() => Tick::Some,
+            _ => Tick::All,
         }
+    }
+
+    fn click(&self, tag: &TagPath) -> Click {
+        match (self.items.len() - count_of(&self.covered, tag), count_of(&self.tags, tag)) {
+            (0, 0) => Click::Nothing,
+            (0, some) => Click::Take(some),
+            (left, _) => Click::Give(left),
+        }
+    }
+
+    /// `tag` off the items that have it.
+    fn unassign(&self, tag: TagPath) -> Change {
+        Change::Unassign {
+            items: self.items.iter().map(|(_, item)| *item).collect(),
+            tag,
+        }
+    }
+
+    /// What a click on the row of `tag` does, after what covers the tag.
+    fn click_help(&self, tick: Tick, tag: &TagPath) -> String {
+        let all = self.items.len();
+        let click = match self.click(tag) {
+            Click::Give(left) if left == all => aurora_i18n::tr!("inventory-tags-row-give").to_owned(),
+            Click::Give(left) => aurora_i18n::tr!("inventory-tags-row-give-rest", count = left),
+            Click::Take(some) if some == all => aurora_i18n::tr!("inventory-tags-row-take").to_owned(),
+            Click::Take(some) => aurora_i18n::tr!("inventory-tags-row-take-some", count = some),
+            Click::Nothing => aurora_i18n::tr!("inventory-tags-row-nothing").to_owned(),
+        };
+        let mut under = self.under(tag);
+        let Some(first) = under.next().filter(|_| tick == Tick::Covered) else {
+            return click;
+        };
+        let covered = match under.count() {
+            0 => aurora_i18n::tr!("inventory-tags-row-covered", tag = first.as_str()),
+            more => aurora_i18n::tr!("inventory-tags-row-covered-more", tag = first.as_str(), count = more),
+        };
+        format!("{covered}\n{click}")
+    }
+
+    /// The tags the items have under `tag`.
+    fn under<'a>(&'a self, tag: &'a TagPath) -> impl Iterator<Item = &'a TagPath> {
+        self.tags
+            .iter()
+            .map(|(other, _)| other)
+            .filter(move |other| *other != tag && other.is_or_under(tag))
     }
 }
 
@@ -204,7 +274,8 @@ pub(super) struct Editor {
 #[derive(Debug, PartialEq)]
 enum Ask {
     Give(TagPath),
-    /// `Give` by the tag's row, which leaves the text of the add field.
+    /// A click on the tag's row ([`Click`]), which leaves the text of the add
+    /// field.
     Tick(TagPath),
     Take(TagPath),
     Create(TagPath),
@@ -321,13 +392,22 @@ impl Editor {
                 self.error = inv.tags.merge(&from, &to).err().map(|refused| refusal(refused, &to));
                 return;
             }
-            Ask::Give(tag) | Ask::Tick(tag) => Change::Assign {
+            Ask::Give(tag) => Change::Assign {
                 items: self.summary.items.iter().filter_map(|(entry, _)| snapshot(inv, *entry)).collect(),
                 tag,
             },
-            Ask::Take(tag) => Change::Unassign {
-                items: self.summary.items.iter().map(|(_, item)| *item).collect(),
-                tag,
+            Ask::Take(tag) => self.summary.unassign(tag),
+            Ask::Tick(tag) => match self.summary.click(&tag) {
+                Click::Nothing => return,
+                Click::Take(_) => self.summary.unassign(tag),
+                Click::Give(_) => {
+                    let has = |item: Uuid| inv.tags.of(item).iter().any(|other| inv.tags.path(*other).is_or_under(&tag));
+                    let left = self.summary.items.iter().filter(|(_, item)| !has(*item));
+                    Change::Assign {
+                        items: left.filter_map(|(entry, _)| snapshot(inv, *entry)).collect(),
+                        tag,
+                    }
+                }
             },
             Ask::Create(tag) => Change::Create { tag },
             Ask::Rename(tag, to) => Change::Rename { tag, to },
@@ -412,6 +492,8 @@ fn summary(inv: &Inventory, entries: &HashSet<Uuid>) -> Summary {
     let mut seen = HashSet::new();
     let mut items = Vec::new();
     let mut counts = std::collections::HashMap::new();
+    let mut covered = std::collections::HashMap::new();
+    let mut branch = HashSet::new();
     // (in an order of their own: a set's changes from one run to the next)
     let mut entries: Vec<Uuid> = entries.iter().copied().collect();
     entries.sort_unstable();
@@ -423,16 +505,31 @@ fn summary(inv: &Inventory, entries: &HashSet<Uuid>) -> Summary {
         items.push((entry, item));
         for tag in inv.tags.of(item) {
             *counts.entry(*tag).or_insert(0usize) += 1;
+            // (a tag met twice was met with all those above it)
+            let above = std::iter::successors(Some(*tag), |tag| inv.tags.parent(*tag));
+            branch.extend(above.take_while(|tag| !branch.contains(tag)).collect::<Vec<_>>());
+        }
+        for tag in branch.drain() {
+            *covered.entry(tag).or_insert(0usize) += 1;
         }
     }
-    let mut tags: Vec<(TagPath, usize)> = counts.into_iter().map(|(tag, n)| (inv.tags.path(tag).clone(), n)).collect();
-    tags.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let by_path = |counts: std::collections::HashMap<_, usize>| {
+        let mut counts: Vec<(TagPath, usize)> = counts.into_iter().map(|(tag, n)| (inv.tags.path(tag).clone(), n)).collect();
+        counts.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        counts
+    };
+    let (tags, covered) = (by_path(counts), by_path(covered));
     let name = match items.as_slice() {
         // the item that takes the tags, not the link selected to it
         [(entry, item)] => Some(rules::name(inv, if inv.items.contains_key(item) { *item } else { *entry })),
         _ => None,
     };
-    Summary { name, items, tags }
+    Summary {
+        name,
+        items,
+        tags,
+        covered,
+    }
 }
 
 /// Every tag, each right before what is under it.
@@ -880,8 +977,8 @@ impl Editor {
 
     /// A tag, its number of items, and its buttons under the pointer. With
     /// items selected, `tick` tells which of them have it, and a click on the
-    /// row gives it to all or takes it off, but not while another row asks
-    /// something.
+    /// row gives it or takes it off ([`Click`]), but not while another row
+    /// asks something.
     fn node_row(&mut self, ui: &mut egui::Ui, p: &Palette, node: &Node, editable: bool, tick: Option<Tick>, asking: bool) -> Option<Ask> {
         let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), ROW));
         // (without its buttons it counts for as many ids: what follows keeps
@@ -901,10 +998,7 @@ impl Editor {
         if let Some(tick) = tick {
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, !asking, tick == Tick::All, node.path.as_str()));
             if response.clicked() {
-                ask = Some(match tick {
-                    Tick::All => Ask::Take(node.path.clone()),
-                    Tick::Some | Tick::None => Ask::Tick(node.path.clone()),
-                });
+                ask = Some(Ask::Tick(node.path.clone()));
             }
         }
         let hot = ui.rect_contains_pointer(rect);
@@ -922,7 +1016,13 @@ impl Editor {
             let side = ui.spacing().icon_width;
             let square = egui::Rect::from_center_size(egui::pos2(rect.left() + 4.0 + side / 2.0, rect.center().y), Vec2::splat(side));
             let hot = response.hovered() || response.has_focus();
-            widgets::paint_check(ui, p, square, tick == Tick::All, tick == Tick::Some, hot && !asking);
+            let check = match tick {
+                Tick::None => widgets::Check::Off,
+                Tick::Covered => widgets::Check::Covered,
+                Tick::Some => widgets::Check::Mixed,
+                Tick::All => widgets::Check::On,
+            };
+            widgets::paint_check(ui, p, square, check, hot && !asking);
             x += side + 4.0;
         }
         widgets::paint_glyph(ui.painter(), "tags-filled", egui::pos2(x, rect.center().y), 13.0, p.muted);
@@ -940,14 +1040,10 @@ impl Editor {
         if cut || node.depth > 0 {
             response = response.on_hover_text(node.path.as_str());
         }
-        match tick {
-            Some(Tick::All) if !asking => {
-                response.on_hover_text(aurora_i18n::tr!("inventory-tags-row-take"));
-            }
-            Some(_) if !asking => {
-                response.on_hover_text(aurora_i18n::tr!("inventory-tags-row-give"));
-            }
-            _ => {}
+        if let Some(tick) = tick.filter(|_| !asking) {
+            response.on_hover_ui(|ui| {
+                ui.label(self.summary.click_help(tick, &node.path));
+            });
         }
         if buttons == 0.0 {
             ui.skip_ahead_auto_ids(1);

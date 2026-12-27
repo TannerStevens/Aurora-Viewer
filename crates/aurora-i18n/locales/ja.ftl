@@ -16338,6 +16338,20 @@ inventory-tags-create = 「{ $tag }」を作成
 inventory-tags-all = すべてのタグ
 inventory-tags-row-give = クリックすると、選択したアイテムに付けます
 inventory-tags-row-take = クリックすると、選択したアイテムから外します
+inventory-tags-row-give-rest = { $count ->
+    [one] クリックすると、このタグもその下のタグも付いていない選択アイテム{ $count }個に付けます
+   *[other] クリックすると、このタグもその下のタグも付いていない選択アイテム{ $count }個に付けます
+}
+inventory-tags-row-take-some = { $count ->
+    [one] クリックすると、このタグが付いている選択アイテム{ $count }個から外します
+   *[other] クリックすると、このタグが付いている選択アイテム{ $count }個から外します
+}
+inventory-tags-row-nothing = 選択したアイテムにはすべて、この下のタグが付いているため、付ける必要はありません
+inventory-tags-row-covered = 「{ $tag }」に含まれています
+inventory-tags-row-covered-more = { $count ->
+    [one] 「{ $tag }」とほか{ $count }個のタグに含まれています
+   *[other] 「{ $tag }」とほか{ $count }個のタグに含まれています
+}
 inventory-tags-delete-confirm = { $count ->
     [one] 「{ $tag }」を削除しますか？{ $count }個のアイテムからタグが外れます。
    *[other] 「{ $tag }」を削除しますか？{ $count }個のアイテムからタグが外れます。

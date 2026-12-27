@@ -216,6 +216,11 @@ impl Tags {
         self.index.find(path)
     }
 
+    /// The tag right above it.
+    pub fn parent(&self, tag: TagId) -> Option<TagId> {
+        self.index.parent(tag)
+    }
+
     /// The tags under no other, by name.
     pub fn roots(&self) -> &[TagId] {
         self.index.roots()

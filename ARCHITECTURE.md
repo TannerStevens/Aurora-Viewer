@@ -3104,8 +3104,9 @@ properties. The editor follows its window's selection, or keeps to the item
 whose properties opened it; what it shows of a selection is read again only
 when the selection, the inventory or the tags change. It applies its changes
 to `Inventory::tags` itself, from the three places that draw the inventory's
-floaters. A click on a tag of "All tags" gives it to the selected items, or
-takes it off when all have it (`Tick`). A click on a pill, or on "Show the items with this tag" in the
+floaters. A row of "All tags" tells whether the selected items have the tag
+itself or one under it, which covers it (`Tick`), and a click on it gives the
+tag to those that have neither, or takes it off when there is none (`Click`). A click on a pill, or on "Show the items with this tag" in the
 editor, browses the tag in its window (`tags::browse`), or through
 `InvAction::SearchTag` in the main one when the window has no list of its
 own. `InventoryPreferences::tags_enabled` (on by default) hides the menu
