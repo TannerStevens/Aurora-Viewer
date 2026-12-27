@@ -69,6 +69,7 @@ Policy (the last one through a summary).
 | TPV 2.g, 2.k, and our rule "No data of our own in shared places" | Nothing marks what an assistant made: no code in a name, a description or an asset. |
 | TPV 9.g, Scripted Agent Policy | A bot acts "with little or no human direction". An account run mainly by a program must be flagged as a scripted agent. |
 | TPV 1.c, 4.b.i | The feature is disclosed, with what leaves the PC. |
+| Linden Lab's post on Scripted Agents (December 2026, excerpts read on 2026-12-27) | A scripted agent has a legitimate purpose, stays within the limits on automated messages, respects residents' privacy controls and estates' access restrictions, does not manipulate traffic, and its account is properly identified. |
 
 ## Where we stand
 
@@ -88,6 +89,22 @@ Policy (the last one through a summary).
    and the form of the answers enforces them (below).
 6. **Visible, logged, stoppable.** A sign while an assistant is connected, a
    log on this PC of exactly what left it, and one Stop button.
+
+7. **No presence of its own.** The link sends nothing by itself, never keeps
+   an avatar in a place or stops it from going idle, and waits when nobody is
+   at the computer. It is no way to raise a place's traffic.
+
+Two points are open, and both are settled before any tool that reads or
+changes the world exists:
+
+- **Estates that refuse scripted agents.** The world tools must not be a way
+  to act on such an estate. What the viewer can know of an estate's rule is
+  still to be found.
+- **Whether the account is a scripted agent.** Our reading is that a user who
+  is present and approves each change is a person using a tool. Only Linden
+  Lab can say, and if they read it otherwise the user sets the Scripted Agent
+  status of the account themselves. Reading one's own inventory is the
+  weakest case for it; changing the world is the strongest.
 
 ## What we protect against
 
@@ -206,9 +223,32 @@ A box in one region, on whole 4 m cells, with a floor and a ceiling. It is
 valid only while the user may build on every one of its cells. If it changes
 while a plan waits or runs, that plan is over.
 
-The rest is for the viewer: only objects the assistant made, that the user
-still owns, inside the area, can be edited or deleted. Nothing is written on
-them. No textures, names or descriptions, and a deletion goes to the Trash.
+What an assistant may do there comes in three steps, the least risky first.
+Each is a group of tools of its own, and a later one may never be built.
+
+1. **Arrange what is already there.** Move and turn objects the user owns
+   that are wholly inside the area, and stay inside it. Not a locked object,
+   not an attachment, not a group's nor someone else's. Nothing is deleted,
+   taken, linked or edited; nothing new appears. Undoing puts each object
+   back exactly where it was.
+2. **Place things from the user's inventory**, and take back only what the
+   assistant placed. The first version leaves out items the user cannot
+   copy: placing one takes it out of the inventory, and the viewer cannot
+   promise to bring it back.
+3. **Make new objects.** Only objects the assistant made, that the user still
+   owns, inside the area, can be edited or deleted. No textures, names or
+   descriptions, and a deletion goes to the Trash.
+
+Nothing is written on any object.
+
+The request for a plan that places things shows each item by its own name,
+where it goes (a preview in the world) and how many there are. It has no line
+saying that an item holds scripts: nearly every object does, the viewer cannot
+know it of an item still in the inventory, and a warning on every line is one
+nobody reads. The text shown when the area is set up says once that placed
+objects may run their scripts, as when the user places them. The land impact
+of an object is known only once it is out: the work reports it and stops
+before the parcel is full.
 
 ## Limits
 
