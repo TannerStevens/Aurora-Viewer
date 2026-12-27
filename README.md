@@ -1337,6 +1337,8 @@ exe before publishing; the local build also writes it to `version.txt`.
 | `-h`, `--help` | Shows the help |
 | `-V`, `--version` | Prints the built version then exits, with no window, log or network |
 | `--uninstall` | Removes what Aurora registered on this computer, prints it and the folders left, then exits, with no window |
+| `--mcp-stdio` | Opens no viewer: relays an AI assistant's MCP messages to the viewer already running ([docs/AGENT_LINK.md](docs/AGENT_LINK.md)) |
+| `--account <name>` | With `--mcp-stdio`: the viewer logged in with this account, when several run |
 | `--safe` | Starts on the safe graphics (the Potato level); your graphics settings are kept aside and the login screen offers them back |
 
 - `--title`: the build profile ends the title (Dev, Release, Debug); the log
@@ -1376,6 +1378,9 @@ exe before publishing; the local build also writes it to `version.txt`.
   removed. On Windows, run it as `aurora-viewer.exe --uninstall | more` so
   the terminal waits for its text. With `AURORA_DEMO=1` it is a dry run that
   removes nothing.
+- `--mcp-stdio`: for the settings of an AI assistant, not for a terminal. It
+  works on Windows too, where Aurora has no console: the assistant gives it
+  pipes.
 - `--login`: the account follows the usual "remember" choices; a single
   user name is written `<name> Resident`. `--grid` alone selects the grid of
   a new account's form. Aurora takes no password on the command line, where

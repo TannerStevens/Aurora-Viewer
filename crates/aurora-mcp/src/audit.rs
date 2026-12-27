@@ -1,0 +1,111 @@
+//! What happened, for the log on this PC: the only place where the user can
+//! see exactly what left it. The core makes the records; the viewer writes,
+//! rotates, shows and deletes them.
+
+use crate::Refusal;
+use crate::job::JobId;
+
+/// How a session ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// The client went away.
+    Disconnected,
+    /// The user pressed Stop.
+    Stopped,
+    /// The user refused the connection.
+    Refused,
+    /// The link was turned off, or the viewer logs out or quits.
+    Off,
+}
+
+/// How the user, or the time, answered a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Approved,
+    Declined,
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Connected {
+        /// The client's own words, on one line.
+        client: String,
+    },
+    Accepted,
+    /// A choice of the user for this session ("world_read"…).
+    Choice {
+        name: &'static str,
+        on: bool,
+    },
+    Called {
+        tool: String,
+        /// What the client asked, cut at [`MAX_ARGUMENTS`] bytes.
+        arguments: String,
+    },
+    /// What left the PC, whole.
+    Sent {
+        tool: String,
+        body: String,
+    },
+    Refused {
+        tool: String,
+        why: Refusal,
+    },
+    Asked {
+        job: JobId,
+        tool: &'static str,
+        count: usize,
+    },
+    Answered {
+        job: JobId,
+        answer: Answer,
+    },
+    JobEnded {
+        job: JobId,
+        state: &'static str,
+    },
+    /// The user undid the last local change from the interface.
+    Undone {
+        job: JobId,
+    },
+    Ended(End),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Record {
+    /// Seconds since 1970, UTC.
+    pub unix: u64,
+    pub event: Event,
+}
+
+/// The arguments kept in a record.
+pub const MAX_ARGUMENTS: usize = 16 * 1024;
+
+/// `text` cut at `max` bytes, on a character.
+pub(crate) fn cut(text: String, max: usize) -> String {
+    match text
+        .char_indices()
+        .map(|(at, c)| at + c.len_utf8())
+        .take_while(|end| *end <= max)
+        .last()
+    {
+        Some(end) if end < text.len() => text[..end].to_owned(),
+        _ if text.len() > max => String::new(),
+        _ => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_are_cut_on_a_character() {
+        assert_eq!(cut("abc".into(), 3), "abc");
+        assert_eq!(cut("abcd".into(), 3), "abc");
+        assert_eq!(cut("éé".into(), 3), "é");
+        assert_eq!(cut("é".into(), 1), "");
+        assert_eq!(cut(String::new(), 0), "");
+    }
+}

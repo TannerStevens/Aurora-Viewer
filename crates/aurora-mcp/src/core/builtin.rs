@@ -1,0 +1,134 @@
+//! The tools of the core itself: what the link allows now, the jobs, and
+//! undo. They follow the same rules as the others.
+
+use super::{ApprovedCall, Core, Host, Reply};
+use crate::approval::{Line, Proposal, Shown};
+use crate::job::JobId;
+use crate::policy::{AreaState, Attended};
+use crate::spec::{Flag, Flags, Scope, ToolSpec};
+use crate::{Now, Refusal};
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Builtin {
+    Status,
+    JobStatus,
+    JobCancel,
+    Undo,
+}
+
+pub(super) const ALL: [Builtin; 4] = [Builtin::Status, Builtin::JobStatus, Builtin::JobCancel, Builtin::Undo];
+
+fn nothing() -> Value {
+    json!({ "type": "object", "properties": {} })
+}
+
+fn one_job() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "job": { "type": "string", "description": "The job id a call answered with." } },
+        "required": ["job"],
+    })
+}
+
+impl Builtin {
+    pub fn spec(self) -> ToolSpec {
+        let read = |name, description, schema| ToolSpec {
+            name,
+            description,
+            schema,
+            scope: Scope::LINK,
+            flags: Flags::NONE,
+            requires: &[],
+            accepts: &[],
+        };
+        match self {
+            Builtin::Status => read(
+                "viewer_status",
+                "What the user allows in this session, what is left of the budgets, and whether a build area is ready.",
+                nothing,
+            ),
+            Builtin::JobStatus => read("job_status", "Where a job stands, and its result once it is done.", one_job),
+            Builtin::JobCancel => read("job_cancel", "Cancels a job, or a request the user has not answered.", one_job),
+            Builtin::Undo => ToolSpec {
+                flags: Flags::of(&[Flag::ChangesLocal]),
+                ..read(
+                    "undo_last_batch",
+                    "Asks the user to undo the last local change of this session.",
+                    nothing,
+                )
+            },
+        }
+    }
+}
+
+pub(super) fn undo_proposal() -> Proposal {
+    Proposal {
+        lines: vec![Line {
+            label: "operation",
+            value: Shown::Label("undo"),
+        }],
+        count: 1,
+        ..Proposal::default()
+    }
+}
+
+impl Core {
+    pub(super) fn run_builtin(&mut self, host: &mut dyn Host, builtin: Builtin, call: &ApprovedCall, now: Now) -> Result<Reply, Refusal> {
+        match builtin {
+            Builtin::Status => Ok(Reply::Done(self.status(host, now))),
+            Builtin::JobStatus => {
+                let id = self.own_job(call)?;
+                let job = self.jobs.iter().find(|job| job.id == id).ok_or(Refusal::UnknownJob)?;
+                Ok(Reply::Done(job.state.report(id)))
+            }
+            Builtin::JobCancel => {
+                let id = self.own_job(call)?;
+                let cancelled = self.cancel_job(host, id, now);
+                Ok(Reply::Done(json!({ "job": id.to_string(), "cancelled": cancelled })))
+            }
+            // a change: it goes through its approval (`Core::propose`)
+            Builtin::Undo => Err(Refusal::NothingToUndo),
+        }
+    }
+
+    fn own_job(&self, call: &ApprovedCall) -> Result<JobId, Refusal> {
+        let given = call.arguments()["job"].as_str().ok_or(Refusal::UnknownJob)?;
+        let own = |job: &&super::Job| job.id.to_string() == given;
+        self.jobs.iter().find(own).map(|job| job.id).ok_or(Refusal::UnknownJob)
+    }
+
+    fn status(&mut self, host: &mut dyn Host, now: Now) -> Value {
+        let facts = host.facts();
+        let actions_left = self.grid.left(now);
+        let paused = self.grid.paused();
+        let Some(session) = &self.session else { return Value::Null };
+        let grants = &session.grants;
+        json!({
+            "allowed": {
+                "world_read": grants.world_read(),
+                "texts_of_others": grants.texts_of_others(),
+                "friends_and_places": grants.friends_and_places(),
+                "scopes": self.tools.iter().map(|(spec, _)| spec.scope).fold(Vec::new(), |mut seen, scope| {
+                    if grants.has(scope) && !seen.contains(&scope.0) {
+                        seen.push(scope.0);
+                    }
+                    seen
+                }),
+            },
+            "user_present": facts.attended == Attended::Present,
+            "build_area": match facts.area {
+                AreaState::None => json!({ "state": "none" }),
+                AreaState::Invalid => json!({ "state": "invalid" }),
+                AreaState::Valid(area) => {
+                    let (low, high) = area.corners();
+                    json!({ "state": "valid", "from": low, "to": high })
+                }
+            },
+            "grid_actions_left_today": actions_left,
+            "grid_paused": paused,
+            "objects_left": facts.room.map(|room| room.left()),
+            "result_sets": session.sets.len(),
+        })
+    }
+}

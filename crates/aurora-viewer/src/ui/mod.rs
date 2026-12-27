@@ -21,6 +21,7 @@
 //! egui user interface.
 
 pub mod about;
+pub mod agent_link;
 pub mod animation_explorer;
 pub mod ao;
 pub mod appearance;
@@ -216,6 +217,8 @@ pub struct Panels {
     pub dev_toolbox: bool,
     /// Advanced › Region console (SimConsoleAsync, estate managers).
     pub sim_console: bool,
+    /// Advanced › AI assistant (`ui/agent_link.rs`).
+    pub agent_link: bool,
     /// Group titles (FSFloaterGroupTitles): the toolbar's command and
     /// Contacts › Groups › Titles.
     pub group_titles: bool,
@@ -357,6 +360,7 @@ impl Panels {
             camera_position: false,
             dev_toolbox: false,
             sim_console: false,
+            agent_link: false,
             group_titles: false,
             wearable_favorites: false,
             snapshot: false,

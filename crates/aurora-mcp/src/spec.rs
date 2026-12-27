@@ -1,0 +1,365 @@
+//! What a tool declares about itself. The core knows no tool by name: it
+//! applies the rules of what the tool declares, from closed sets a tool
+//! cannot extend, and refuses a declaration that contradicts itself.
+
+use crate::land::Coverage;
+use serde_json::{Value, json};
+
+/// A property of a tool that matters to the rules (`policy::RULES`). Closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Flag {
+    /// Its output may hold other residents' data.
+    ExposesThirdParty,
+    /// Changes data kept on this PC only.
+    ChangesLocal,
+    /// Sends something to the grid.
+    ReachesGrid,
+    /// Other residents see the result.
+    VisibleToOthers,
+    /// Cannot be undone.
+    Irreversible,
+    /// Would run scripts: always refused, declared so that it is said.
+    RunsScripts,
+    /// Would cost money: always refused, declared so that it is said.
+    CostsMoney,
+}
+
+impl Flag {
+    pub const ALL: [Flag; 7] = [
+        Flag::ExposesThirdParty,
+        Flag::ChangesLocal,
+        Flag::ReachesGrid,
+        Flag::VisibleToOthers,
+        Flag::Irreversible,
+        Flag::RunsScripts,
+        Flag::CostsMoney,
+    ];
+}
+
+/// A set of [`Flag`]s.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Flags(u8);
+
+impl Flags {
+    pub const NONE: Flags = Flags(0);
+
+    pub const fn of(flags: &[Flag]) -> Flags {
+        let mut bits = 0;
+        let mut i = 0;
+        while i < flags.len() {
+            bits |= 1 << flags[i] as u8;
+            i += 1;
+        }
+        Flags(bits)
+    }
+
+    pub const fn has(self, flag: Flag) -> bool {
+        self.0 & (1 << flag as u8) != 0
+    }
+
+    /// Whether the tool changes something, here or in the world.
+    pub const fn writes(self) -> bool {
+        self.has(Flag::ChangesLocal) || self.has(Flag::VisibleToOthers)
+    }
+}
+
+/// What must be true before the tool is called. Closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Requirement {
+    /// The user may build on the land the call's target covers.
+    BuildRightOnTarget(Coverage),
+    /// A build area exists, is valid, and the user may build on all of it.
+    ValidBuildArea,
+}
+
+/// A group of tools the user grants together. A provider may add one; it is
+/// then granted apart, never by the approval of the connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Scope(pub &'static str);
+
+impl Scope {
+    /// The link itself: status, jobs, undo.
+    pub const LINK: Scope = Scope("link");
+    pub const INVENTORY: Scope = Scope("inventory");
+    pub const WORLD: Scope = Scope("world");
+    pub const BUILD: Scope = Scope("build");
+
+    /// Those the approval of the connection grants.
+    pub const BUILT_IN: [Scope; 4] = [Scope::LINK, Scope::INVENTORY, Scope::WORLD, Scope::BUILD];
+
+    pub fn is_built_in(self) -> bool {
+        Scope::BUILT_IN.contains(&self)
+    }
+}
+
+/// What the ids of a result set or of a call name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityKind {
+    Item,
+    Folder,
+    Object,
+}
+
+impl EntityKind {
+    pub const ALL: [EntityKind; 3] = [EntityKind::Item, EntityKind::Folder, EntityKind::Object];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            EntityKind::Item => "item",
+            EntityKind::Folder => "folder",
+            EntityKind::Object => "object",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<EntityKind> {
+        EntityKind::ALL.into_iter().find(|k| k.name() == name)
+    }
+}
+
+/// One tool, as its provider declares it.
+#[derive(Debug, Clone, Copy)]
+pub struct ToolSpec {
+    /// `a-z`, `0-9` and `_`, 64 at most.
+    pub name: &'static str,
+    pub description: &'static str,
+    /// The JSON Schema of its own arguments: an object, its `properties`
+    /// listed. The arguments the core reads itself ([`CORE_ARGUMENTS`]) are
+    /// added by the core.
+    pub schema: fn() -> Value,
+    pub scope: Scope,
+    pub flags: Flags,
+    pub requires: &'static [Requirement],
+    /// The kinds of ids it takes, as `ids` or `set`; none: it takes neither.
+    pub accepts: &'static [EntityKind],
+}
+
+/// The arguments the core reads and checks: a tool never declares them.
+pub const CORE_ARGUMENTS: [&str; 4] = ["target", "ids", "set", "kind"];
+
+/// Why a declaration is not accepted: a mistake in the viewer's code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecError {
+    Name,
+    Duplicate,
+    Schema,
+    /// The schema declares an argument the core reads itself.
+    CoreArgument,
+    /// Others see it, yet it does not say it reaches the grid.
+    VisibleWithoutGrid,
+    /// Irreversible, yet it changes nothing.
+    IrreversibleRead,
+    /// Shows other residents' data without a land rule to bound it.
+    ThirdPartyWithoutLand,
+    /// A write narrowed instead of refused where the user may not build.
+    ClippedWrite,
+    /// Others see it, without a land rule.
+    VisibleWithoutLand,
+}
+
+impl ToolSpec {
+    pub fn coverage(&self) -> Option<Coverage> {
+        self.requires.iter().find_map(|r| match r {
+            Requirement::BuildRightOnTarget(coverage) => Some(*coverage),
+            Requirement::ValidBuildArea => None,
+        })
+    }
+
+    pub fn needs_area(&self) -> bool {
+        self.requires.contains(&Requirement::ValidBuildArea)
+    }
+
+    /// Whether the declaration holds together.
+    pub fn check(&self) -> Result<(), SpecError> {
+        let named = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+        if self.name.is_empty() || self.name.len() > 64 || !self.name.chars().all(named) {
+            return Err(SpecError::Name);
+        }
+        let schema = (self.schema)();
+        if schema["type"] != "object" {
+            return Err(SpecError::Schema);
+        }
+        let Some(properties) = schema["properties"].as_object() else {
+            return Err(SpecError::Schema);
+        };
+        if CORE_ARGUMENTS.iter().any(|name| properties.contains_key(*name)) {
+            return Err(SpecError::CoreArgument);
+        }
+        let has = |flag| self.flags.has(flag);
+        if has(Flag::VisibleToOthers) && !has(Flag::ReachesGrid) {
+            return Err(SpecError::VisibleWithoutGrid);
+        }
+        if has(Flag::Irreversible) && !self.flags.writes() {
+            return Err(SpecError::IrreversibleRead);
+        }
+        if has(Flag::ExposesThirdParty) && self.requires.is_empty() {
+            return Err(SpecError::ThirdPartyWithoutLand);
+        }
+        if has(Flag::VisibleToOthers) && self.requires.is_empty() {
+            return Err(SpecError::VisibleWithoutLand);
+        }
+        if self.flags.writes() && self.coverage() == Some(Coverage::Clip) {
+            return Err(SpecError::ClippedWrite);
+        }
+        Ok(())
+    }
+
+    /// The schema the client sees: the tool's own arguments, and those the
+    /// core reads for it.
+    pub fn full_schema(&self) -> Value {
+        let mut schema = (self.schema)();
+        let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) else {
+            return schema;
+        };
+        if self.coverage().is_some() {
+            properties.insert("target".into(), crate::land::Target::schema());
+        }
+        if !self.accepts.is_empty() {
+            let kinds: Vec<&str> = self.accepts.iter().map(|k| k.name()).collect();
+            properties.insert(
+                "ids".into(),
+                json!({ "type": "array", "items": { "type": "string", "format": "uuid" }, "description": "What to act on, by id. Give this or `set`." }),
+            );
+            properties.insert(
+                "set".into(),
+                json!({ "type": "string", "description": "What to act on: the whole result set of an earlier search." }),
+            );
+            if kinds.len() > 1 {
+                properties.insert(
+                    "kind".into(),
+                    json!({ "type": "string", "enum": kinds, "description": "What `ids` names." }),
+                );
+            }
+        }
+        schema["additionalProperties"] = json!(false);
+        schema
+    }
+
+    /// The entry of `tools/list`.
+    pub fn listing(&self) -> Value {
+        json!({
+            "name": self.name,
+            "description": self.description,
+            "inputSchema": self.full_schema(),
+            "annotations": {
+                "readOnlyHint": !self.flags.writes(),
+                "destructiveHint": self.flags.has(Flag::Irreversible),
+            },
+        })
+    }
+
+    /// The arguments' shape: an object, without an argument the schema does
+    /// not list, with those it requires. The values are the tool's to read.
+    pub fn check_arguments(&self, args: &Value) -> Result<(), crate::Refusal> {
+        use crate::Refusal::BadArguments;
+        let Some(given) = args.as_object() else {
+            return Err(BadArguments("The arguments must be an object."));
+        };
+        let schema = self.full_schema();
+        let known = |name: &String| schema["properties"].get(name).is_some();
+        if !given.keys().all(known) {
+            return Err(BadArguments("An argument is not one of this tool's."));
+        }
+        let required = schema["required"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if !required.iter().filter_map(Value::as_str).all(|name| given.contains_key(name)) {
+            return Err(BadArguments("A required argument is missing."));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Refusal;
+
+    fn no_arguments() -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    fn tool(flags: &[Flag], requires: &'static [Requirement]) -> ToolSpec {
+        ToolSpec {
+            name: "a_tool",
+            description: "",
+            schema: no_arguments,
+            scope: Scope::WORLD,
+            flags: Flags::of(flags),
+            requires,
+            accepts: &[],
+        }
+    }
+
+    const ALL: &[Requirement] = &[Requirement::BuildRightOnTarget(Coverage::All)];
+    const CLIP: &[Requirement] = &[Requirement::BuildRightOnTarget(Coverage::Clip)];
+
+    #[test]
+    fn flags_are_told_apart() {
+        for flag in Flag::ALL {
+            let one = Flags::of(&[flag]);
+            assert!(Flag::ALL.into_iter().all(|other| one.has(other) == (other == flag)));
+        }
+        assert!(!Flags::NONE.writes());
+        assert!(!Flags::of(&[Flag::ReachesGrid, Flag::ExposesThirdParty]).writes());
+        assert!(Flags::of(&[Flag::ChangesLocal]).writes());
+        assert!(Flags::of(&[Flag::VisibleToOthers]).writes());
+    }
+
+    #[test]
+    fn a_declaration_that_contradicts_itself_is_refused() {
+        use Flag::*;
+        assert_eq!(tool(&[], &[]).check(), Ok(()));
+        assert_eq!(tool(&[VisibleToOthers], ALL).check(), Err(SpecError::VisibleWithoutGrid));
+        assert_eq!(
+            tool(&[VisibleToOthers, ReachesGrid], &[]).check(),
+            Err(SpecError::VisibleWithoutLand)
+        );
+        assert_eq!(tool(&[VisibleToOthers, ReachesGrid], CLIP).check(), Err(SpecError::ClippedWrite));
+        assert_eq!(tool(&[VisibleToOthers, ReachesGrid], ALL).check(), Ok(()));
+        assert_eq!(tool(&[Irreversible], &[]).check(), Err(SpecError::IrreversibleRead));
+        assert_eq!(tool(&[ExposesThirdParty], &[]).check(), Err(SpecError::ThirdPartyWithoutLand));
+        assert_eq!(tool(&[ExposesThirdParty], CLIP).check(), Ok(()));
+    }
+
+    #[test]
+    fn names_and_schemas_are_checked() {
+        for name in ["", "Upper", "with space", "dash-ed"] {
+            assert_eq!(ToolSpec { name, ..tool(&[], &[]) }.check(), Err(SpecError::Name), "{name:?}");
+        }
+        let array = ToolSpec {
+            schema: || json!({ "type": "array" }),
+            ..tool(&[], &[])
+        };
+        assert_eq!(array.check(), Err(SpecError::Schema));
+        let own_target = ToolSpec {
+            schema: || json!({ "type": "object", "properties": { "target": {} } }),
+            ..tool(&[], CLIP)
+        };
+        assert_eq!(own_target.check(), Err(SpecError::CoreArgument));
+    }
+
+    #[test]
+    fn the_core_adds_its_arguments_and_unknown_ones_are_refused() {
+        let plain = tool(&[], &[]);
+        assert!(plain.check_arguments(&json!({})).is_ok());
+        for args in [json!({ "target": {} }), json!({ "set": "s1" }), json!([]), json!(null)] {
+            assert!(matches!(plain.check_arguments(&args), Err(Refusal::BadArguments(_))), "{args}");
+        }
+        let full = ToolSpec {
+            accepts: &[EntityKind::Item, EntityKind::Folder],
+            schema: || json!({ "type": "object", "properties": { "tag": {} }, "required": ["tag"] }),
+            ..tool(&[], CLIP)
+        };
+        let properties = full.full_schema()["properties"].clone();
+        for name in ["tag", "target", "ids", "set", "kind"] {
+            assert!(properties.get(name).is_some(), "{name}");
+        }
+        assert!(full.check_arguments(&json!({ "tag": 1, "set": "s1" })).is_ok());
+        assert!(full.check_arguments(&json!({ "set": "s1" })).is_err());
+    }
+
+    #[test]
+    fn a_provider_scope_is_not_built_in() {
+        assert!(Scope::BUILT_IN.into_iter().all(Scope::is_built_in));
+        assert!(!Scope("tags").is_built_in());
+    }
+}

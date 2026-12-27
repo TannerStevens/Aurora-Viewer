@@ -9,7 +9,8 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! JSON-RPC 2.0 messages of the external editor protocol: what a client
+//! JSON-RPC 2.0 messages of the servers other programs of this computer
+//! connect to (the external editor protocol, Agent Link): what a client
 //! sends, decoded and checked, and the envelopes the viewer sends back.
 //!
 //! Port of LLJSONRPCConnection::onMessage / processMessage / validateMessage /

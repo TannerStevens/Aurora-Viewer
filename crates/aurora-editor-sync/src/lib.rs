@@ -26,12 +26,12 @@ pub mod challenge;
 pub mod demo_client;
 pub mod diagnostics;
 pub mod limits;
-pub mod rpc;
 pub mod runtime;
 pub mod server;
 pub mod subscriptions;
 pub mod upgrade;
 
+pub use aurora_json_rpc::rpc;
 pub use limits::Limits;
 pub use rpc::RpcError;
 pub use server::{ClientInfo, Config, Event, Hello, Responder, Server};

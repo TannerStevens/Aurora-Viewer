@@ -331,6 +331,7 @@ mod login_favorites;
 mod login_start;
 mod lost_textures;
 mod marketplace_listings;
+mod mcp;
 mod media_pack;
 mod money_tracker;
 mod monitor;
@@ -1572,6 +1573,11 @@ pub struct App {
     blender_live: crate::blender_live::Live,
     /// The external script editor sync's server (editor_sync.rs).
     editor_sync: crate::editor_sync::EditorSync,
+    /// Agent Link (app/mcp.rs), its window, its last frame and its demo.
+    mcp: crate::mcp::Mcp,
+    agent_link_ui: ui::agent_link::AgentLinkUi,
+    mcp_updated: Option<Instant>,
+    agent_link_demo: Option<std::sync::mpsc::Receiver<aurora_mcp_link::demo_client::Seen>>,
     task_transfer: std::collections::VecDeque<ui::inventory::task_drop::PendingTransfer>,
     /// "Copy to inventory" of objects' contents (app/contents_copy.rs).
     contents_copies: contents_copy::ContentsCopies,
@@ -3008,6 +3014,10 @@ impl App {
             imports: Default::default(),
             blender_live: Default::default(),
             editor_sync: Default::default(),
+            mcp: Default::default(),
+            agent_link_ui: Default::default(),
+            mcp_updated: None,
+            agent_link_demo: None,
             task_transfer: Default::default(),
             contents_copies: Default::default(),
             world_edits: Default::default(),
@@ -4499,6 +4509,7 @@ impl App {
         self.script_editors.disconnected();
         // the editor sync's server ends with the session
         self.editor_sync.stop();
+        self.stop_mcp();
         self.demo_script_sources.clear();
         self.hud_drag = None;
         self.media.clear();
@@ -8747,6 +8758,7 @@ impl App {
         // the copies of the script editors closed just before (ui/scripts/backup.rs)
         self.script_editors.back_up_before_exit();
         self.editor_sync.stop();
+        self.stop_mcp();
         crate::ui::scripts::backup::flush(Duration::from_secs(2));
         // the conversation log as it is now (LLConversationLog::cache), then
         // the last lines of the conversations reach their files
@@ -8783,6 +8795,7 @@ impl App {
             return;
         }
         self.exit_windows_hidden = true;
+        self.stop_mcp();
         if let Some(window) = self.current_window.upgrade() {
             // (a capture's window is not the user's either: opened neither
             // maximized nor where they left theirs)
@@ -9800,6 +9813,7 @@ impl App {
         }
         self.demo_script_steps();
         self.demo_editor_sync_steps();
+        self.demo_agent_link_steps();
         self.demo_script_recovery_steps();
         self.world_click_demo_steps();
         self.object_menu_demo_steps();
@@ -12334,6 +12348,7 @@ impl App {
         }
         // the external script editor sync
         self.update_editor_sync();
+        self.update_mcp();
         // experiences' details and permissions (questions, profile)
         for c in self.world.experiences.take_commands() {
             self.send(c);
@@ -25157,6 +25172,7 @@ impl App {
                     &mut self.world.sim_console,
                     &mut self.sim_console_input,
                 );
+                self.agent_link_windows(&ctx, &p);
                 t = self.ui_parts.lap(Part::UiPerf, t);
                 // environment selector (Firestorm's quick preferences lists)
                 if self.panels.environment || self.panels.quick_prefs || self.panels.phototools || self.panels.director {
@@ -30074,6 +30090,7 @@ impl ApplicationHandler for App {
         self.attention_window();
         self.external_links();
         self.game_control_dispatch(event_loop);
+        self.pump_mcp_without_frames();
         if self.gfx.as_ref().is_some_and(|g| !g.shown) {
             // Hidden windows may receive no RedrawRequested event. Keep
             // producing frames until a real presentation makes it visible,

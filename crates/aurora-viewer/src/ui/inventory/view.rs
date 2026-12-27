@@ -27,7 +27,7 @@
 //! LLPanelMainInventory. Views are cached by inventory generation and inputs;
 //! parallel sorting/filtering never changes server folder membership.
 
-use super::smart::{Field as SmartField, Matcher, Subject};
+use super::smart::{Field as SmartField, Matcher, Subject, Texts};
 use super::{Facts, Inventory, folder_name, rules};
 use crate::natural_order::cmp_folded;
 use rayon::prelude::*;
@@ -1942,7 +1942,6 @@ impl ViewCache {
                         return false;
                     }
                     let original_id = rules::original(inv, e.id).unwrap_or(e.id);
-                    let original = inv.items.get(&original_id).unwrap_or(it);
                     if recent_limit && (e.date <= 0 || e.date < recent) {
                         return false;
                     }
@@ -1955,20 +1954,12 @@ impl ViewCache {
                     if tab == 4 && !favored.contains(&e.parent) && !it.favorite {
                         return false;
                     }
-                    return matcher.matches(&Subject {
-                        id: e.id,
-                        folder: false,
+                    let texts = Texts {
                         name: &e.name,
                         desc: &e.desc,
                         parent_name: folder_names.get(&e.parent).copied().unwrap_or(""),
-                        creator: original.creator,
-                        kind: if original.inv_type == 17 { 6 } else { original.inv_type },
-                        owner_mask: rules::held(inv, original),
-                        worn: query.worn.contains(&original_id),
-                        linked,
-                        coalesced: original.asset_type == 6 && original.flags & super::OBJECT_HAS_MULTIPLE_ITEMS != 0,
-                        date: e.date,
-                    });
+                    };
+                    return matcher.matches(&Subject::item(inv, it, texts, &query.worn, e.date));
                 }
                 if (filters.links == Links::Only && !linked) || (filters.links == Links::Exclude && linked) {
                     return false;

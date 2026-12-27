@@ -19,6 +19,10 @@ else's work.
    user name, password, token or key. You may launch the viewer for the
    human; **they** log in and test on the grid. For safety, anything done on
    AGNI is done by the human.
+   Agent Link ([docs/AGENT_LINK.md](docs/AGENT_LINK.md)), which lets the
+   user's own AI assistant use a viewer the user logged in, is a feature of
+   the viewer and changes nothing here: the agents that develop it exercise
+   it in demo mode only, and the human validates it on the grid.
 2. **No secret in the repository**: no password, token, API key, capability
    URL or personal data (e-mail address, real name…). Grid places are not
    named either: the busy region of the human's measurements is **KB**, any

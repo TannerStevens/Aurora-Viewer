@@ -60,6 +60,12 @@ pub struct Cli {
     /// cmd_line.xml) for their "safe" feature mask (`LLFeatureManager::
     /// setSafe`), which none of them calls today.
     pub safe: bool,
+    /// `--mcp-stdio`: no viewer, the relay an AI assistant starts to reach
+    /// one that runs already (Agent Link, `mcp::relay`).
+    pub mcp_stdio: bool,
+    /// `--account <name>`, with `--mcp-stdio`: the viewer logged in with this
+    /// account, when several run.
+    pub account: Option<String>,
     help: bool,
     version: bool,
 }
@@ -139,6 +145,12 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
             cli.packaged = true;
         } else if a == "--safe" {
             cli.safe = true;
+        } else if a == "--mcp-stdio" {
+            cli.mcp_stdio = true;
+        } else if let Some(v) = a.strip_prefix("--account=") {
+            cli.account = Some(v.to_owned());
+        } else if a == "--account" {
+            cli.account = args.next();
         } else if let Some(mode) = a.strip_prefix("--vr-mode=") {
             cli.vr_mode = match mode {
                 "avatar" => crate::camera::VrView::Avatar,
@@ -312,6 +324,15 @@ pub fn title_slug() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_assistants_relay_is_a_flag_with_an_account() {
+        let cli = parse(["--mcp-stdio", "--account", "Test Resident"].into_iter().map(String::from));
+        assert!(cli.mcp_stdio);
+        assert_eq!(cli.account.as_deref(), Some("Test Resident"));
+        let cli = parse(["--url", "secondlife://Region/1/2/3", "--mcp-stdio"].into_iter().map(String::from));
+        assert!(!cli.mcp_stdio, "a link cannot carry it");
+    }
 
     #[test]
     fn uninstall_is_a_flag_and_a_link_cannot_carry_it() {

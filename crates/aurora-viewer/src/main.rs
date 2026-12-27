@@ -108,6 +108,7 @@ mod mac_quit;
 #[cfg(target_os = "macos")]
 mod mac_window_menu;
 mod machine_id;
+mod mcp;
 mod media;
 mod motion_blur;
 mod movement;
@@ -193,6 +194,11 @@ mod gpu_hints {
 }
 
 fn main() -> anyhow::Result<()> {
+    // the relay between an AI assistant and a running viewer: no window, no
+    // log, no graphics, and nothing on the standard output but the protocol
+    if cli::get().mcp_stdio {
+        return mcp::relay(cli::get().account.as_deref());
+    }
     allocator::refused::this_is_the_main_thread();
     // Preferences › Graphics › Overlays, read from the file alone: nothing
     // else of the viewer has started yet

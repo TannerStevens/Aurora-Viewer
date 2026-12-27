@@ -249,6 +249,8 @@ pub enum Kind {
     BlenderBackups,
     /// The LiveMesh link's secret files (`blender_live::token`).
     BlenderLive,
+    /// Agent Link's connection files and logs (`mcp::root`).
+    AgentLink,
     /// The NVIDIA DLSS files Preferences installs (a `dlss` build only).
     Dlss,
     /// The desktop entry and icon a Linux user installed from the archive.
@@ -369,6 +371,7 @@ pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blen
             .filter_map(|b| b.backups.clone().map(|dir| (Kind::BlenderBackups, dir))),
     );
     out.extend(crate::blender_live::token_folder().map(|dir| (Kind::BlenderLive, dir)));
+    out.extend(crate::mcp::root().map(|dir| (Kind::AgentLink, dir)));
     out.extend(dlss_listed(aurora_render::dlss_folder(), aurora_render::dlss_default_folder()).map(|dir| (Kind::Dlss, dir)));
     // docs/LINUX.md, "Start the viewer": installed by the user, from the archive
     if cfg!(target_os = "linux")
@@ -454,6 +457,7 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::Transcripts => tr!("uninstall-kind-transcripts"),
         Kind::BlenderBackups => tr!("uninstall-kind-blender-backups"),
         Kind::BlenderLive => tr!("uninstall-kind-blender-live"),
+        Kind::AgentLink => tr!("uninstall-kind-agent-link"),
         Kind::Dlss => tr!("uninstall-kind-dlss"),
         Kind::MenuEntry => tr!("uninstall-kind-menu-entry"),
         Kind::Viewer => tr!("uninstall-kind-viewer"),

@@ -871,6 +871,8 @@ pub struct Settings {
     /// Animations).
     pub bento_idle: bool,
     pub script_editor: crate::ui::scripts::settings::ScriptSettings,
+    /// Agent Link: the user's own AI assistant (docs/AGENT_LINK.md).
+    pub agent_link: crate::mcp::AgentLinkSettings,
     pub username: String,
     pub remember_username: bool,
     /// The saved account of the last login, as (login URI, lowercase user
@@ -3037,6 +3039,7 @@ impl Default for Settings {
             bento_idle: false,
             imports: Default::default(),
             script_editor: Default::default(),
+            agent_link: Default::default(),
             username: String::new(),
             remember_username: true,
             last_login: None,
@@ -3647,7 +3650,7 @@ fn for_mode(dir: PathBuf) -> PathBuf {
 
 /// Unit tests never read or write the user's folders: theirs are in the
 /// build folder of the worktree.
-fn unit_test_root() -> Option<PathBuf> {
+pub(crate) fn unit_test_root() -> Option<PathBuf> {
     #[cfg(test)]
     {
         Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/unit-test-user-data"))

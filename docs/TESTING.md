@@ -2457,6 +2457,9 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_SCRIPTS=<mode>` | Editing and saving scripts offline |
 | `AURORA_DEMO_SCRIPT_RECOVERY=1\|recover\|edit` | Copies of unsaved scripts and their recovery at login |
 | `AURORA_DEMO_EDITOR_SYNC=1\|<port>` | External script editor sync with a local demo editor |
+| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose` | Agent Link: a local demo assistant connects and reads the demo inventory |
+| `AURORA_AGENT_LINK=1\|0` | Agent Link on or off for this launch, the setting untouched |
+| `AURORA_AGENT_LINK_PORT=<port>` | Agent Link on this port of 127.0.0.1 (1024 or above) instead of one the system picks |
 | `AURORA_DEMO_LSL_BRIDGE=1` | Messages of the Firestorm LSL bridge (hidden) |
 | `AURORA_DEMO_MOVELOCK=<mode>` | Bridge lifecycle/lock and native sitting choice; see details below |
 | `AURORA_DEMO_BRIDGE_QUERY=radar\|scripts\|object\|error` | Bridge altitude correction, basic script and extended object-information reports |
@@ -3539,6 +3542,27 @@ gets the compile result ("Demo editor: compile result received, 1 error,
 line 6."; the demo compiler says `(5, 9)`, counted from 0). The log says `demo editor sync:` for each step. Nothing leaves
 the computer. A port already in use shows "Could not start external editor
 server on port …" instead.
+
+**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose`**: Agent Link
+([AGENT_LINK.md](AGENT_LINK.md)) in the demo, which never follows the
+user's own setting. With `1`, a local demo assistant
+(`aurora_mcp_link::demo_client`) connects from frame 300 on: the AI
+assistant window opens by itself with its request, and nothing is read until
+Allow is clicked (greyed for 0.7 s; no key presses it). Allowed, it reads the
+top folder, searches, reads details of what it found, then asks for a set
+that does not exist: the last line of the activity is a refusal. `accept`
+clicks for you at frame 420, for a screenshot. `listen` opens the link
+without that assistant, to try a real one: start it with `AURORA_DEMO=1` in
+its environment (`AURORA_DEMO=1 aurora-viewer --mcp-stdio`), without which
+the relay looks only for the user's own viewer. `disclose` shows the text
+read before the first use; Turn on opens the link for the run. The log says
+`demo agent link:` for each answer. The demo has its own folder
+(`agent-link/demo` in the viewer's local data): its connection file, its
+logs. Asset ids follow the rule of a real session, unlike the demo's windows.
+
+**`AURORA_AGENT_LINK=1|0`**: outside the demo, `1` turns the link on for this
+launch without the setting; the text before the first use still shows until
+it was accepted once. In the demo, `1` is `AURORA_DEMO_AGENT_LINK=listen`.
 
 **`AURORA_DEMO_HOVER_TIPS=bubble|card|readout|legacy[:all][:noland][:avatars]`** — the
 hover tips on for the session in that form (the Legacy Viewer's text

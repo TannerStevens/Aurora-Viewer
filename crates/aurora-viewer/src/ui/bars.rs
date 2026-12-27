@@ -1920,6 +1920,17 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                     )
                 });
             }
+            // Agent Link, Aurora's own (docs/AGENT_LINK.md)
+            menu::identified(ui, "agent-link", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    crate::ui::agent_link::ICON,
+                    aurora_i18n::tr!("agent-link-title"),
+                    crate::ui::agent_link::WINDOW,
+                    &mut panels.agent_link,
+                )
+            });
             // Advanced › Request Admin Status (Ctrl+Alt+G) / Leave Admin
             // Status (Advanced.RequestAdminStatus / LeaveAdminStatus): asked
             // of the region, which grants it or not

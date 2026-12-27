@@ -58,6 +58,10 @@ overflow-checks = true
 debug-assertions = true
 overflow-checks = true
 
+[profile.release.package.aurora-json-rpc]
+debug-assertions = true
+overflow-checks = true
+
 [profile.release.package.aurora-llsd]
 debug-assertions = true
 overflow-checks = true

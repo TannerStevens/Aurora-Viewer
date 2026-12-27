@@ -25,6 +25,8 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use super::view::Age;
+use crate::world::inventory::{Inventory, actions as rules};
+use aurora_net::inventory::InvItem;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Field {
@@ -298,6 +300,39 @@ pub struct Subject<'a> {
     pub linked: bool,
     pub coalesced: bool,
     pub date: i64,
+}
+
+/// The texts of an entry the rules look at, lowercased.
+#[derive(Clone, Copy, Default)]
+pub struct Texts<'a> {
+    pub name: &'a str,
+    pub desc: &'a str,
+    /// The name of the folder that holds it.
+    pub parent_name: &'a str,
+}
+
+impl<'a> Subject<'a> {
+    /// What the rules see of an item: its own name and place, the facts of
+    /// its original when it is a link. For the window's advanced search and
+    /// Agent Link's (`mcp/inventory.rs`): one reading of an item.
+    pub fn item(inv: &Inventory, it: &InvItem, texts: Texts<'a>, worn: &HashSet<Uuid>, date: i64) -> Subject<'a> {
+        let original_id = rules::original(inv, it.id).unwrap_or(it.id);
+        let original = inv.items.get(&original_id).unwrap_or(it);
+        Subject {
+            id: it.id,
+            folder: false,
+            name: texts.name,
+            desc: texts.desc,
+            parent_name: texts.parent_name,
+            creator: original.creator,
+            kind: if original.inv_type == 17 { 6 } else { original.inv_type },
+            owner_mask: rules::held(inv, original),
+            worn: worn.contains(&original_id),
+            linked: matches!(it.asset_type, 24 | 25),
+            coalesced: original.asset_type == 6 && original.flags & super::OBJECT_HAS_MULTIPLE_ITEMS != 0,
+            date,
+        }
+    }
 }
 
 enum Test {
