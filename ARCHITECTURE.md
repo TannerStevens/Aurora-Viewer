@@ -3487,10 +3487,15 @@ Agent Link ([docs/AGENT_LINK.md](docs/AGENT_LINK.md)) is `mcp/` in the viewer.
 rules for what is written out, and the `Provider` trait, one implementation
 for each part of the viewer that gives tools; `mcp/inventory.rs`: the first
 one, which searches with the inventory window's own `ui::inventory::smart`;
+`mcp/inventory/edit.rs`: moving things and making folders, judged by the
+window's own rules when planned and again when sent, with its own record for
+Undo; `mcp/presence.rs`: whether somebody is at the computer (Windows only);
 `mcp/audit_log.rs`: the log, on a thread of its own; `mcp/relay.rs`:
 `--mcp-stdio`. `app/mcp.rs` runs it once a frame (`update_mcp`, one call a
 frame at most) and holds `send_agent`, the only way from a tool to the grid:
-a closed list of actions (`AgentCmd`), empty today. `ui/agent_link.rs` has the
+a closed list of actions (`AgentCmd`: a change of the inventory). `Origin`
+says who asked for a command (the user, a scripted object, the assistant); it
+never leaves the viewer. `ui/agent_link.rs` has the
 windows. A tool added elsewhere implements `Provider` and is listed in
 `all_providers`: neither the core nor the transport changes.
 

@@ -33,10 +33,13 @@ pub struct JobSpec {
     pub timeout: Duration,
 }
 
-/// Proof that a local change can be undone: the tool keeps what the undo
-/// needs under the job's id, and says so with this.
+/// Proof that a change can be undone: the tool keeps what the undo needs under
+/// the job's id, and says so with this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Undoable;
+pub struct Undoable {
+    /// What putting it back would send, at most.
+    pub things: u32,
+}
 
 /// One step of a job.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,38 +54,59 @@ pub enum Step {
         done: u32,
         total: u32,
     },
-    Done {
-        output: Output,
-        /// Required of a tool that changes local data.
-        undo: Option<Undoable>,
-    },
+    Done(Output),
     Failed(Refusal),
 }
 
 /// What a job may use during one step.
 pub struct Tick<'a> {
-    pub(crate) grid: Option<&'a mut GridBudget>,
-    pub(crate) taken: bool,
+    grid: Option<(&'a mut GridBudget, Sends)>,
+    /// The things it was given the right to change.
+    pub(crate) taken: u32,
     now: Now,
 }
 
+/// What a job may send now.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sends {
+    /// Others see it: one action at a time, counted for the day.
+    pub visible: bool,
+    /// What is left of what the job may do.
+    pub left: u32,
+}
+
 impl<'a> Tick<'a> {
-    pub(crate) fn new(grid: Option<&'a mut GridBudget>, now: Now) -> Tick<'a> {
-        Tick { grid, taken: false, now }
+    pub(crate) fn new(grid: Option<(&'a mut GridBudget, Sends)>, now: Now) -> Tick<'a> {
+        Tick { grid, taken: 0, now }
     }
 
     pub fn now(&self) -> Now {
         self.now
     }
 
-    /// The right to send one action, when it is time: one a step at most,
-    /// and only for a tool that says it reaches the grid.
+    /// The right to send one action others see, when it is time: one a step
+    /// at most, and only for a tool that says it reaches the grid.
     pub fn grid_token(&mut self) -> Option<GridToken> {
-        if self.taken {
+        self.take(true, 1)
+    }
+
+    /// The right to change `things` of the user's own that nobody else sees,
+    /// [`crate::budget::CHUNK`] at most, in one go.
+    pub fn grid_chunk(&mut self, things: u32) -> Option<GridToken> {
+        self.take(false, things)
+    }
+
+    fn take(&mut self, visible: bool, things: u32) -> Option<GridToken> {
+        let (grid, sends) = self.grid.as_mut()?;
+        if self.taken > 0 || sends.visible != visible || things > sends.left {
             return None;
         }
-        let token = self.grid.as_mut()?.action(self.now)?;
-        self.taken = true;
+        let token = if visible {
+            grid.action(self.now)?
+        } else {
+            grid.chunk(things, self.now)?
+        };
+        self.taken = token.things();
         Some(token)
     }
 }
@@ -205,10 +229,18 @@ mod tests {
             ..Limits::default()
         };
         let mut budget = GridBudget::new(fast, Daily::default(), now);
-        let mut tick = Tick::new(Some(&mut budget), now);
+        let visible = Sends { visible: true, left: 9 };
+        let mut tick = Tick::new(Some((&mut budget, visible)), now);
+        assert!(tick.grid_chunk(1).is_none(), "what others see is counted as such");
         assert!(tick.grid_token().is_some());
         assert!(tick.grid_token().is_none());
         assert_eq!(budget.daily().actions, 1);
+        let own = Sends { visible: false, left: 9 };
+        let mut tick = Tick::new(Some((&mut budget, own)), now);
+        assert!(tick.grid_token().is_none());
+        assert!(tick.grid_chunk(10).is_none(), "more than it may do");
+        assert!(tick.grid_chunk(9).is_some() && tick.grid_chunk(1).is_none());
+        assert_eq!((tick.taken, budget.daily().actions), (9, 1));
     }
 
     #[test]

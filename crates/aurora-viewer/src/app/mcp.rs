@@ -2,11 +2,64 @@
 //! its windows, its demo, and the one door from an assistant to the grid.
 
 use super::App;
-use crate::mcp::{AgentCmd, Frame, Tip};
+use crate::mcp::{AgentCmd, Frame, InventoryChange, Tip};
 use crate::ui::agent_link::{self, Action, SessionView, View};
 use crate::world::notifications::{Data, Kind};
 use aurora_i18n::tr;
+use aurora_mcp::job::JobId;
+use aurora_mcp::session::Choice;
+use aurora_mcp_link::demo_client::Script;
+use aurora_net::NetCommand;
+use aurora_net::inventory::operations::Reply;
 use std::time::{Duration, Instant};
+
+/// Who a command comes from. It never leaves the viewer: the server sees no
+/// difference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Origin {
+    User,
+    /// An object, through RLVa or the scripts' own commands.
+    Script(uuid::Uuid),
+    /// What the user's assistant asked for.
+    Agent(Stamp),
+}
+
+/// Only [`App::send_agent`] makes one. A job's number is never given twice
+/// during a login: the log says which session it was of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stamp {
+    job: JobId,
+}
+
+impl Origin {
+    /// As `actor` stands on the send path: nil for the user.
+    pub(super) fn of(actor: uuid::Uuid) -> Origin {
+        if actor.is_nil() { Origin::User } else { Origin::Script(actor) }
+    }
+
+    /// An assistant acts for the user, under the same restrictions.
+    pub(super) fn actor(self) -> uuid::Uuid {
+        match self {
+            Origin::Script(actor) => actor,
+            Origin::User | Origin::Agent(_) => uuid::Uuid::nil(),
+        }
+    }
+
+    /// Whether a command RLVa refuses is said to the user: an assistant's is
+    /// told to the assistant, by its job.
+    pub(super) fn refusal_shown(self) -> bool {
+        !matches!(self, Origin::Agent(_)) && crate::world::rlva::refusal_shown(self.actor())
+    }
+}
+
+impl std::fmt::Display for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Origin::User | Origin::Script(_) => write!(f, "actor {}", self.actor()),
+            Origin::Agent(stamp) => write!(f, "assistant's {}", stamp.job),
+        }
+    }
+}
 
 /// `AURORA_DEMO_AGENT_LINK`, in the demo only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +72,17 @@ enum Demo {
     Listens,
     /// The text before the first use.
     Discloses,
+    /// It asks to move what it finds into a new folder.
+    Moves { auto: bool },
+    /// Many small moves, for the switch that lets them run without asking.
+    Small { auto: bool },
+}
+
+impl Demo {
+    /// The demo clicks in the user's place, for a run nobody looks at.
+    fn auto(self) -> bool {
+        matches!(self, Demo::Accepts | Demo::Moves { auto: true } | Demo::Small { auto: true })
+    }
 }
 
 fn demo_mode() -> Option<Demo> {
@@ -26,6 +90,10 @@ fn demo_mode() -> Option<Demo> {
         "accept" => Some(Demo::Accepts),
         "listen" => Some(Demo::Listens),
         "disclose" => Some(Demo::Discloses),
+        "move" => Some(Demo::Moves { auto: false }),
+        "move-auto" => Some(Demo::Moves { auto: true }),
+        "small" => Some(Demo::Small { auto: false }),
+        "small-auto" => Some(Demo::Small { auto: true }),
         "" | "0" => None,
         _ => Some(Demo::Asks),
     }
@@ -70,10 +138,14 @@ impl App {
             _ => String::new(),
         };
         let frame = Frame {
-            on: enabled && disclosed && self.in_world(),
+            on: enabled && disclosed,
+            in_world: self.in_world(),
             demo: self.demo,
             account: self.world.agent_id,
             account_name: &account_name,
+            attended: crate::mcp::attended(self.demo),
+            protected: &self.settings.inventory.protected,
+            busy: !self.inventory_ui.external_edit_ready() || self.world.inventory.undo.busy(),
             now: crate::mcp::now(),
         };
         let tips = self.mcp.update(self.net.runtime(), &mut self.world, &frame);
@@ -93,16 +165,84 @@ impl App {
     }
 
     /// The only way from an assistant to the grid: a closed list of actions,
-    /// each written out here as the command it is, then [`App::send`] like
-    /// the user's own. There is none yet.
+    /// each written out here as the command it is, under the rules of this
+    /// moment, then sent like the user's own.
     fn send_agent(&mut self, cmd: AgentCmd) {
-        match cmd {}
+        let AgentCmd::Inventory {
+            job,
+            request,
+            change,
+            token,
+        } = cmd;
+        let worn = crate::ui::appearance::items::worn_items(&self.world);
+        let inv = &mut self.world.inventory;
+        let mutation = if change.things() as u32 > token.things() {
+            Err("more than it may send".to_owned())
+        } else {
+            crate::mcp::inventory_mutation(inv, &change, &self.settings.inventory.protected, &worn)
+        };
+        let mut mutation = match mutation {
+            Ok(mutation) => mutation,
+            Err(why) => {
+                log::warn!("agent link: {job}: change not sent: {why}");
+                self.mcp.edited(request, false, None);
+                return;
+            }
+        };
+        log::info!("agent link: {job}: inventory change of {} things", change.things());
+        mutation.defer_folder_contents = true;
+        // not in the user's own Undo history, but the Trash knows where a
+        // folder came from
+        let moves = crate::world::inventory::trash_origins::TrashOrigins::moves(inv, &mutation);
+        inv.trash_origins.begin(request, moves);
+        self.mcp.sent(request, mutation.refresh.clone());
+        // RLVa judges a move to the Trash as a removal, like Delete
+        let delete = matches!(change, InventoryChange::TrashFolder(_));
+        if delete {
+            self.world.rlva.deletes.insert(request);
+        }
+        let cmd = NetCommand::EditInventory { request, change: mutation };
+        self.send_as(cmd, Origin::Agent(Stamp { job }));
+        self.world.rlva.deletes.remove(&request);
+    }
+
+    /// The server's answer to a change of [`App::send_agent`]. Whether it was
+    /// one.
+    pub(super) fn agent_link_edited(&mut self, request: uuid::Uuid, result: &Result<Reply, String>) -> bool {
+        if !self.mcp.owns(request) {
+            return false;
+        }
+        let inv = &mut self.world.inventory;
+        let made = match result {
+            Ok(reply) => {
+                inv.remove(&reply.removed);
+                inv.apply(reply.contents.clone());
+                inv.created_folders(reply.folders.clone());
+                inv.changed(request, true, &reply.created);
+                // (a change makes one folder at most)
+                reply.created.values().next().copied()
+            }
+            Err(why) => {
+                log::warn!("agent link: inventory change refused: {why}");
+                inv.changed(request, false, &Default::default());
+                None
+            }
+        };
+        for folder in self.mcp.edited(request, result.is_ok(), made) {
+            // part of it may have been done: what the server has now
+            if result.is_err()
+                && let Some(known) = inv.folders.get(&folder)
+            {
+                inv.queue.push((folder, known.library));
+            }
+        }
+        true
     }
 
     /// A window that is hidden or minimized may draw no frame: an assistant
     /// still gets its answers.
     pub(super) fn pump_mcp_without_frames(&mut self) {
-        if self.mcp.listening() && self.mcp_updated.is_none_or(|at| at.elapsed() > Duration::from_millis(500)) {
+        if self.mcp.runs() && self.mcp_updated.is_none_or(|at| at.elapsed() > Duration::from_millis(500)) {
             self.update_mcp();
         }
     }
@@ -139,6 +279,8 @@ impl App {
             accepted: session.grants.accepted(),
             world_read: session.grants.world_read(),
             friends_and_places: session.grants.friends_and_places(),
+            small_changes: session.grants.small_changes(),
+            small_changes_left: self.mcp.small_changes_left(),
         });
         let asks = session.as_ref().is_some_and(|s| !s.accepted) || self.mcp.prompt().is_some();
         let connected = session.is_some();
@@ -146,6 +288,9 @@ impl App {
             listening: self.mcp.listening(),
             session,
             prompt: self.mcp.prompt(),
+            running: self.mcp.running(),
+            undo: self.mcp.can_undo(),
+            names: &|id| crate::world::inventory::actions::name(&self.world.inventory, id),
             activity: self.mcp.activity(),
         };
         let action = self.agent_link_ui.show(ctx, p, &mut self.panels.agent_link, &view, Instant::now());
@@ -164,6 +309,7 @@ impl App {
             Action::Disconnect => self.mcp.disconnect(&mut self.world, now),
             Action::Choose(choice, on) => self.mcp.choose(choice, on, now),
             Action::Answer(job, approved) => self.mcp.answer(&mut self.world, job, approved, now),
+            Action::Undo => self.mcp.undo(&mut self.world, now),
             Action::ClearLog => self.mcp.clear_log(),
             Action::OpenLog => {
                 if let Some(folder) = self.mcp.log_folder().filter(|folder| folder.is_dir())
@@ -176,12 +322,12 @@ impl App {
         }
     }
 
-    /// AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose: the link in the demo,
-    /// with an assistant (`aurora_mcp_link::demo_client`) that connects and
-    /// reads the demo's inventory. Everything stays on 127.0.0.1.
+    /// AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|small: the link in
+    /// the demo, with an assistant (`aurora_mcp_link::demo_client`) that
+    /// connects and reads or tidies the demo's inventory. Everything stays on
+    /// 127.0.0.1.
     pub(super) fn demo_agent_link_steps(&mut self) {
-        use aurora_mcp_link::demo_client::{Call, Seen, spawn};
-        use serde_json::json;
+        use aurora_mcp_link::demo_client::{Seen, spawn};
         if !self.demo {
             return;
         }
@@ -198,30 +344,109 @@ impl App {
             crate::world::inventory::demo::seed(&mut self.world.inventory, self.world.agent_id);
         }
         if self.frame_count > 300
-            && matches!(mode, Demo::Asks | Demo::Accepts)
+            && !matches!(mode, Demo::Listens | Demo::Discloses)
             && self.agent_link_demo.is_none()
             && self.mcp.listening()
             && let Some(folder) = crate::mcp::folder(true)
         {
-            let calls: Vec<Call> = vec![
-                |_| ("viewer_status", json!({})),
-                |_| ("inventory_folder", json!({})),
-                |_| ("inventory_search", json!({ "types": ["object", "wearable"], "limit": 5 })),
-                |last| ("inventory_items", json!({ "set": last["set"]["id"], "limit": 3 })),
-                // one of the link's refusals, for the log
-                |_| ("inventory_items", json!({ "set": "s99" })),
-            ];
-            self.agent_link_demo = Some(spawn(folder, "Demo assistant", calls));
+            self.agent_link_demo = Some(spawn(folder, "Demo assistant", script(mode)));
         }
         let waits = self.mcp.session().is_some_and(|s| !s.grants.accepted());
-        if mode == Demo::Accepts && waits && self.frame_count > 420 {
+        if mode.auto() && waits && self.frame_count > 420 {
             self.mcp.accept(crate::mcp::now());
+            if let Demo::Small { .. } = mode {
+                self.mcp.choose(Choice::SmallChanges, true, crate::mcp::now());
+            }
         }
+        self.demo_agent_link_clicks(mode);
         let seen: Vec<Seen> = self.agent_link_demo.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
         for seen in seen {
             // the demo's own data: nothing of a user is written here
             log::info!("demo agent link: {seen:?}");
         }
+    }
+
+    /// The user's clicks, in the runs nobody looks at: the first request is
+    /// approved after a while on screen; then, for `move-auto`, Undo.
+    fn demo_agent_link_clicks(&mut self, mode: Demo) {
+        let (Demo::Moves { auto: true } | Demo::Small { auto: true }) = mode else {
+            return;
+        };
+        let asked = self.mcp.prompt().map(|(job, _)| job);
+        if let Some(job) = asked.filter(|_| self.frame_count == 900) {
+            self.agent_link_action(Action::Answer(job, true));
+        }
+        if matches!(mode, Demo::Moves { .. }) && self.frame_count == 1400 {
+            self.agent_link_action(Action::Undo);
+        }
+    }
+}
+
+/// What the demo's assistant asks.
+fn script(mode: Demo) -> Script {
+    use serde_json::{Value, json};
+    let id = |value: &Value, kind: &str| value.get(kind).cloned().unwrap_or_default();
+    let mut step = 0;
+    let mut folder = Value::Null;
+    let mut ids: Vec<Value> = Vec::new();
+    match mode {
+        Demo::Moves { .. } => Box::new(move |last| {
+            step += 1;
+            let result = &last["result"];
+            Some(match step {
+                1 => ("inventory_search", json!({ "types": ["object"], "limit": 5 })),
+                2 => {
+                    let near = id(&result["rows"][0]["folder"], "folder");
+                    let set = &last["set"]["id"];
+                    let to = json!({ "set": set, "new_folder_in": near, "new_folder_name": "Tidied objects" });
+                    ("inventory_move", to)
+                }
+                3 => ("inventory_folder", json!({ "folder": id(&result["result"]["folder"], "folder") })),
+                _ => return None,
+            })
+        }),
+        Demo::Small { .. } => Box::new(move |last| {
+            step += 1;
+            let result = &last["result"];
+            Some(match step {
+                1 => ("inventory_folder", json!({})),
+                2 => (
+                    "inventory_create_folder",
+                    json!({ "in": id(&result["id"], "folder"), "name": "Small moves" }),
+                ),
+                3 => {
+                    folder = id(&result["result"]["folder"], "folder");
+                    ("inventory_search", json!({ "limit": 60, "sort": "newest" }))
+                }
+                _ => {
+                    if step == 4 {
+                        ids = result["rows"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|row| id(&row["id"], "item"))
+                            .collect();
+                    }
+                    let some: Vec<Value> = ids.drain(..ids.len().min(4)).collect();
+                    if some.is_empty() {
+                        return None;
+                    }
+                    ("inventory_move", json!({ "kind": "item", "ids": some, "to": folder }))
+                }
+            })
+        }),
+        _ => Box::new(move |last| {
+            step += 1;
+            Some(match step {
+                1 => ("viewer_status", json!({})),
+                2 => ("inventory_folder", json!({})),
+                3 => ("inventory_search", json!({ "types": ["object", "wearable"], "limit": 5 })),
+                4 => ("inventory_items", json!({ "set": last["set"]["id"], "limit": 3 })),
+                // one of the link's refusals, for the log
+                5 => ("inventory_items", json!({ "set": "s99" })),
+                _ => return None,
+            })
+        }),
     }
 }
 
@@ -239,6 +464,20 @@ mod tests {
         // the variable turns it on for a launch, and stands for no reading
         assert_eq!(wanted(&settings(false, false), Some(true), None), (true, false));
         assert_eq!(wanted(&settings(true, true), Some(false), None), (false, true));
+    }
+
+    #[test]
+    fn an_assistants_command_is_under_the_users_restrictions_and_named_in_the_log() {
+        let object = uuid::Uuid::from_u128(7);
+        let agent = Origin::Agent(Stamp { job: JobId(3) });
+        assert_eq!(Origin::of(uuid::Uuid::nil()), Origin::User);
+        assert_eq!(Origin::of(object), Origin::Script(object));
+        assert_eq!(Origin::of(object).actor(), object);
+        assert!(Origin::User.actor().is_nil() && agent.actor().is_nil());
+        assert_eq!(agent.to_string(), "assistant's j3");
+        // the assistant is told by its job, the user is not bothered
+        assert!(Origin::User.refusal_shown() && Origin::of(object).refusal_shown());
+        assert!(!agent.refusal_shown());
     }
 
     #[test]

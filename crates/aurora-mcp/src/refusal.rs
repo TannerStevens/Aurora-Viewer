@@ -45,8 +45,14 @@ pub enum Refusal {
     /// Another request already waits for the user.
     ApprovalPending,
     TooManyJobs,
+    /// One change at a time.
+    ChangeRunning,
     UnknownJob,
     NothingToUndo,
+    /// The change would change nothing.
+    NothingToChange,
+    /// The user took back the choice a change ran under.
+    ChoiceTakenBack,
     /// A reason of the tool's own.
     Tool(&'static str),
 }
@@ -82,8 +88,11 @@ impl Refusal {
             Refusal::NoUndo => "no_undo",
             Refusal::ApprovalPending => "approval_pending",
             Refusal::TooManyJobs => "too_many_jobs",
+            Refusal::ChangeRunning => "change_running",
             Refusal::UnknownJob => "unknown_job",
             Refusal::NothingToUndo => "nothing_to_undo",
+            Refusal::NothingToChange => "nothing_to_change",
+            Refusal::ChoiceTakenBack => "choice_taken_back",
             Refusal::Tool(_) => "tool_refused",
         }
     }
@@ -101,7 +110,7 @@ impl Refusal {
             Refusal::CostsMoney => "Nothing that costs money is allowed.",
             Refusal::ScopeNotGranted => "The user has not granted this group of tools.",
             Refusal::WorldReadOff => "The user has not turned on reading the world for this session.",
-            Refusal::Away => "The user is away from the computer: nothing is changed without them.",
+            Refusal::Away => "The user is away from the computer, or the viewer cannot tell: nothing is changed without them.",
             Refusal::NotInWorld => "The user is not in the world.",
             Refusal::NoBuildArea => "The user has not drawn a build area.",
             Refusal::BuildAreaInvalid => "The build area is not valid at the moment.",
@@ -118,8 +127,11 @@ impl Refusal {
             Refusal::NoUndo => "The change came back without a way to undo it.",
             Refusal::ApprovalPending => "Another request already waits for the user's answer.",
             Refusal::TooManyJobs => "Too many jobs are running.",
+            Refusal::ChangeRunning => "Another change is still running: wait for its job to end.",
             Refusal::UnknownJob => "There is no job of that id.",
             Refusal::NothingToUndo => "There is nothing to undo.",
+            Refusal::NothingToChange => "That would change nothing: everything is there already, or may not be changed.",
+            Refusal::ChoiceTakenBack => "The user no longer lets small changes run without asking: the work stopped.",
         }
     }
 }

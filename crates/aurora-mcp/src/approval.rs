@@ -70,7 +70,15 @@ pub struct Proposal {
     /// How many things are concerned; ignored when the call gave ids or a
     /// set: the core counts those itself.
     pub count: usize,
-    /// What it will send to the grid.
+    /// Of the ids or the set of the call, those it will really change; None:
+    /// all of them.
+    pub things: Option<Arc<[Uuid]>>,
+    /// The tool wants the user asked whatever the session was granted.
+    pub ask: bool,
+    /// What goes along with the things it changes, such as all that a folder
+    /// holds: counted with them against [`crate::budget::SOFT_CAP`].
+    pub carried: u32,
+    /// What it will send to the grid, one for each thing changed.
     pub grid_actions: u32,
     /// The objects it will make.
     pub creations: u32,
@@ -84,12 +92,16 @@ pub struct Prompt {
     pub tool: &'static str,
     pub kind: Kind,
     pub irreversible: bool,
+    /// The things that will change.
     pub count: usize,
+    /// The things the call gave, when it gave some: more than `count` when
+    /// some are left out.
+    pub given: Option<usize>,
     pub lines: Vec<Line>,
     /// The search the things come from, if they come from one.
     pub query: Vec<Line>,
     pub samples: Vec<String>,
-    /// The full list, one click away.
+    /// The full list of what will change, one click away.
     pub ids: Option<Arc<[Uuid]>>,
 }
 
@@ -102,16 +114,24 @@ impl Prompt {
         selected: Option<(&Arc<[Uuid]>, &[Condition])>,
         arguments: &Value,
     ) -> Prompt {
+        let ids = selected.map(|(ids, _)| proposal.things.as_ref().unwrap_or(ids).clone());
         Prompt {
             tool,
             kind,
             irreversible,
-            count: selected.map_or(proposal.count, |(ids, _)| ids.len()),
+            count: ids.as_ref().map_or(proposal.count, |ids| ids.len()),
+            given: selected.map(|(ids, _)| ids.len()),
             lines: proposal.lines.into_iter().map(|line| guard(line, arguments)).collect(),
             query: selected.map(|(_, query)| query.iter().map(condition).collect()).unwrap_or_default(),
             samples: proposal.samples.iter().take(MAX_SAMPLES).map(|name| one_line(name, NAME)).collect(),
-            ids: selected.map(|(ids, _)| ids.clone()),
+            ids,
         }
+    }
+
+    /// Whether it holds words of the assistant that the change would write:
+    /// the user reads them, whatever the session was granted.
+    pub(crate) fn has_words(&self) -> bool {
+        self.lines.iter().any(|line| matches!(line.value, Shown::FromAssistant { .. }))
     }
 }
 
@@ -131,17 +151,32 @@ fn condition(condition: &Condition) -> Line {
 /// whatever the tool called it.
 fn guard(line: Line, arguments: &Value) -> Line {
     let value = match line.value {
-        Shown::Name(name) if holds(arguments, &name) => from_assistant(&name),
+        Shown::Name(name) if texts(arguments).any(|text| holds(text, &name)) => from_assistant(&name),
         Shown::Name(name) => Shown::Name(one_line(&name, NAME)),
         other => other,
     };
     Line { value, ..line }
 }
 
-/// Compared as shown and without case: a tool may have cleaned the text.
+/// The arguments that can carry a text: not those the core reads itself, which
+/// can only be ids, a kind of the list or a set of this session.
+fn texts(arguments: &Value) -> impl Iterator<Item = &Value> {
+    let own = |key: &str| matches!(key, "ids" | "set" | "kind" | "target");
+    arguments
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(move |(key, _)| !own(key))
+        .map(|(_, value)| value)
+}
+
+/// Compared as shown and without case: a tool may have cleaned the text. An
+/// id is no text: a folder called "A" is not a word of the assistant because
+/// an id holds that letter.
 fn holds(value: &Value, text: &str) -> bool {
     let plain = |text: &str| one_line(text, usize::MAX).trim().to_lowercase();
     match value {
+        Value::String(argument) if Uuid::parse_str(argument).is_ok() => false,
         Value::String(argument) => {
             let (argument, text) = (plain(argument), plain(text));
             !argument.is_empty() && !text.is_empty() && (text.contains(&argument) || argument.contains(&text))
@@ -217,6 +252,29 @@ mod tests {
             let line = guard(name("tag", shown), &arguments);
             assert!(matches!(line.value, Shown::FromAssistant { .. }), "{shown}");
         }
+    }
+
+    #[test]
+    fn an_id_or_a_kind_is_no_text_of_the_assistant() {
+        let arguments = json!({ "kind": "item", "ids": ["a"], "to": Uuid::from_u128(0xA).to_string(), "name": "Summer" });
+        for own in ["Items", "A", "0"] {
+            assert_eq!(guard(name("to", own), &arguments).value, Shown::Name(own.into()));
+        }
+        let theirs = guard(name("to", "summer hats"), &arguments).value;
+        assert!(matches!(theirs, Shown::FromAssistant { .. }));
+    }
+
+    #[test]
+    fn the_request_counts_what_will_change_and_what_was_given() {
+        let ids: Arc<[Uuid]> = (0..214).map(Uuid::from_u128).collect();
+        let proposal = Proposal {
+            things: Some(ids[..150].into()),
+            count: 1,
+            ..Proposal::default()
+        };
+        let prompt = Prompt::new("t", Kind::Batch, false, proposal, Some((&ids, &[])), &json!({}));
+        assert_eq!((prompt.count, prompt.given), (150, Some(214)));
+        assert_eq!(prompt.ids.map(|all| all.len()), Some(150));
     }
 
     #[test]

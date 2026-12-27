@@ -114,6 +114,7 @@ fn line(record: &Record) -> Value {
         Event::Sent { tool, body } => json!({ "event": "sent", "tool": tool, "body": tree(body) }),
         Event::Refused { tool, why } => json!({ "event": "refused", "tool": tool, "why": why.code() }),
         Event::Asked { job, tool, count } => json!({ "event": "asked", "job": job.to_string(), "tool": tool, "count": count }),
+        Event::Unasked { job, tool, count } => json!({ "event": "unasked", "job": job.to_string(), "tool": tool, "count": count }),
         Event::Answered { job, answer } => {
             let answer = match answer {
                 Answer::Approved => "approved",
@@ -123,7 +124,7 @@ fn line(record: &Record) -> Value {
             json!({ "event": "answered", "job": job.to_string(), "answer": answer })
         }
         Event::JobEnded { job, state } => json!({ "event": "job_ended", "job": job.to_string(), "state": state }),
-        Event::Undone { job } => json!({ "event": "undone", "job": job.to_string() }),
+        Event::Undone { job, left } => json!({ "event": "undone", "job": job.to_string(), "left": left }),
         Event::Ended(why) => {
             let why = match why {
                 End::Disconnected => "disconnected",

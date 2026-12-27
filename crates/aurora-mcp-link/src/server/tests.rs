@@ -316,10 +316,18 @@ fn the_shim_relays_and_says_when_there_is_no_viewer() {
 #[test]
 fn the_demo_assistant_waits_for_the_user_then_asks() {
     let mut rig = rig(Times::default());
+    let mut step = 0;
     let seen = demo_client::spawn(
         rig.temp.0.clone(),
         "Demo",
-        vec![|_| ("echo", json!({"n": 1})), |last| ("echo", last["n"].clone())],
+        Box::new(move |last| {
+            step += 1;
+            match step {
+                1 => Some(("echo", json!({"n": 1}))),
+                2 => Some(("echo", last["n"].clone())),
+                _ => None,
+            }
+        }),
     );
     assert!(matches!(rig.event(), Event::Opened { .. }));
     let mut answer = |body: Value| {
@@ -331,12 +339,16 @@ fn the_demo_assistant_waits_for_the_user_then_asks() {
     };
     answer(json!({ "pending": true, "message": "wait" }));
     assert_eq!(answer(json!({ "n": 2 })), json!({"n": 1}));
-    assert_eq!(answer(json!({ "n": 3 })), json!(2));
+    // a job is followed to its end
+    assert_eq!(answer(json!({ "pending": true, "job": "j1" })), json!(2));
+    assert_eq!(answer(json!({ "job": "j1", "state": "running" })), json!({ "job": "j1" }));
+    assert_eq!(answer(json!({ "n": 3 })), json!({ "job": "j1" }));
     let next = || seen.recv_timeout(SOON).expect("seen");
     assert_eq!(next(), Seen::Connected(1));
     assert_eq!(next(), Seen::Waiting);
     assert!(matches!(next(), Seen::Answer { tool: "echo", .. }));
-    assert!(matches!(next(), Seen::Answer { body, .. } if body == json!({"n": 3})));
+    assert!(matches!(next(), Seen::Answer { tool: "echo", .. }));
+    assert!(matches!(next(), Seen::Answer { tool: "job_status", body, .. } if body == json!({"n": 3})));
     rig.server.disconnect();
     assert_eq!(next(), Seen::Closed);
 }

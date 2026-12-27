@@ -49,7 +49,7 @@ impl Now {
 
 /// A short text shown on one line: no control character and none that
 /// reorders or hides what surrounds it, at most `max` characters.
-pub(crate) fn one_line(text: &str, max: usize) -> String {
+pub fn one_line(text: &str, max: usize) -> String {
     text.chars()
         .filter(|c| {
             !c.is_control()

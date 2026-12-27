@@ -86,8 +86,13 @@ fn asking(activity: &VecDeque<Row>) -> View<'_> {
             accepted: false,
             world_read: false,
             friends_and_places: false,
+            small_changes: false,
+            small_changes_left: 25,
         }),
         prompt: None,
+        running: None,
+        undo: None,
+        names: &|_| "A thing".to_owned(),
         activity,
     }
 }
@@ -146,6 +151,7 @@ fn prompt(quoted: &str, characters: usize) -> Prompt {
         kind: Kind::Batch,
         irreversible: false,
         count: 12,
+        given: Some(20),
         lines: vec![Line {
             label: "tag",
             value: Shown::FromAssistant {
@@ -171,6 +177,8 @@ fn the_assistants_words_are_quoted_and_said_to_be_cut() {
                 accepted: true,
                 world_read: false,
                 friends_and_places: false,
+                small_changes: false,
+                small_changes_left: 25,
             }),
             ..asking(&activity)
         };
@@ -186,12 +194,70 @@ fn the_assistants_words_are_quoted_and_said_to_be_cut() {
     }
 }
 
+#[test]
+fn the_request_says_what_is_left_out() {
+    let activity = VecDeque::new();
+    let prompt = prompt("summer", 6);
+    let view = View {
+        prompt: Some((job(), &prompt)),
+        ..accepted_view(&activity)
+    };
+    let mut screen = Screen::new();
+    screen.frame(&view, 0.0, vec![]);
+    let (_, output) = screen.frame(&view, 1.0, vec![]);
+    assert!(Screen::at(&output, &tr!("agent-link-change-things", count = 12)).is_some());
+    assert!(Screen::at(&output, &tr!("agent-link-change-given", count = 20)).is_some());
+    // and nothing else is there to click by mistake
+    assert!(Screen::at(&output, tr!("agent-link-small-changes")).is_none());
+}
+
+fn accepted_view(activity: &VecDeque<Row>) -> View<'_> {
+    View {
+        session: Some(SessionView {
+            client: "Some program",
+            accepted: true,
+            world_read: false,
+            friends_and_places: false,
+            small_changes: false,
+            small_changes_left: 25,
+        }),
+        ..asking(activity)
+    }
+}
+
+#[test]
+fn the_user_can_undo_without_a_connection() {
+    let activity = VecDeque::new();
+    let view = View {
+        listening: false,
+        session: None,
+        undo: Some(12),
+        ..asking(&activity)
+    };
+    let mut screen = Screen::new();
+    screen.frame(&view, 0.0, vec![]);
+    let (_, output) = screen.frame(&view, 0.1, vec![]);
+    let undo = Screen::at(&output, tr!("agent-link-undo")).expect("the button is drawn");
+    assert_eq!(screen.click(&view, undo), Some(Action::Undo));
+}
+
+#[test]
+fn small_changes_are_a_choice_that_starts_off() {
+    let activity = VecDeque::new();
+    let view = accepted_view(&activity);
+    let mut screen = Screen::new();
+    screen.frame(&view, 0.0, vec![]);
+    let (_, output) = screen.frame(&view, 0.1, vec![]);
+    let label = Screen::at(&output, tr!("agent-link-small-changes")).expect("the switch is drawn");
+    assert_eq!(screen.click(&view, label), Some(Action::Choose(Choice::SmallChanges, true)));
+}
+
 /// The window keeps its size with a long activity.
 #[test]
 fn the_window_keeps_its_size() {
     crate::ui::widgets::steady_tests::assert_window_steady(
         WINDOW,
-        &[Vec2::new(440.0, 480.0)],
+        &[Vec2::new(440.0, 560.0)],
         tr!("agent-link-activity"),
         || {
             let record = |n: u64| {

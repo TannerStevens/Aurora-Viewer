@@ -2457,7 +2457,8 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_SCRIPTS=<mode>` | Editing and saving scripts offline |
 | `AURORA_DEMO_SCRIPT_RECOVERY=1\|recover\|edit` | Copies of unsaved scripts and their recovery at login |
 | `AURORA_DEMO_EDITOR_SYNC=1\|<port>` | External script editor sync with a local demo editor |
-| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose` | Agent Link: a local demo assistant connects and reads the demo inventory |
+| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|small` | Agent Link: a local demo assistant connects and reads or tidies the demo inventory |
+| `AURORA_DEMO_AGENT_PRESENT=1\|0` | Agent Link in the demo: somebody is (1) or is not (0) at the computer, whatever is true |
 | `AURORA_AGENT_LINK=1\|0` | Agent Link on or off for this launch, the setting untouched |
 | `AURORA_AGENT_LINK_PORT=<port>` | Agent Link on this port of 127.0.0.1 (1024 or above) instead of one the system picks |
 | `AURORA_DEMO_LSL_BRIDGE=1` | Messages of the Firestorm LSL bridge (hidden) |
@@ -3543,7 +3544,7 @@ line 6."; the demo compiler says `(5, 9)`, counted from 0). The log says `demo e
 the computer. A port already in use shows "Could not start external editor
 server on port …" instead.
 
-**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose`**: Agent Link
+**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|small`**: Agent Link
 ([AGENT_LINK.md](AGENT_LINK.md)) in the demo, which never follows the
 user's own setting: the scenario turns the switch of Preferences › Privacy
 on in the demo's own settings at frame 280, and the link follows that switch
@@ -3562,6 +3563,19 @@ read before the first use; Turn on opens the link for the run. The log says
 `demo agent link:` for each answer. The demo has its own folder
 (`agent-link/demo` in the viewer's local data): its connection file, its
 logs. Asset ids follow the rule of a real session, unlike the demo's windows.
+
+`move`: the demo assistant asks to move the objects it finds into a new
+folder. Approve it, look at the inventory window (the folder "Tidied
+objects"), then press "Undo its changes": all goes back and the folder is in
+the Trash. `small`: it asks for a folder, then moves 4 things at a time into
+it. With "Small inventory changes without asking" turned on, the moves run
+until 25 things have changed, then it asks again. `move-auto` and
+`small-auto` click in the user's place, for captures: the connection accepted
+after frame 420, the first request approved at frame 900 and, for
+`move-auto`, Undo at frame 1400. A run without anybody at the computer also
+needs `AURORA_DEMO_AGENT_PRESENT=1`: a change waits when nobody used the
+computer for 10 minutes. That variable does nothing outside the demo. Changes
+are refused on Linux and macOS without it.
 
 **`AURORA_AGENT_LINK=1|0`**: outside the demo, `1` turns the link on for this
 launch without the setting; the text before the first use still shows until

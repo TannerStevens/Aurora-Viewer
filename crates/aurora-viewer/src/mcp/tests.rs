@@ -75,7 +75,16 @@ fn connected(world: &mut World) -> (Core, Providers) {
 }
 
 fn ask(core: &mut Core, providers: &mut Providers, world: &mut World, tool: &str, args: Value) -> Reply {
-    let mut viewer = Viewer { providers, world };
+    let around = Around {
+        attended: Attended::Present,
+        ..Around::default()
+    };
+    let mut viewer = Viewer {
+        providers,
+        world,
+        around: &around,
+        sends: &mut Vec::new(),
+    };
     core.call(&mut viewer, 1, tool, args, now()).expect("no tool waits for the land")
 }
 
@@ -217,6 +226,8 @@ fn only_known_land_of_the_region_counts() {
     let mut viewer = Viewer {
         providers: &mut providers,
         world: &mut world,
+        around: &Around::default(),
+        sends: &mut Vec::new(),
     };
     let facts = viewer.land(&mask);
     assert!(facts.allowed.is_empty() && facts.denied.is_empty());

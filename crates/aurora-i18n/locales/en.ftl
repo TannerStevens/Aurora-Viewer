@@ -18479,12 +18479,12 @@ import-li-levels-head = Where the download weight comes from
 # Agent Link: the user's own AI assistant
 agent-link-title = AI assistant
 agent-link-enable = Let my AI assistant connect
-agent-link-enable-hint = Your own AI assistant on this computer can ask to search and read your inventory. You accept each connection in the viewer. Off, nothing can connect.
+agent-link-enable-about = Your own AI assistant on this computer can ask to search, read and tidy your inventory. You accept each connection in the viewer, and each change unless you choose otherwise. Off, nothing can connect.
 agent-link-asks = An AI assistant asks to connect
 agent-link-asks-hint = Answer in the AI assistant window.
 agent-link-calls-itself = It calls itself “{ $client }”.
 agent-link-claim = Any program on this computer can give itself this name. Allow it only if you have just started your assistant.
-agent-link-accept-means = Allowed, it can read your inventory until it disconnects. What it reads goes to the company behind the assistant. It can change nothing.
+agent-link-accept-allows = Allowed, it can read your inventory until it disconnects. What it reads goes to the company behind the assistant. It asks you before it changes anything.
 agent-link-allow = Allow
 agent-link-refuse = Refuse
 agent-link-connected = An AI assistant is connected
@@ -18502,7 +18502,10 @@ agent-link-is-off-hint = The link is off in Preferences › Privacy, or could no
 agent-link-open-preferences = Preferences
 agent-link-failed = The link for AI assistants could not start
 agent-link-change = It asks to make a change
-agent-link-change-count = { $tool }: { $count }
+agent-link-change-things = { $count ->
+    [one] { $count } thing will change
+   *[other] { $count } things will change
+    }
 agent-link-change-among = Among them: { $names }
 agent-link-change-irreversible = This cannot be undone.
 agent-link-chosen-by-assistant = chosen by the assistant:
@@ -18528,7 +18531,7 @@ agent-link-log-approved = You approved the change
 agent-link-log-declined = You declined the change
 agent-link-log-expired = A change was left without an answer: declined
 agent-link-log-job = A change ended: { $state }
-agent-link-log-undone = You undid the last change
+agent-link-log-put-back = A change was put back
 agent-link-log-disconnected = It disconnected
 agent-link-log-stopped = You disconnected it
 agent-link-log-turned-away = You refused the connection
@@ -18536,8 +18539,53 @@ agent-link-log-off = The link was closed
 agent-link-disclosure-title = Before you connect an AI assistant
 agent-link-disclosure-what = Your own AI assistant, a program on this computer, can ask the viewer to search your inventory and describe your items: names, descriptions, folders, dates, rights. You accept each connection, and you can end it at any time.
 agent-link-disclosure-provider = What it reads leaves this computer: it goes to the company behind the assistant you chose, under that company’s terms, not Aurora’s.
-agent-link-disclosure-never = It cannot chat, send messages, move your avatar, spend money, or change anything. It never reads your chats or your friends list. Calling cards and landmarks stay out unless you turn them on for a connection.
+agent-link-disclosure-cannot = It cannot chat, send messages, move your avatar, spend money, delete anything, or change what others see. It never reads your chats or your friends list. Calling cards and landmarks stay out unless you turn them on for a connection.
 agent-link-disclosure-log = Everything it asks and everything sent to it is kept in a log on this computer for 30 days. You can read it and delete it.
 agent-link-disclosure-scripted = An account run mainly by a program must be registered with Second Life as a scripted agent. This link is for an assistant that you direct yourself.
 agent-link-turn-on = Turn on
+agent-link-small-changes = Small inventory changes without asking
+agent-link-small-changes-hint = It can move your things without a request, up to { $cap } since you last approved a change, and only while you are at the computer. More than that, or a new folder, always asks.
+agent-link-small-changes-left = { $count ->
+    [one] { $count } more thing can change before it asks
+   *[other] { $count } more things can change before it asks
+    }
+agent-link-change-given = Out of { $count } it named; the others stay where they are.
+agent-link-change-all = See them all
+agent-link-line-operation = It wants to:
+agent-link-line-destination = Into:
+agent-link-line-new-folder = New folder:
+agent-link-line-made-in = Made in:
+agent-link-line-with-contents = With all they hold:
+agent-link-line-left-there = Left out, there already:
+agent-link-line-left-protected = Left out, protected:
+agent-link-line-left-unknown = Left out, not found:
+agent-link-line-left-kind = Left out, of another kind:
+agent-link-line-left-inside = Left out, inside another one:
+agent-link-line-text = From a search for:
+agent-link-line-type = Type:
+agent-link-line-right = You can:
+agent-link-line-worn = Worn:
+agent-link-line-newer = Days old, at most:
+agent-link-line-older = Days old, at least:
+agent-link-line-links = Links:
+agent-link-line-trash = Trash:
+agent-link-line-library = Library:
+agent-link-line-folder = In the folder:
+agent-link-value-move-items = Move items
+agent-link-value-move-folders = Move folders
+agent-link-value-create-folder = Make a folder
+agent-link-value-undo = Undo its last change
+agent-link-value-not-loaded = Not all loaded yet
+agent-link-value-included = Included
+agent-link-value-only = Only these
+agent-link-running = Changing your inventory: { $done } of { $total }
+agent-link-running-waits = Waiting: { $done } of { $total } done
+agent-link-undo = Undo its changes
+agent-link-undo-hint = { $count ->
+    [one] Puts back { $count } thing, if it has not moved since.
+   *[other] Puts back up to { $count } things: those that have not moved since.
+    }
+agent-link-log-unasked = Changed without asking: { $tool }, { $count }
+agent-link-log-put-back-partly = A change was put back, except { $count } moved since
+agent-link-disclosure-changes = It can also move your inventory items and folders and make folders. You approve each change in the viewer, unless you let small ones run for a connection. You can undo what it did.
 cli-mcp-stdio-terminal = --mcp-stdio is for an AI assistant: it starts this program as its MCP server. See docs/AGENT_LINK.md.

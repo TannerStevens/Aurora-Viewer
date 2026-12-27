@@ -57,6 +57,12 @@ pub enum Event {
         tool: &'static str,
         count: usize,
     },
+    /// A small change that ran without asking, as the user chose.
+    Unasked {
+        job: JobId,
+        tool: &'static str,
+        count: usize,
+    },
     Answered {
         job: JobId,
         answer: Answer,
@@ -65,9 +71,11 @@ pub enum Event {
         job: JobId,
         state: &'static str,
     },
-    /// The user undid the last local change from the interface.
+    /// A change was put back, by the user or as they approved.
     Undone {
         job: JobId,
+        /// The things left where they are: changed again since.
+        left: u32,
     },
     Ended(End),
 }

@@ -7,14 +7,17 @@
 //! turned on and the user is in the world), what the rules need to know of
 //! the viewer ([`Viewer`]), the tools ([`Provider`]), and the log.
 //!
-//! A tool never sends anything: a later one that must would hand an
-//! [`AgentCmd`], the closed list of what an assistant can cause, to
-//! `App::send_agent` (`app/mcp.rs`), the only way from here to the grid.
+//! A tool never sends anything: one that must hands an [`AgentCmd`], the
+//! closed list of what an assistant can cause, to `App::send_agent`
+//! (`app/mcp.rs`), the only way from here to the grid.
 
 mod audit_log;
 mod inventory;
+mod presence;
 mod relay;
 
+pub use inventory::edit::{Change as InventoryChange, mutation as inventory_mutation};
+pub use presence::attended;
 pub use relay::relay;
 
 use crate::ui::agent_link::Row;
@@ -22,12 +25,11 @@ use crate::world::World;
 use crate::world::inventory::asset_ids::{AssetId, AssetIds};
 use crate::world::land::BuildRight;
 use aurora_mcp::approval::Proposal;
-
 use aurora_mcp::audit::{End, Event as Logged};
-use aurora_mcp::budget::{Limits, LookupToken};
-use aurora_mcp::job::{JobId, Step, Tick};
+use aurora_mcp::budget::{GridToken, Limits, LookupToken};
+use aurora_mcp::job::{JobId, State, Step, Tick, Undoable};
 use aurora_mcp::land::{CellMask, LandFacts, Place, Region};
-use aurora_mcp::output::{AssetText, Output, ResidentClass, Resolver};
+use aurora_mcp::output::{AssetText, ResidentClass, Resolver};
 use aurora_mcp::policy::{AreaState, Attended, Facts};
 use aurora_mcp::session::Choice;
 use aurora_mcp::{Applied, ApprovedCall, CallResult, Core, Host, Now, Refusal, ToolSpec};
@@ -53,10 +55,29 @@ pub struct AgentLinkSettings {
     pub disclosed: bool,
 }
 
-/// What an assistant can make the viewer send: nothing yet. Each entry a
-/// later tool adds is one named action, never a command of its choice.
+/// What an assistant can make the viewer send. Each entry is one named
+/// action, never a command of its choice.
 #[derive(Debug)]
-pub enum AgentCmd {}
+pub enum AgentCmd {
+    Inventory {
+        job: JobId,
+        /// The server's answer comes back under this id.
+        request: Uuid,
+        change: InventoryChange,
+        /// Taken from the core's send rate, for this change only.
+        token: GridToken,
+    },
+}
+
+/// What a tool sees of the viewer, and where it puts what it wants sent.
+pub struct Context<'a> {
+    pub world: &'a mut World,
+    /// The folders the user locked.
+    pub protected: &'a HashSet<Uuid>,
+    /// A change of the user's own is on its way: it goes first.
+    pub busy: bool,
+    sends: &'a mut Vec<AgentCmd>,
+}
 
 /// A group of tools of one part of the viewer. The link knows none by name.
 ///
@@ -64,26 +85,36 @@ pub enum AgentCmd {}
 /// provider reads its arguments and does the work, and checks no permission
 /// of the link's own. What it answers is an [`Output`], never a text.
 pub trait Provider {
-    fn tools(&self) -> &'static [ToolSpec];
+    fn tools(&self) -> Vec<ToolSpec>;
     /// A question.
-    fn call(&mut self, world: &mut World, job: JobId, call: &ApprovedCall) -> CallResult;
+    fn call(&mut self, cx: &mut Context<'_>, job: JobId, call: &ApprovedCall) -> CallResult;
 
     // For the tools that change something, or that last (`aurora_mcp::Host`):
     // a provider that only answers questions has none of these.
-    fn prepare(&mut self, _world: &mut World, _job: JobId, _call: &ApprovedCall) -> Result<Proposal, Refusal> {
+    fn prepare(&mut self, _cx: &mut Context<'_>, _job: JobId, _call: &ApprovedCall) -> Result<Proposal, Refusal> {
         Err(Refusal::UnknownTool)
     }
-    fn discard(&mut self, _world: &mut World, _job: JobId) {}
-    fn apply(&mut self, _world: &mut World, _job: JobId, _call: &ApprovedCall) -> Applied {
+    fn discard(&mut self, _cx: &mut Context<'_>, _job: JobId) {}
+    fn apply(&mut self, _cx: &mut Context<'_>, _job: JobId, _call: &ApprovedCall) -> Applied {
         Applied::Refused(Refusal::UnknownTool)
     }
-    fn step(&mut self, _world: &mut World, _job: JobId, _call: &ApprovedCall, _tick: &mut Tick<'_>) -> Step {
+    fn step(&mut self, _cx: &mut Context<'_>, _job: JobId, _call: &ApprovedCall, _tick: &mut Tick<'_>) -> Step {
         Step::Failed(Refusal::UnknownTool)
     }
-    fn cancel(&mut self, _world: &mut World, _job: JobId) {}
-    fn undo(&mut self, _world: &mut World, _job: JobId) -> Result<Output, Refusal> {
-        Err(Refusal::NothingToUndo)
+    fn cancel(&mut self, _cx: &mut Context<'_>, _job: JobId) {}
+    fn undoable(&mut self, _job: JobId) -> Option<Undoable> {
+        None
     }
+    fn undo(&mut self, _cx: &mut Context<'_>, _job: JobId, _target: JobId) -> Applied {
+        Applied::Refused(Refusal::NothingToUndo)
+    }
+    fn undone(&mut self, _target: JobId) -> u32 {
+        0
+    }
+    fn forget(&mut self, _job: JobId) {}
+    /// The answer to an [`AgentCmd::Inventory`], which the inventory has
+    /// already. `made`: the folder it made.
+    fn edited(&mut self, _request: Uuid, _accepted: bool, _made: Option<Uuid>) {}
 }
 
 /// The providers, and which one holds what for a job.
@@ -100,7 +131,7 @@ impl Providers {
         let mut by_tool = HashMap::new();
         for (n, provider) in list.iter().enumerate() {
             for spec in provider.tools() {
-                match core.register(*spec) {
+                match core.register(spec) {
                     Ok(()) => {
                         by_tool.insert(spec.name, n);
                     }
@@ -127,16 +158,45 @@ impl Providers {
 }
 
 fn all_providers() -> Vec<Box<dyn Provider>> {
-    vec![Box::new(inventory::InventoryProvider)]
+    vec![Box::new(inventory::InventoryProvider::default())]
+}
+
+/// What the last frame said of the user and their settings.
+struct Around {
+    attended: Attended,
+    protected: HashSet<Uuid>,
+    busy: bool,
+}
+
+impl Default for Around {
+    fn default() -> Around {
+        Around {
+            attended: Attended::Unknown,
+            protected: HashSet::new(),
+            busy: false,
+        }
+    }
 }
 
 /// The viewer as the rules see it, for one call.
 struct Viewer<'a> {
     providers: &'a mut Providers,
     world: &'a mut World,
+    around: &'a Around,
+    sends: &'a mut Vec<AgentCmd>,
 }
 
 impl Viewer<'_> {
+    fn split(&mut self) -> (&mut Providers, Context<'_>) {
+        let context = Context {
+            world: &mut *self.world,
+            protected: &self.around.protected,
+            busy: self.around.busy,
+            sends: &mut *self.sends,
+        };
+        (&mut *self.providers, context)
+    }
+
     fn region(&self) -> Option<Region> {
         let region = self.world.regions.get(&self.world.main_region?)?;
         Some(Region {
@@ -170,10 +230,7 @@ impl Host for Viewer<'_> {
     fn facts(&mut self) -> Facts {
         Facts {
             rlva_held: !self.world.rlva.restrictions().is_empty(),
-            // the time since the computer was last used comes with the first
-            // tool that changes something: until then it is not known, which
-            // refuses such a tool
-            attended: Attended::Unknown,
+            attended: self.around.attended,
             area: AreaState::None,
             room: None,
         }
@@ -222,54 +279,85 @@ impl Host for Viewer<'_> {
     }
 
     fn call(&mut self, job: JobId, call: &ApprovedCall) -> CallResult {
-        let Some((n, provider)) = self.providers.of_tool(call.tool()) else {
+        let (providers, mut cx) = self.split();
+        let Some((n, provider)) = providers.of_tool(call.tool()) else {
             return CallResult::Refused(Refusal::UnknownTool);
         };
-        let result = provider.call(self.world, job, call);
+        let result = provider.call(&mut cx, job, call);
         if matches!(result, CallResult::Later(_)) {
-            self.providers.by_job.insert(job, n);
+            providers.by_job.insert(job, n);
         }
         result
     }
 
     fn prepare(&mut self, job: JobId, call: &ApprovedCall) -> Result<Proposal, Refusal> {
-        let (n, provider) = self.providers.of_tool(call.tool()).ok_or(Refusal::UnknownTool)?;
-        let proposal = provider.prepare(self.world, job, call)?;
-        self.providers.by_job.insert(job, n);
+        let (providers, mut cx) = self.split();
+        let (n, provider) = providers.of_tool(call.tool()).ok_or(Refusal::UnknownTool)?;
+        let proposal = provider.prepare(&mut cx, job, call)?;
+        providers.by_job.insert(job, n);
         Ok(proposal)
     }
 
     fn discard(&mut self, job: JobId) {
-        if let Some(provider) = self.providers.of_job(job) {
-            provider.discard(self.world, job);
+        let (providers, mut cx) = self.split();
+        if let Some(provider) = providers.of_job(job) {
+            provider.discard(&mut cx, job);
         }
-        self.providers.by_job.remove(&job);
+        providers.by_job.remove(&job);
     }
 
     fn apply(&mut self, job: JobId, call: &ApprovedCall) -> Applied {
-        match self.providers.of_job(job) {
-            Some(provider) => provider.apply(self.world, job, call),
+        let (providers, mut cx) = self.split();
+        match providers.of_job(job) {
+            Some(provider) => provider.apply(&mut cx, job, call),
             None => Applied::Refused(Refusal::UnknownJob),
         }
     }
 
     fn step(&mut self, job: JobId, call: &ApprovedCall, tick: &mut Tick<'_>) -> Step {
-        match self.providers.of_job(job) {
-            Some(provider) => provider.step(self.world, job, call, tick),
+        let (providers, mut cx) = self.split();
+        match providers.of_job(job) {
+            Some(provider) => provider.step(&mut cx, job, call, tick),
             None => Step::Failed(Refusal::UnknownJob),
         }
     }
 
     fn cancel(&mut self, job: JobId) {
         // kept in `by_job`: what it did can still be undone
-        if let Some(provider) = self.providers.of_job(job) {
-            provider.cancel(self.world, job);
+        let (providers, mut cx) = self.split();
+        if let Some(provider) = providers.of_job(job) {
+            provider.cancel(&mut cx, job);
         }
     }
 
-    fn undo(&mut self, job: JobId) -> Result<Output, Refusal> {
-        let provider = self.providers.of_job(job).ok_or(Refusal::NothingToUndo)?;
-        provider.undo(self.world, job)
+    fn undoable(&mut self, job: JobId) -> Option<Undoable> {
+        self.providers.of_job(job)?.undoable(job)
+    }
+
+    fn undo(&mut self, job: JobId, target: JobId) -> Applied {
+        let (providers, mut cx) = self.split();
+        let Some(n) = providers.by_job.get(&target).copied() else {
+            return Applied::Refused(Refusal::NothingToUndo);
+        };
+        // the undo's own steps go to who made the change
+        providers.by_job.insert(job, n);
+        match providers.list.get_mut(n) {
+            Some(provider) => provider.undo(&mut cx, job, target),
+            None => Applied::Refused(Refusal::NothingToUndo),
+        }
+    }
+
+    fn undone(&mut self, target: JobId) -> u32 {
+        let left = self.providers.of_job(target).map_or(0, |provider| provider.undone(target));
+        self.providers.by_job.remove(&target);
+        left
+    }
+
+    fn forget(&mut self, job: JobId) {
+        if let Some(provider) = self.providers.of_job(job) {
+            provider.forget(job);
+        }
+        self.providers.by_job.remove(&job);
     }
 }
 
@@ -334,22 +422,30 @@ pub fn root() -> Option<PathBuf> {
     directories::ProjectDirs::from("org", "Aurora", "AuroraViewer").map(|d| d.data_local_dir().join("agent-link"))
 }
 
-/// The link of one login.
+/// The link of one login. It outlives its server: turned off, what an
+/// assistant changed can still be undone.
 struct Link {
     core: Core,
     providers: Providers,
-    server: Server,
+    /// None: turned off, nothing can connect.
+    server: Option<Server>,
     log: audit_log::AuditLog,
     account: Uuid,
 }
 
 /// What the link needs of a frame.
 pub struct Frame<'a> {
-    /// Turned on, disclosed, and in the world.
+    /// Turned on, and disclosed.
     pub on: bool,
+    pub in_world: bool,
     pub demo: bool,
     pub account: Uuid,
     pub account_name: &'a str,
+    pub attended: Attended,
+    /// The folders the user locked.
+    pub protected: &'a HashSet<Uuid>,
+    /// A change of the user's own inventory waits for the server.
+    pub busy: bool,
     pub now: Now,
 }
 
@@ -369,6 +465,11 @@ pub struct Mcp {
     /// The latest first; kept after a session, until the viewer closes.
     activity: VecDeque<Row>,
     outbox: Vec<AgentCmd>,
+    around: Around,
+    /// The inventory changes sent that are not answered, each with the
+    /// folders to read again if it is refused. The answer is taken even when
+    /// the link is over.
+    sent: HashMap<Uuid, Vec<Uuid>>,
 }
 
 pub fn now() -> Now {
@@ -391,33 +492,38 @@ fn port() -> u16 {
 }
 
 impl Link {
-    fn start(runtime: &tokio::runtime::Handle, frame: &Frame<'_>) -> std::io::Result<Link> {
+    fn new(frame: &Frame<'_>) -> std::io::Result<Link> {
         let folder = folder(frame.demo).ok_or(std::io::ErrorKind::NotFound)?;
         let limits = Limits::default();
         let (log, daily) = audit_log::AuditLog::open(folder.join("log").join(frame.account.to_string()), &limits, frame.now);
         let mut core = Core::new(limits, daily, frame.now);
         let providers = Providers::new(all_providers(), &mut core);
-        let server = Server::start(
+        Ok(Link {
+            core,
+            providers,
+            server: None,
+            log,
+            account: frame.account,
+        })
+    }
+
+    /// Lets an assistant connect.
+    fn listen(&mut self, runtime: &tokio::runtime::Handle, frame: &Frame<'_>) -> std::io::Result<()> {
+        self.server = Some(Server::start(
             runtime,
             aurora_mcp_link::Config {
-                folder,
+                folder: folder(frame.demo).ok_or(std::io::ErrorKind::NotFound)?,
                 port: port(),
                 account: frame.account_name.to_owned(),
                 about: aurora_mcp_link::protocol::About {
                     version: aurora_version::version().to_owned(),
                     instructions: aurora_mcp::core::INSTRUCTIONS,
-                    tools: core.tools(),
+                    tools: self.core.tools(),
                 },
                 times: Times::default(),
             },
-        )?;
-        Ok(Link {
-            core,
-            providers,
-            server,
-            log,
-            account: frame.account,
-        })
+        )?);
+        Ok(())
     }
 }
 
@@ -425,17 +531,23 @@ impl Mcp {
     /// Once a frame.
     pub fn update(&mut self, runtime: &tokio::runtime::Handle, world: &mut World, frame: &Frame<'_>) -> Vec<Tip> {
         let mut tips = Vec::new();
-        let on = frame.on && !frame.account.is_nil();
-        if self.link.as_ref().is_some_and(|link| !on || link.account != frame.account) {
+        self.around.attended = frame.attended;
+        self.around.busy = frame.busy;
+        if self.around.protected != *frame.protected {
+            self.around.protected.clone_from(frame.protected);
+        }
+        let here = frame.in_world && !frame.account.is_nil();
+        if self.link.as_ref().is_some_and(|link| !here || link.account != frame.account) {
             self.stop(world, frame.now);
         }
+        let on = frame.on && here;
         if !on {
             self.retry = None;
-            return tips;
+            self.turn_off(world, frame.now);
         }
-        if self.link.is_none() && self.retry.is_none_or(|at| frame.now.instant >= at) {
-            match Link::start(runtime, frame) {
-                Ok(link) => self.link = Some(link),
+        if on && !self.listening() && self.retry.is_none_or(|at| frame.now.instant >= at) {
+            match self.listen(runtime, frame) {
+                Ok(()) => self.retry = None,
                 Err(e) => {
                     log::warn!("agent link: cannot listen: {e}");
                     // said once, not at every attempt
@@ -447,19 +559,64 @@ impl Mcp {
             }
         }
         if let Some(link) = &mut self.link {
-            link.pump(world, frame.now, &mut tips);
+            let mut viewer = Viewer {
+                providers: &mut link.providers,
+                world,
+                around: &self.around,
+                sends: &mut self.outbox,
+            };
+            pump(&mut link.core, link.server.as_mut(), &mut viewer, frame.now, &mut tips);
         }
         self.keep_records();
         tips
     }
 
-    /// The link is over: turned off, or the user logs out or quits.
-    pub fn stop(&mut self, world: &mut World, now: Now) {
-        if let Some(link) = &mut self.link {
-            link.end(world, End::Off, now);
-            self.keep_records();
-            self.link = None;
+    fn listen(&mut self, runtime: &tokio::runtime::Handle, frame: &Frame<'_>) -> std::io::Result<()> {
+        let link = match &mut self.link {
+            Some(link) => link,
+            None => self.link.insert(Link::new(frame)?),
+        };
+        link.listen(runtime, frame)
+    }
+
+    /// Nothing can connect any more. What was changed can still be undone,
+    /// and what was counted stays counted.
+    fn turn_off(&mut self, world: &mut World, now: Now) {
+        if self.listening() {
+            self.end(world, End::Off, now);
+            if let Some(link) = &mut self.link {
+                link.server = None;
+            }
         }
+    }
+
+    /// The link is over: the user logs out or quits.
+    pub fn stop(&mut self, world: &mut World, now: Now) {
+        self.turn_off(world, now);
+        self.keep_records();
+        self.link = None;
+        self.outbox.clear();
+    }
+
+    fn end(&mut self, world: &mut World, why: End, now: Now) {
+        if let Some((core, mut viewer)) = self.open(world) {
+            core.end(&mut viewer, why, now);
+        }
+        if let Some(server) = self.link.as_mut().and_then(|link| link.server.as_mut()) {
+            server.disconnect();
+        }
+    }
+
+    /// The rules, and the viewer as they see it.
+    fn open<'a>(&'a mut self, world: &'a mut World) -> Option<(&'a mut Core, Viewer<'a>)> {
+        let link = self.link.as_mut()?;
+        let viewer = Viewer {
+            providers: &mut link.providers,
+            world,
+            around: &self.around,
+            sends: &mut self.outbox,
+        };
+        Some((&mut link.core, viewer))
     }
 
     fn keep_records(&mut self) {
@@ -483,8 +640,58 @@ impl Mcp {
         std::mem::take(&mut self.outbox)
     }
 
+    /// `request` leaves for the server; `refresh`: the folders it touches.
+    pub fn sent(&mut self, request: Uuid, refresh: Vec<Uuid>) {
+        self.sent.insert(request, refresh);
+    }
+
+    pub fn owns(&self, request: Uuid) -> bool {
+        self.sent.contains_key(&request)
+    }
+
+    /// The answer to a change sent, which the inventory has already. Gives
+    /// the folders it touched.
+    pub fn edited(&mut self, request: Uuid, accepted: bool, made: Option<Uuid>) -> Vec<Uuid> {
+        for provider in self.link.iter_mut().flat_map(|link| &mut link.providers.list) {
+            provider.edited(request, accepted, made);
+        }
+        self.sent.remove(&request).unwrap_or_default()
+    }
+
     pub fn listening(&self) -> bool {
+        self.link.as_ref().is_some_and(|link| link.server.is_some())
+    }
+
+    /// Whether there is anything to do at each frame.
+    pub fn runs(&self) -> bool {
         self.link.is_some()
+    }
+
+    /// The things the user's Undo would put back.
+    pub fn can_undo(&self) -> Option<u32> {
+        self.link.as_ref()?.core.can_undo()
+    }
+
+    /// The user's own Undo of what the assistant changed.
+    pub fn undo(&mut self, world: &mut World, now: Now) {
+        if let Some((core, mut viewer)) = self.open(world)
+            && let Err(why) = core.undo_last(&mut viewer, now)
+        {
+            log::info!("agent link: nothing undone: {}", why.code());
+        }
+    }
+
+    /// The change that runs: how much is done, of how much, and whether it
+    /// waits.
+    pub fn running(&self) -> Option<(u32, u32, bool)> {
+        self.link.as_ref()?.core.jobs().find_map(|(.., state)| match state {
+            State::Running { done, total, paused } => Some((*done, *total, paused.is_some())),
+            _ => None,
+        })
+    }
+
+    pub fn small_changes_left(&self) -> u32 {
+        self.link.as_ref().map_or(0, |link| link.core.small_changes_left())
     }
 
     pub fn session(&self) -> Option<&aurora_mcp::session::Session> {
@@ -513,21 +720,15 @@ impl Mcp {
     }
 
     pub fn answer(&mut self, world: &mut World, job: JobId, approved: bool, now: Now) {
-        if let Some(link) = &mut self.link {
-            let mut viewer = Viewer {
-                providers: &mut link.providers,
-                world,
-            };
-            link.core.answer(&mut viewer, job, approved, now);
+        if let Some((core, mut viewer)) = self.open(world) {
+            core.answer(&mut viewer, job, approved, now);
         }
     }
 
     /// The user ends the session, or refuses the connection.
     pub fn disconnect(&mut self, world: &mut World, now: Now) {
-        if let Some(link) = &mut self.link {
-            let accepted = link.core.session().is_some_and(|s| s.grants.accepted());
-            link.end(world, if accepted { End::Stopped } else { End::Refused }, now);
-        }
+        let accepted = self.session().is_some_and(|s| s.grants.accepted());
+        self.end(world, if accepted { End::Stopped } else { End::Refused }, now);
     }
 
     /// Deletes this account's log, and what the window shows of it.
@@ -543,52 +744,39 @@ impl Mcp {
     }
 }
 
-impl Link {
-    fn end(&mut self, world: &mut World, why: End, now: Now) {
-        let mut viewer = Viewer {
-            providers: &mut self.providers,
-            world,
-        };
-        self.core.end(&mut viewer, why, now);
-        self.server.disconnect();
-    }
-
-    fn pump(&mut self, world: &mut World, now: Now, tips: &mut Vec<Tip>) {
-        while let Some(event) = self.server.try_event() {
-            let mut viewer = Viewer {
-                providers: &mut self.providers,
-                world: &mut *world,
-            };
-            match event {
-                Event::Opened { client } => {
-                    // the session before it is over for the server: the
-                    // event that says so came first
-                    match self.core.connect(&client, now) {
-                        Ok(()) => tips.push(Tip::Asks),
-                        Err(_) => self.server.disconnect(),
-                    }
+/// What came from the assistant, then the jobs. The jobs go on without a
+/// server: the user's own undo.
+fn pump(core: &mut Core, mut server: Option<&mut Server>, viewer: &mut Viewer<'_>, now: Now, tips: &mut Vec<Tip>) {
+    while let Some(server) = &mut server
+        && let Some(event) = server.try_event()
+    {
+        match event {
+            Event::Opened { client } => {
+                // the session before it is over for the server: the event
+                // that says so came first
+                match core.connect(&client, now) {
+                    Ok(()) => tips.push(Tip::Asks),
+                    Err(_) => server.disconnect(),
                 }
-                Event::Call { cancelled, .. } if cancelled.load(Ordering::Acquire) => {}
-                Event::Call {
-                    request, tool, arguments, ..
-                } => {
-                    if let Some(reply) = self.core.call(&mut viewer, request, &tool, arguments, now) {
-                        self.server.answer(request, reply.body(), reply.is_error());
-                    }
-                    // one a frame: a burst of searches in a large inventory
-                    // is spread over several
-                    break;
-                }
-                Event::Cancelled { request } => self.core.cancel_request(request),
-                Event::Closed => self.core.end(&mut viewer, End::Disconnected, now),
             }
+            Event::Call { cancelled, .. } if cancelled.load(Ordering::Acquire) => {}
+            Event::Call {
+                request, tool, arguments, ..
+            } => {
+                if let Some(reply) = core.call(viewer, request, &tool, arguments, now) {
+                    server.answer(request, reply.body(), reply.is_error());
+                }
+                // one a frame: a burst of searches in a large inventory is
+                // spread over several
+                break;
+            }
+            Event::Cancelled { request } => core.cancel_request(request),
+            Event::Closed => core.end(viewer, End::Disconnected, now),
         }
-        let mut viewer = Viewer {
-            providers: &mut self.providers,
-            world,
-        };
-        for (request, reply) in self.core.poll(&mut viewer, now) {
-            self.server.answer(request, reply.body(), reply.is_error());
+    }
+    for (request, reply) in core.poll(viewer, now) {
+        if let Some(server) = &mut server {
+            server.answer(request, reply.body(), reply.is_error());
         }
     }
 }

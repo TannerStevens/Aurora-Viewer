@@ -51,10 +51,11 @@ impl Builtin {
             Builtin::JobStatus => read("job_status", "Where a job stands, and its result once it is done.", one_job),
             Builtin::JobCancel => read("job_cancel", "Cancels a job, or a request the user has not answered.", one_job),
             Builtin::Undo => ToolSpec {
-                flags: Flags::of(&[Flag::ChangesLocal]),
+                flags: Flags::of(&[Flag::ChangesLocal, Flag::ReachesGrid]),
                 ..read(
                     "undo_last_batch",
-                    "Asks the user to undo the last local change of this session.",
+                    "Asks the user to undo your last change of this session: what is still where that change left it goes back. \
+Small changes made without asking are undone together.",
                     nothing,
                 )
             },
@@ -62,13 +63,14 @@ impl Builtin {
     }
 }
 
-pub(super) fn undo_proposal() -> Proposal {
+pub(super) fn undo_proposal(things: u32) -> Proposal {
     Proposal {
         lines: vec![Line {
             label: "operation",
             value: Shown::Label("undo"),
         }],
-        count: 1,
+        count: things as usize,
+        grid_actions: things,
         ..Proposal::default()
     }
 }
@@ -80,7 +82,7 @@ impl Core {
             Builtin::JobStatus => {
                 let id = self.own_job(call)?;
                 let job = self.jobs.iter().find(|job| job.id == id).ok_or(Refusal::UnknownJob)?;
-                Ok(Reply::Done(job.state.report(id)))
+                Ok(Reply::Done(job.report()))
             }
             Builtin::JobCancel => {
                 let id = self.own_job(call)?;
@@ -95,13 +97,20 @@ impl Core {
     fn own_job(&self, call: &ApprovedCall) -> Result<JobId, Refusal> {
         let given = call.arguments()["job"].as_str().ok_or(Refusal::UnknownJob)?;
         let own = |job: &&super::Job| job.id.to_string() == given;
-        self.jobs.iter().find(own).map(|job| job.id).ok_or(Refusal::UnknownJob)
+        // the user's own undo is not the assistant's to follow or cancel
+        self.jobs
+            .iter()
+            .filter(|job| !job.by_user)
+            .find(own)
+            .map(|job| job.id)
+            .ok_or(Refusal::UnknownJob)
     }
 
     fn status(&mut self, host: &mut dyn Host, now: Now) -> Value {
         let facts = host.facts();
         let actions_left = self.grid.left(now);
         let paused = self.grid.paused();
+        let unasked = self.small_changes_left();
         let Some(session) = &self.session else { return Value::Null };
         let grants = &session.grants;
         json!({
@@ -109,6 +118,7 @@ impl Core {
                 "world_read": grants.world_read(),
                 "texts_of_others": grants.texts_of_others(),
                 "friends_and_places": grants.friends_and_places(),
+                "small_changes_without_asking": grants.small_changes(),
                 "scopes": self.tools.iter().map(|(spec, _)| spec.scope).fold(Vec::new(), |mut seen, scope| {
                     if grants.has(scope) && !seen.contains(&scope.0) {
                         seen.push(scope.0);
@@ -125,7 +135,8 @@ impl Core {
                     json!({ "state": "valid", "from": low, "to": high })
                 }
             },
-            "grid_actions_left_today": actions_left,
+            "small_changes_left": if grants.small_changes() { unasked } else { 0 },
+            "world_actions_left_today": actions_left,
             "grid_paused": paused,
             "objects_left": facts.room.map(|room| room.left()),
             "result_sets": session.sets.len(),

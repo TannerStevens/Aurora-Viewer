@@ -12,11 +12,13 @@ use crate::ui::widgets::{self, ActionKind, Floater};
 use aurora_i18n::tr;
 use aurora_mcp::approval::{Line, Prompt, Shown};
 use aurora_mcp::audit::{Answer, End, Event, Record};
+use aurora_mcp::budget::SOFT_CAP;
 use aurora_mcp::job::JobId;
 use aurora_mcp::session::Choice;
 use egui::{RichText, Vec2};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 pub const WINDOW: &str = "agent_link";
 /// The assistant, wherever the interface names it.
@@ -63,13 +65,19 @@ impl From<&Record> for Row {
                 tr!("agent-link-log-asked", tool = *tool, count = *count as i64),
                 false,
             ),
+            Event::Unasked { tool, count, .. } => ("check", tr!("agent-link-log-unasked", tool = *tool, count = *count as i64), false),
             Event::Answered { answer, .. } => match answer {
                 Answer::Approved => ("check", tr!("agent-link-log-approved").to_owned(), false),
                 Answer::Declined => ("x", tr!("agent-link-log-declined").to_owned(), true),
                 Answer::Expired => ("clock-filled", tr!("agent-link-log-expired").to_owned(), true),
             },
             Event::JobEnded { state, .. } => ("circle-check-filled", tr!("agent-link-log-job", state = *state), false),
-            Event::Undone { .. } => ("arrow-back-up", tr!("agent-link-log-undone").to_owned(), false),
+            Event::Undone { left: 0, .. } => ("arrow-back-up", tr!("agent-link-log-put-back").to_owned(), false),
+            Event::Undone { left, .. } => (
+                "arrow-back-up",
+                tr!("agent-link-log-put-back-partly", count = i64::from(*left)),
+                false,
+            ),
             Event::Ended(why) => {
                 let text = match why {
                     End::Disconnected => tr!("agent-link-log-disconnected"),
@@ -94,6 +102,7 @@ fn choice_label(name: &str) -> String {
         "world_read" => tr!("agent-link-world-read").to_owned(),
         "texts_of_others" => tr!("agent-link-texts-of-others").to_owned(),
         "friends_and_places" => tr!("agent-link-friends-and-places").to_owned(),
+        "small_changes" => tr!("agent-link-small-changes").to_owned(),
         // a group of tools another part of the viewer added
         other => other.to_owned(),
     }
@@ -106,12 +115,21 @@ pub struct SessionView<'a> {
     pub accepted: bool,
     pub world_read: bool,
     pub friends_and_places: bool,
+    pub small_changes: bool,
+    /// The things that may still change without asking.
+    pub small_changes_left: u32,
 }
 
 pub struct View<'a> {
     pub listening: bool,
     pub session: Option<SessionView<'a>>,
     pub prompt: Option<(JobId, &'a Prompt)>,
+    /// The change that runs: done, in all, and whether it waits.
+    pub running: Option<(u32, u32, bool)>,
+    /// The things Undo would put back, at most.
+    pub undo: Option<u32>,
+    /// The name of one of the user's own things.
+    pub names: &'a dyn Fn(Uuid) -> String,
     pub activity: &'a VecDeque<Row>,
 }
 
@@ -122,6 +140,8 @@ pub enum Action {
     Disconnect,
     Choose(Choice, bool),
     Answer(JobId, bool),
+    /// Put back what the assistant changed last.
+    Undo,
     OpenLog,
     ClearLog,
     Preferences,
@@ -174,20 +194,19 @@ impl AgentLinkUi {
         Floater::new(
             WINDOW,
             tr!("agent-link-title"),
-            ctx.content_rect().center() - Vec2::new(220.0, 240.0),
-            Vec2::new(440.0, 480.0),
+            ctx.content_rect().center() - Vec2::new(220.0, 280.0),
+            Vec2::new(440.0, 560.0),
         )
         .show(ctx, p, open, |ui| {
             let out = &mut action;
-            match &view.session {
-                Some(session) if !session.accepted => connection(ui, p, session.client, settled, out),
-                Some(session) => connected(ui, p, session, out),
-                None => nobody(ui, p, view.listening, out),
+            match (&view.session, view.prompt) {
+                (Some(session), _) if !session.accepted => connection(ui, p, session.client, settled, out),
+                // alone, so that nothing else is read or clicked before it
+                (Some(_), Some((job, prompt))) => request(ui, p, job, prompt, view.names, settled, out),
+                (Some(session), None) => connected(ui, p, session, out),
+                (None, _) => nobody(ui, p, view.listening, out),
             }
-            if let Some((job, prompt)) = view.prompt {
-                widgets::divider(ui, p);
-                request(ui, p, job, prompt, settled, out);
-            }
+            changes(ui, p, view, out);
             widgets::divider(ui, p);
             activity(ui, p, view, out);
         });
@@ -216,7 +235,7 @@ fn connection(ui: &mut egui::Ui, p: &Palette, client: &str, settled: bool, out: 
     heading(ui, p, ICON, tr!("agent-link-asks"));
     ui.add(egui::Label::new(RichText::new(tr!("agent-link-calls-itself", client = client)).color(p.ink)).wrap());
     note(ui, p, tr!("agent-link-claim"));
-    note(ui, p, tr!("agent-link-accept-means"));
+    note(ui, p, tr!("agent-link-accept-allows"));
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         let allow = widgets::action_button_if(ui, p, "check", tr!("agent-link-allow"), ActionKind::Primary, BUTTON, settled);
@@ -238,6 +257,7 @@ fn connected(ui: &mut egui::Ui, p: &Palette, session: &SessionView<'_>, out: &mu
     ui.add(egui::Label::new(RichText::new(tr!("agent-link-calls-itself", client = session.client)).color(p.ink)).wrap());
     ui.add_space(2.0);
     note(ui, p, tr!("agent-link-session-only"));
+    let small = tr!("agent-link-small-changes-hint", cap = i64::from(SOFT_CAP));
     for (choice, on, label, hint) in [
         (
             Choice::FriendsAndPlaces,
@@ -251,6 +271,12 @@ fn connected(ui: &mut egui::Ui, p: &Palette, session: &SessionView<'_>, out: &mu
             tr!("agent-link-world-read"),
             tr!("agent-link-world-read-hint"),
         ),
+        (
+            Choice::SmallChanges,
+            session.small_changes,
+            tr!("agent-link-small-changes"),
+            small.as_str(),
+        ),
     ] {
         let mut value = on;
         widgets::switch_labeled_wrapped(ui, p, &mut value, label);
@@ -258,6 +284,13 @@ fn connected(ui: &mut egui::Ui, p: &Palette, session: &SessionView<'_>, out: &mu
         if value != on {
             *out = Some(Action::Choose(choice, value));
         }
+    }
+    if session.small_changes {
+        note(
+            ui,
+            p,
+            &tr!("agent-link-small-changes-left", count = i64::from(session.small_changes_left)),
+        );
     }
     ui.add_space(4.0);
     if widgets::action_button(ui, p, "unlink", tr!("agent-link-disconnect"), ActionKind::Danger, BUTTON).clicked() {
@@ -288,14 +321,31 @@ fn nobody(ui: &mut egui::Ui, p: &Palette, listening: bool, out: &mut Option<Acti
 }
 
 /// A change to approve: what the viewer understood of it.
-fn request(ui: &mut egui::Ui, p: &Palette, job: JobId, prompt: &Prompt, settled: bool, out: &mut Option<Action>) {
+fn request(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    job: JobId,
+    prompt: &Prompt,
+    names: &dyn Fn(Uuid) -> String,
+    settled: bool,
+    out: &mut Option<Action>,
+) {
     heading(ui, p, "help-circle-filled", tr!("agent-link-change"));
-    ui.label(RichText::new(tr!("agent-link-change-count", tool = prompt.tool, count = prompt.count as i64)).color(p.ink));
+    let count = tr!("agent-link-change-things", count = prompt.count as i64);
+    ui.add(egui::Label::new(RichText::new(count).strong().color(p.ink)).wrap());
+    if let Some(given) = prompt.given.filter(|given| *given != prompt.count) {
+        note(ui, p, &tr!("agent-link-change-given", count = given as i64));
+    }
     for line in prompt.lines.iter().chain(&prompt.query) {
         shown(ui, p, line);
     }
     if !prompt.samples.is_empty() {
         note(ui, p, &tr!("agent-link-change-among", names = prompt.samples.join(", ")));
+    }
+    if let Some(ids) = prompt.ids.as_deref().filter(|ids| ids.len() > prompt.samples.len()) {
+        widgets::collapsing(ui, p, ("agent_link_all", job.0), tr!("agent-link-change-all"), false, |ui| {
+            all_of(ui, p, ids, names);
+        });
     }
     if prompt.irreversible {
         ui.add(egui::Label::new(RichText::new(tr!("agent-link-change-irreversible")).color(p.danger)).wrap());
@@ -308,19 +358,125 @@ fn request(ui: &mut egui::Ui, p: &Palette, job: JobId, prompt: &Prompt, settled:
         if widgets::action_button(ui, p, "x", tr!("agent-link-decline"), ActionKind::Flat, BUTTON).clicked() {
             *out = Some(Action::Answer(job, false));
         }
+        // the link can always be cut: the request ends with it, as declined
+        if widgets::action_button(ui, p, "unlink", tr!("agent-link-disconnect"), ActionKind::Danger, BUTTON).clicked() {
+            *out = Some(Action::Disconnect);
+        }
     });
     // it ends by itself, and its button wakes up
     ui.ctx().request_repaint_after(SETTLE);
+}
+
+/// The names of all that would change, however many.
+fn all_of(ui: &mut egui::Ui, p: &Palette, ids: &[Uuid], names: &dyn Fn(Uuid) -> String) {
+    crate::ui::scroll_area::ScrollArea::vertical()
+        .id_salt("agent-link-all")
+        .max_height(140.0)
+        .auto_shrink([false, true])
+        .show_rows(ui, 16.0, ids.len(), |ui, rows| {
+            for id in ids.get(rows).unwrap_or_default() {
+                let name = aurora_mcp::one_line(&names(*id), 80);
+                ui.add(egui::Label::new(RichText::new(name).size(12.0).color(p.ink)).truncate());
+            }
+        });
+}
+
+/// What a line of a request says, by the tools' own words.
+fn label_of(label: &'static str) -> &'static str {
+    match label {
+        "operation" => tr!("agent-link-line-operation"),
+        "destination" => tr!("agent-link-line-destination"),
+        "new_folder" => tr!("agent-link-line-new-folder"),
+        "made_in" => tr!("agent-link-line-made-in"),
+        "with_contents" => tr!("agent-link-line-with-contents"),
+        "left_already_there" => tr!("agent-link-line-left-there"),
+        "left_protected" => tr!("agent-link-line-left-protected"),
+        "left_unknown" => tr!("agent-link-line-left-unknown"),
+        "left_wrong_kind" => tr!("agent-link-line-left-kind"),
+        "left_inside" => tr!("agent-link-line-left-inside"),
+        "text" => tr!("agent-link-line-text"),
+        "type" => tr!("agent-link-line-type"),
+        "right" => tr!("agent-link-line-right"),
+        "worn" => tr!("agent-link-line-worn"),
+        "newer_than_days" => tr!("agent-link-line-newer"),
+        "older_than_days" => tr!("agent-link-line-older"),
+        "links" => tr!("agent-link-line-links"),
+        "trash" => tr!("agent-link-line-trash"),
+        "library" => tr!("agent-link-line-library"),
+        "folder" => tr!("agent-link-line-folder"),
+        // of a group of tools another part of the viewer added
+        other => other,
+    }
+}
+
+fn value_of(value: &'static str) -> &'static str {
+    use crate::world::inventory_offers::kind_label;
+    match value {
+        "move_items" => tr!("agent-link-value-move-items"),
+        "move_folders" => tr!("agent-link-value-move-folders"),
+        "create_folder" => tr!("agent-link-value-create-folder"),
+        "undo" => tr!("agent-link-value-undo"),
+        "not_loaded" => tr!("agent-link-value-not-loaded"),
+        "yes" => tr!("common-yes"),
+        "no" => tr!("common-no"),
+        "included" | "include" => tr!("agent-link-value-included"),
+        "only" => tr!("agent-link-value-only"),
+        "copy" => tr!("common-copy"),
+        "modify" => tr!("common-modify"),
+        "transfer" => tr!("common-transfer"),
+        "texture" => kind_label(0),
+        "sound" => kind_label(1),
+        "calling_card" => kind_label(2),
+        "landmark" => kind_label(3),
+        "object" => kind_label(6),
+        "notecard" => kind_label(7),
+        "script" => kind_label(10),
+        "snapshot" => tr!("inventory-kind-snapshot"),
+        "wearable" => tr!("common-clothing"),
+        "animation" => kind_label(20),
+        "gesture" => kind_label(21),
+        "mesh" => kind_label(49),
+        "settings" => kind_label(56),
+        "material" => kind_label(57),
+        other => other,
+    }
+}
+
+/// The change that runs, and the user's Undo: there whatever became of the
+/// connection.
+fn changes(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, out: &mut Option<Action>) {
+    if view.running.is_none() && view.undo.is_none() {
+        return;
+    }
+    widgets::divider(ui, p);
+    if let Some((done, total, waits)) = view.running {
+        let (done, total) = (done.min(total), total.max(1));
+        let text = if waits {
+            tr!("agent-link-running-waits", done = i64::from(done), total = i64::from(total))
+        } else {
+            tr!("agent-link-running", done = i64::from(done), total = i64::from(total))
+        };
+        let width = ui.available_width();
+        widgets::progress(ui, p, "agent_link_running", done as f32 / total as f32, width, &text, None);
+    }
+    if let Some(things) = view.undo {
+        ui.horizontal_wrapped(|ui| {
+            if widgets::action_button(ui, p, "arrow-back-up", tr!("agent-link-undo"), ActionKind::Flat, BUTTON).clicked() {
+                *out = Some(Action::Undo);
+            }
+            note(ui, p, &tr!("agent-link-undo-hint", count = i64::from(things)));
+        });
+    }
 }
 
 /// One line of a request. The assistant's words are quoted, in another
 /// colour, under a sentence that says whose they are.
 fn shown(ui: &mut egui::Ui, p: &Palette, line: &Line) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(line.label).size(12.0).color(p.muted));
+        ui.label(RichText::new(label_of(line.label)).size(12.0).color(p.muted));
         match &line.value {
-            Shown::Label(label) => {
-                ui.label(RichText::new(*label).color(p.ink));
+            Shown::Label(value) => {
+                ui.label(RichText::new(value_of(value)).color(p.ink));
             }
             Shown::Number(n) => {
                 ui.label(RichText::new(n.to_string()).color(p.ink));
@@ -417,7 +573,8 @@ pub fn disclosure(ctx: &egui::Context, p: &Palette) -> Option<bool> {
         for text in [
             tr!("agent-link-disclosure-what"),
             tr!("agent-link-disclosure-provider"),
-            tr!("agent-link-disclosure-never"),
+            tr!("agent-link-disclosure-changes"),
+            tr!("agent-link-disclosure-cannot"),
             tr!("agent-link-disclosure-log"),
             tr!("agent-link-disclosure-scripted"),
         ] {

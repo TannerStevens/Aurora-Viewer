@@ -5,6 +5,12 @@
 use crate::{Now, Refusal};
 use std::time::Instant;
 
+/// The most things one message of the user's own inventory moves.
+pub const CHUNK: u32 = 50;
+/// The things a session that may make small changes unasked can change since
+/// the user's last approval: past it, the user is asked again.
+pub const SOFT_CAP: u32 = 25;
+
 /// `rate` a second, at most `burst` at once.
 #[derive(Debug, Clone, Copy)]
 pub struct Bucket {
@@ -55,7 +61,10 @@ pub struct Limits {
     pub requests_per_second: f64,
     pub request_burst: f64,
     pub actions_per_second: f64,
+    /// Of the actions others see: the user's own inventory has no such limit.
     pub actions_per_day: u32,
+    /// Groups of at most [`CHUNK`] changes nobody else sees.
+    pub chunks_per_second: f64,
     pub lookups_per_second: f64,
     pub lookups_per_day: u32,
 }
@@ -67,17 +76,28 @@ impl Default for Limits {
             request_burst: 40.0,
             actions_per_second: 2.0,
             actions_per_day: 1500,
+            chunks_per_second: 1.0,
             lookups_per_second: 8.0,
             lookups_per_day: 2000,
         }
     }
 }
 
-/// The right to send one action to the grid, used up by sending it: the
-/// viewer's send function asks for one, and only the core makes them.
+/// The right to send one action to the grid, or one group of changes, used up
+/// by sending it: the viewer's send function asks for one, and only the core
+/// makes them.
 #[derive(Debug)]
 #[must_use = "it was taken from the budget"]
-pub struct GridToken(());
+pub struct GridToken {
+    things: u32,
+}
+
+impl GridToken {
+    /// How many things it may change.
+    pub fn things(&self) -> u32 {
+        self.things
+    }
+}
 
 /// The right to ask the region about one parcel.
 #[derive(Debug)]
@@ -89,6 +109,7 @@ pub struct LookupToken(());
 pub struct GridBudget {
     limits: Limits,
     actions: Bucket,
+    chunks: Bucket,
     lookups: Bucket,
     daily: Daily,
     paused: bool,
@@ -100,6 +121,7 @@ impl GridBudget {
             limits,
             // one at a time, evenly
             actions: Bucket::new(limits.actions_per_second, 1.0, now.instant),
+            chunks: Bucket::new(limits.chunks_per_second, 1.0, now.instant),
             lookups: Bucket::new(limits.lookups_per_second, limits.lookups_per_second.max(1.0), now.instant),
             daily,
             paused: false,
@@ -140,15 +162,27 @@ impl GridBudget {
         self.paused
     }
 
-    /// Whether `actions` more may be planned today.
+    /// Whether anything may be sent at all.
+    pub fn open(&self) -> Result<(), Refusal> {
+        if self.paused { Err(Refusal::GridPaused) } else { Ok(()) }
+    }
+
+    /// Whether `actions` more that others see may be planned today.
     pub fn check(&mut self, actions: u32, now: Now) -> Result<(), Refusal> {
-        if self.paused {
-            Err(Refusal::GridPaused)
-        } else if self.left(now) < actions.max(1) {
+        self.open()?;
+        if self.left(now) < actions.max(1) {
             Err(Refusal::DailyBudget)
         } else {
             Ok(())
         }
+    }
+
+    /// The right to change `things` of the user's own that nobody else sees.
+    pub(crate) fn chunk(&mut self, things: u32, now: Now) -> Option<GridToken> {
+        if self.paused || !(1..=CHUNK).contains(&things) || !self.chunks.take(now.instant) {
+            return None;
+        }
+        Some(GridToken { things })
     }
 
     pub(crate) fn action(&mut self, now: Now) -> Option<GridToken> {
@@ -156,7 +190,7 @@ impl GridBudget {
             return None;
         }
         self.daily.actions += 1;
-        Some(GridToken(()))
+        Some(GridToken { things: 1 })
     }
 
     pub(crate) fn lookup(&mut self, now: Now) -> Option<LookupToken> {
@@ -225,6 +259,25 @@ mod tests {
             .filter(|n| budget.action(at(start, f64::from(*n) / 60.0, 9)).is_some())
             .count();
         assert!((19..=21).contains(&sent), "{sent}");
+    }
+
+    #[test]
+    fn the_users_own_things_go_fifty_a_second_whatever_the_day_has_left() {
+        let start = Instant::now();
+        let used = Daily {
+            day: 9,
+            actions: 1500,
+            lookups: 0,
+        };
+        let mut budget = GridBudget::new(Limits::default(), used, at(start, 0.0, 9));
+        assert!(budget.chunk(0, at(start, 0.0, 9)).is_none());
+        assert!(budget.chunk(CHUNK + 1, at(start, 0.0, 9)).is_none());
+        assert_eq!(budget.chunk(CHUNK, at(start, 0.0, 9)).map(|t| t.things()), Some(50));
+        assert!(budget.chunk(1, at(start, 0.5, 9)).is_none());
+        assert!(budget.chunk(1, at(start, 1.1, 9)).is_some());
+        assert_eq!(budget.daily().actions, 1500, "not counted");
+        budget.pause();
+        assert!(budget.chunk(1, at(start, 9.0, 9)).is_none());
     }
 
     #[test]

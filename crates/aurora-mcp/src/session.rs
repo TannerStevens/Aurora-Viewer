@@ -19,6 +19,7 @@ pub struct Grants {
     world_read: bool,
     texts_of_others: bool,
     friends_and_places: bool,
+    small_changes: bool,
 }
 
 /// A choice the user makes apart from the connection.
@@ -31,6 +32,9 @@ pub enum Choice {
     TextsOfOthers,
     /// Calling cards and landmarks in the results of the inventory.
     FriendsAndPlaces,
+    /// Small changes of the inventory without asking each time, up to
+    /// [`crate::budget::SOFT_CAP`] things since the user's last approval.
+    SmallChanges,
     /// A group of tools a provider added.
     Scope(Scope),
 }
@@ -41,6 +45,7 @@ impl Choice {
             Choice::WorldRead => "world_read",
             Choice::TextsOfOthers => "texts_of_others",
             Choice::FriendsAndPlaces => "friends_and_places",
+            Choice::SmallChanges => "small_changes",
             Choice::Scope(scope) => scope.0,
         }
     }
@@ -58,6 +63,7 @@ impl Grants {
             Choice::WorldRead => self.world_read = on,
             Choice::TextsOfOthers => self.texts_of_others = on,
             Choice::FriendsAndPlaces => self.friends_and_places = on,
+            Choice::SmallChanges => self.small_changes = on,
             Choice::Scope(scope) if on => {
                 self.scopes.insert(scope);
             }
@@ -81,6 +87,9 @@ impl Grants {
     }
     pub fn friends_and_places(&self) -> bool {
         self.accepted && self.friends_and_places
+    }
+    pub fn small_changes(&self) -> bool {
+        self.accepted && self.small_changes
     }
 }
 
@@ -115,11 +124,16 @@ mod tests {
     #[test]
     fn nothing_is_granted_before_the_connection_is_accepted() {
         let mut grants = Grants::default();
-        for choice in [Choice::WorldRead, Choice::TextsOfOthers, Choice::FriendsAndPlaces] {
+        for choice in [
+            Choice::WorldRead,
+            Choice::TextsOfOthers,
+            Choice::FriendsAndPlaces,
+            Choice::SmallChanges,
+        ] {
             grants.set(choice, true);
         }
         grants.set(Choice::Scope(Scope::INVENTORY), true);
-        assert!(!grants.world_read() && !grants.texts_of_others() && !grants.friends_and_places());
+        assert!(!grants.world_read() && !grants.texts_of_others() && !grants.friends_and_places() && !grants.small_changes());
         assert!(!grants.has(Scope::INVENTORY));
         grants.accept();
         assert!(grants.world_read() && grants.texts_of_others() && grants.friends_and_places());
@@ -130,7 +144,7 @@ mod tests {
         let mut grants = Grants::default();
         grants.accept();
         assert!(Scope::BUILT_IN.into_iter().all(|s| grants.has(s)));
-        assert!(!grants.world_read() && !grants.friends_and_places());
+        assert!(!grants.world_read() && !grants.friends_and_places() && !grants.small_changes());
         let tags = Scope("tags");
         assert!(!grants.has(tags));
         grants.set(Choice::Scope(tags), true);

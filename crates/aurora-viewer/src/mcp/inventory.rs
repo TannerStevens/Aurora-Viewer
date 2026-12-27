@@ -1,6 +1,6 @@
 //! Agent Link's inventory tools: search, list and describe the user's own
-//! inventory. They only read what the viewer already has: nothing is asked of
-//! the grid and nothing changes.
+//! inventory, and move things in it (`edit`). What is here only reads what
+//! the viewer already has: nothing is asked of the grid and nothing changes.
 //!
 //! The search is the inventory window's own (`ui::inventory::smart`), so an
 //! assistant finds what the user would find. Rights come from
@@ -9,18 +9,20 @@
 //! permissions"). There is no search by creator: it would tell who made a
 //! thing, which an answer never does.
 
-use super::Provider;
+pub(super) mod edit;
+
+use super::{Context, Provider};
 use crate::ui::inventory::smart::{self, Field, Group, Matcher, Node, Op, Rule, SmartQuery, Subject, Texts};
 use crate::ui::inventory::view::Age;
-use crate::world::World;
 use crate::world::inventory::actions::{self, COPY, MODIFY, TRANSFER};
 use crate::world::inventory::{FetchState, Inventory};
+use aurora_mcp::approval::Proposal;
 use aurora_mcp::core::Answered;
-use aurora_mcp::job::JobId;
+use aurora_mcp::job::{JobId, Step, Tick, Undoable};
 use aurora_mcp::output::Output;
 use aurora_mcp::result_set::{Condition, ConditionValue, Found, MAX_IDS};
 use aurora_mcp::spec::{EntityKind, Flags, Scope};
-use aurora_mcp::{ApprovedCall, CallResult, Refusal, ToolSpec};
+use aurora_mcp::{Applied, ApprovedCall, CallResult, Refusal, ToolSpec};
 use aurora_net::inventory::InvItem;
 use rayon::prelude::*;
 use serde_json::{Value, json};
@@ -156,14 +158,48 @@ fn folder_schema() -> Value {
 }
 
 #[derive(Default)]
-pub struct InventoryProvider;
+pub struct InventoryProvider {
+    edits: edit::Edits,
+}
 
 impl Provider for InventoryProvider {
-    fn tools(&self) -> &'static [ToolSpec] {
-        TOOLS
+    fn tools(&self) -> Vec<ToolSpec> {
+        [TOOLS, edit::TOOLS].concat()
     }
 
-    fn call(&mut self, world: &mut World, _job: JobId, call: &ApprovedCall) -> CallResult {
+    fn prepare(&mut self, cx: &mut Context<'_>, job: JobId, call: &ApprovedCall) -> Result<Proposal, Refusal> {
+        self.edits.prepare(cx, job, call)
+    }
+    fn discard(&mut self, _cx: &mut Context<'_>, job: JobId) {
+        self.edits.discard(job);
+    }
+    fn apply(&mut self, _cx: &mut Context<'_>, job: JobId, call: &ApprovedCall) -> Applied {
+        self.edits.apply(job, call)
+    }
+    fn step(&mut self, cx: &mut Context<'_>, job: JobId, _call: &ApprovedCall, tick: &mut Tick<'_>) -> Step {
+        self.edits.step(cx, job, tick)
+    }
+    fn cancel(&mut self, _cx: &mut Context<'_>, job: JobId) {
+        self.edits.cancel(job);
+    }
+    fn undoable(&mut self, job: JobId) -> Option<Undoable> {
+        self.edits.undoable(job)
+    }
+    fn undo(&mut self, _cx: &mut Context<'_>, job: JobId, target: JobId) -> Applied {
+        self.edits.undo(job, target)
+    }
+    fn undone(&mut self, target: JobId) -> u32 {
+        self.edits.undone(target)
+    }
+    fn forget(&mut self, job: JobId) {
+        self.edits.forget(job);
+    }
+    fn edited(&mut self, request: Uuid, accepted: bool, made: Option<Uuid>) {
+        self.edits.edited(request, accepted, made);
+    }
+
+    fn call(&mut self, cx: &mut Context<'_>, _job: JobId, call: &ApprovedCall) -> CallResult {
+        let world = &*cx.world;
         let worn = crate::ui::appearance::items::worn_items(world);
         let look = Look {
             inv: &world.inventory,
@@ -359,6 +395,18 @@ struct Look<'a> {
     friends_and_places: bool,
 }
 
+/// What the item is, or its original when it is a link.
+fn original<'a>(inv: &'a Inventory, it: &'a InvItem) -> &'a InvItem {
+    actions::original(inv, it.id).and_then(|id| inv.items.get(&id)).unwrap_or(it)
+}
+
+/// Who the user's friends are and where they go: a calling card or a
+/// landmark, or a link to one, broken or not.
+fn personal(inv: &Inventory, it: &InvItem) -> bool {
+    let personal = |it: &InvItem| matches!(it.inv_type, 2 | 3) || matches!(it.asset_type, 2 | 3);
+    personal(it) || personal(original(inv, it))
+}
+
 fn is_link(it: &InvItem) -> bool {
     matches!(it.asset_type, 24 | 25)
 }
@@ -386,18 +434,12 @@ fn system_name(kind: i32) -> Output {
 }
 
 impl<'a> Look<'a> {
-    /// What the item is, or its original when it is a link.
     fn original(&self, it: &'a InvItem) -> &'a InvItem {
-        actions::original(self.inv, it.id)
-            .and_then(|id| self.inv.items.get(&id))
-            .unwrap_or(it)
+        original(self.inv, it)
     }
 
-    /// Who the user's friends are and where they go: a calling card or a
-    /// landmark, or a link to one, broken or not.
     fn personal(&self, it: &'a InvItem) -> bool {
-        let personal = |it: &InvItem| matches!(it.inv_type, 2 | 3) || matches!(it.asset_type, 2 | 3);
-        personal(it) || personal(self.original(it))
+        personal(self.inv, it)
     }
 
     fn known_folder(&self, folder: Option<Uuid>) -> Read<Option<Uuid>> {

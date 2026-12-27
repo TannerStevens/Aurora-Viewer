@@ -60,7 +60,7 @@ impl Flags {
 
     /// Whether the tool changes something, here or in the world.
     pub const fn writes(self) -> bool {
-        self.has(Flag::ChangesLocal) || self.has(Flag::VisibleToOthers)
+        self.has(Flag::ChangesLocal) || self.has(Flag::ReachesGrid) || self.has(Flag::VisibleToOthers)
     }
 }
 
@@ -299,7 +299,8 @@ mod tests {
             assert!(Flag::ALL.into_iter().all(|other| one.has(other) == (other == flag)));
         }
         assert!(!Flags::NONE.writes());
-        assert!(!Flags::of(&[Flag::ReachesGrid, Flag::ExposesThirdParty]).writes());
+        assert!(!Flags::of(&[Flag::ExposesThirdParty]).writes());
+        assert!(Flags::of(&[Flag::ReachesGrid]).writes(), "never told to the client as a question");
         assert!(Flags::of(&[Flag::ChangesLocal]).writes());
         assert!(Flags::of(&[Flag::VisibleToOthers]).writes());
     }

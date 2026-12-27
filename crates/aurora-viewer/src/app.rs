@@ -3097,10 +3097,15 @@ impl App {
     }
 
     fn send(&mut self, cmd: NetCommand) {
-        self.send_from(cmd, uuid::Uuid::nil());
+        self.send_as(cmd, mcp::Origin::User);
     }
 
-    fn send_from(&mut self, mut cmd: NetCommand, actor: uuid::Uuid) {
+    fn send_from(&mut self, cmd: NetCommand, actor: uuid::Uuid) {
+        self.send_as(cmd, mcp::Origin::of(actor));
+    }
+
+    fn send_as(&mut self, mut cmd: NetCommand, origin: mcp::Origin) {
+        let actor = origin.actor();
         // a link's original confirmed gone is not read again this session,
         // one given up after its attempts only after its pause
         // (`Inventory::drop_broken`): on a huge inventory, hundreds of dead
@@ -3154,13 +3159,13 @@ impl App {
                 // (what a "restricted" notice stood for: the log names the
                 // command, never its content)
                 log::info!(
-                    "rlva: {} refused at the send boundary (actor {actor})",
+                    "rlva: {} refused at the send boundary ({origin})",
                     crate::world::rlva::command_name(&cmd)
                 );
                 let blocked = aurora_i18n::tr!("rlva-blocked");
                 // the watchdog's own commands say nothing to the user, but
                 // whoever waits for their answer still gets it
-                if crate::world::rlva::refusal_shown(actor) {
+                if origin.refusal_shown() {
                     self.world.system_notice(blocked, crate::world::notice_topics::Topic::Warning);
                 }
                 // answered at once, as the demo answers a change it applies
@@ -4899,6 +4904,9 @@ impl App {
             return;
         }
         if let NetEvent::InventoryEdited { request, result } = ev {
+            if self.agent_link_edited(request, &result) {
+                return;
+            }
             if self.toolbar_ui.notecards.folders_created(request, &result) {
                 if let Ok(reply) = result {
                     self.world.inventory.remove(&reply.removed);

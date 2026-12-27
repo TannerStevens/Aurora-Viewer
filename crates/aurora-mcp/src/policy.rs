@@ -10,7 +10,7 @@ use crate::approval::Kind;
 use crate::area::BuildArea;
 use crate::budget::ObjectRoom;
 use crate::session::Grants;
-use crate::spec::{Flag, ToolSpec};
+use crate::spec::{Flag, Flags, Scope, ToolSpec};
 
 /// Whether somebody is at the computer: the whole computer's input, not the
 /// viewer's (who directs an assistant types in its window). It can only
@@ -80,7 +80,8 @@ const RULES: [Rule; 7] = [
         flag: Flag::ReachesGrid,
         attended: true,
         // no change reaches the grid on a bare call, even one nobody else
-        // sees (the user's own inventory)
+        // sees (the user's own inventory). `may_run_unasked` is the one
+        // exception
         approval: Some(Kind::Batch),
         ..PLAIN
     },
@@ -121,6 +122,14 @@ pub fn needs_attention(spec: &ToolSpec) -> bool {
     RULES.iter().any(|rule| rule.attended && spec.flags.has(rule.flag))
 }
 
+/// Whether the user's choice for the session can stand for the approval of a
+/// small change: of their own inventory, that nobody else sees and that can
+/// be undone. It is the user's choice, never something a tool can claim; the
+/// core still counts what changes, and asks past [`crate::budget::SOFT_CAP`].
+pub fn may_run_unasked(spec: &ToolSpec, grants: &Grants, approval: Kind) -> bool {
+    grants.small_changes() && approval == Kind::Batch && spec.scope == Scope::INVENTORY && spec.flags == Flags::of(&[Flag::ReachesGrid])
+}
+
 /// Applies the rules of every flag of the tool.
 pub fn evaluate(spec: &ToolSpec, grants: &Grants, facts: &Facts) -> Result<Verdict, Refusal> {
     let rules = || RULES.iter().filter(|rule| spec.flags.has(rule.flag));
@@ -157,7 +166,7 @@ mod tests {
     use crate::land::Coverage;
     use crate::land::tests::REGION;
     use crate::session::Choice;
-    use crate::spec::{Flags, Requirement, Scope};
+    use crate::spec::Requirement;
     use serde_json::json;
 
     fn tool(flags: &[Flag]) -> ToolSpec {
@@ -253,6 +262,29 @@ mod tests {
         assert_eq!(approval(&[Flag::ChangesLocal]), Some(Kind::Batch));
         assert_eq!(approval(&[Flag::VisibleToOthers, Flag::ReachesGrid]), Some(Kind::Plan));
         assert_eq!(approval(&[Flag::ChangesLocal, Flag::VisibleToOthers]), Some(Kind::Plan));
+    }
+
+    #[test]
+    fn only_a_small_change_of_the_inventory_can_run_unasked() {
+        let inventory = |flags: &[Flag]| ToolSpec {
+            scope: Scope::INVENTORY,
+            ..tool(flags)
+        };
+        let mut grants = granted();
+        let own = inventory(&[Flag::ReachesGrid]);
+        assert!(!may_run_unasked(&own, &grants, Kind::Batch), "off by default");
+        grants.set(Choice::SmallChanges, true);
+        assert!(may_run_unasked(&own, &grants, Kind::Batch));
+        assert!(!may_run_unasked(&own, &grants, Kind::Plan));
+        assert!(!may_run_unasked(&tool(&[Flag::ReachesGrid]), &grants, Kind::Batch), "another group");
+        for other in Flag::ALL.into_iter().filter(|flag| *flag != Flag::ReachesGrid) {
+            assert!(
+                !may_run_unasked(&inventory(&[Flag::ReachesGrid, other]), &grants, Kind::Batch),
+                "{other:?}"
+            );
+            assert!(!may_run_unasked(&inventory(&[other]), &grants, Kind::Batch), "{other:?}");
+        }
+        assert!(!may_run_unasked(&own, &Grants::default(), Kind::Batch));
     }
 
     #[test]

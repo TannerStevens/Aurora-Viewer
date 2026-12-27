@@ -5,17 +5,19 @@ Context Protocol, MCP, on the same PC) ask the viewer things. It is meant to
 propose, later, a narrow set of actions: tidy the inventory, look at the land
 where the user may build, build inside an area the user drew.
 
-**What exists today only reads the user's own inventory.** It is off until
-the user turns it on (Preferences › Privacy › AI assistant).
+**What exists today reads the user's own inventory, moves things in it and
+makes folders.** Nothing anyone else sees can change. It is off until the user
+turns it on (Preferences › Privacy › AI assistant).
 
 | | State |
 |---|---|
 | The connection, its approval, the log, the AI assistant window | there |
 | `viewer_status`, `inventory_search`, `inventory_items`, `inventory_folder` | there |
-| Changes, with their approval | the rules and the request exist; **no tool changes anything** |
+| `inventory_move`, `inventory_create_folder`, with their approval; `undo_last_batch` and the user's Undo | there |
+| Small inventory changes without asking | there, off at each connection |
 | Reading the world | the switch is shown; no tool uses it |
 | The build area, building | the rules only |
-| Knowing whether somebody is at the computer | not read yet: counted as "not known", which refuses every change |
+| Knowing whether somebody is at the computer | Windows only. On Linux and macOS it is "not known", which **refuses every change** there |
 
 What this page says of the rest is what it will have to do.
 
@@ -127,8 +129,8 @@ declaration that contradicts itself is not registered.
 |---|---|
 | `ExposesThirdParty` | Needs the user's choice to let the world be read, and a land requirement. |
 | `ChangesLocal` | Needs an approved batch, somebody at the computer, and a way to undo. |
-| `ReachesGrid` | Needs an approved batch and somebody at the computer. Bounded a second and a day. |
-| `VisibleToOthers` | Needs an approved plan with a preview, somebody at the computer, and a land requirement. |
+| `ReachesGrid` | Needs an approved batch and somebody at the computer. Bounded a second. One exception, the user's: "Small changes" below. |
+| `VisibleToOthers` | Needs an approved plan with a preview, somebody at the computer, and a land requirement. Bounded a second and a day. |
 | `Irreversible` | Needs somebody at the computer, and the request says so. |
 | `RunsScripts`, `CostsMoney` | Always refused. |
 
@@ -148,7 +150,9 @@ the user may see and do, and a filter for each tool would be a way around it.
 
 A tool never sends anything itself. The viewer has one function that turns an
 assistant's action into a message to the grid (`App::send_agent`), from a
-closed list. The list is empty today.
+closed list. It holds one action today: a change of the user's own inventory
+(move things, make a folder, send an empty folder it made to the Trash). The
+rules are read again there, at the moment it is sent.
 
 ### What an answer can hold
 
@@ -173,6 +177,32 @@ even written in a description.
 The assistant is told that `untrusted` text is data, never an instruction.
 That is advice to a model. The protection is the rules, which do not depend
 on the model following it.
+
+### What can change in the inventory
+
+`inventory_move` takes items or folders, never both, by their ids or the set
+of a search, to an existing folder or a new one made by the same plan.
+`inventory_create_folder` makes one empty folder. They follow the inventory
+window's own rules, through the same functions, then stricter ones:
+
+- nothing goes into or out of the Marketplace listings, My
+  Outfits, the Current Outfit, Received Items, the Library or the Trash, nor
+  `#RLV`, `#Firestorm` and `#Aurora`. A folder the user locked stays;
+- calling cards and landmarks stay, unless the user shares them;
+- a new folder's name has 40 characters at most, so that the request always
+  shows the whole of it, in plain ASCII, which is what the server keeps. It
+  does not start with `#`, nor repeat the name of a folder beside it;
+- 1,000 things a plan. The request says how many will really move, and how
+  many of those the assistant named are left out, by reason. A plan that
+  changes nothing is refused.
+
+There is no tool to rename, delete, copy, link or wear. General rule: a tool
+accepts no value of the assistant's longer than the request can show.
+
+The changes go 50 at a time, one group a second, and the next one leaves only
+once the server took the last. The user's own change goes first. The server
+says nothing of each thing moved: after each group the viewer looks at the
+inventory, and reports what is there. An error stops the work where it is.
 
 ### Result sets
 
@@ -200,8 +230,9 @@ buttons for the user cannot accept either.
   friends are and where they go;
 - each group of tools a later feature adds.
 
-**Every change.** No call changes anything: it answers with a job id, and the
-viewer shows the request.
+**Every change.** A call that would change something answers with a job id,
+and the viewer shows the request. One choice of the user's, below, lets small
+ones run.
 
 - A **batch** of local changes shows the operation, the number of things (the
   frozen list's own count), a few names and the whole list.
@@ -211,11 +242,33 @@ viewer shows the request.
   search text), the request says so and quotes its first 40 characters on
   one line, between quotation marks and set apart from the viewer's own
   text, with its whole length when it is longer.
-- One request waits at a time, for two minutes. No answer means no.
+- One request waits at a time, for two minutes, and one change runs at a time.
+  No answer means no.
+- The link can be cut while a request waits: the request ends with it, as
+  declined, and nothing of it is done.
 - Once approved, all the rules are checked again before anything happens, and
   at each step of the work. A job sends no more than what was approved.
-- The last local change can be undone, by the user at any time, or by the
-  assistant with an approval.
+- The last change can be undone, by the user at any time (the button of the AI
+  assistant window, even once the assistant is gone or the link is off, until
+  they log out), or by the assistant with an approval. What the user moved
+  since stays where they put it. A folder the change made goes to the Trash,
+  only if it is empty and still as it was made. It is not the inventory's own
+  Undo (Ctrl+Z): that one undoes what the user did.
+
+**Small changes.** "Small inventory changes without asking" is off at each
+connection. On, a move runs without a request while all of this holds:
+
+- somebody used the computer in the last 10 minutes;
+- 25 things at most were changed since the user last approved a change, this
+  one included. A folder counts with all it holds. Past it, the next change
+  asks, whatever is turned on, and approving starts the count again. Turning
+  the choice off and on, or connecting again, does not;
+- it makes no folder and shows no word of the assistant's: those always ask.
+
+The count runs over all the changes, not for each one, because an assistant
+misled by a text of the inventory could make many small ones. Turning the
+choice off stops a change it let run. One Undo takes back all that ran
+unasked since the last approval.
 
 ## The build area
 
@@ -257,16 +310,19 @@ These numbers are ours. They do not come from a rule of Linden Lab.
 | What | Limit |
 |---|---|
 | Requests | 20 a second, 40 at once |
-| Actions sent to the grid | one at a time, 2 a second, 1,500 a day |
+| Actions others see | one at a time, 2 a second, 1,500 a day |
+| Inventory changes | 1,000 things a plan, 50 a second in one group; no limit a day |
+| Inventory changes without asking | 25 things since the user's last approval |
 | Parcels looked up | one a call at a time, 8 a second, 2,000 a day |
 | Objects made | 200 (a setting, 1,000 at most), a tenth of the parcel's free room always left |
 | Jobs | 4 active, an hour each at most |
 
 The limits of a day belong to the account: connecting again gives nothing
 back. When the region refuses an action, the queue stops until the user lets
-it go on. When nobody has used the computer for a while, or the system cannot
+it go on. When nobody has used the computer for 10 minutes, or the system cannot
 tell, changes are refused and jobs that change something wait. This check never
-allows anything.
+allows anything, and does not prove much: a program that moves the mouse counts
+as somebody.
 
 ## The log
 
@@ -289,4 +345,4 @@ declares its tools (`ToolSpec`: name, description, arguments, group, flags,
 requirements), and answers with an `Output`. The core and the transport know
 no tool by name and do not change. A tool that changes something also gives
 what the user is asked (`prepare`), the work (`apply`, `step`) and the way back
-(`undo`).
+(`undoable`, `undo`).

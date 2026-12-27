@@ -18494,12 +18494,12 @@ import-li-levels-head = D’où vient le poids du téléchargement
 # Agent Link : l’assistant IA de l’utilisateur
 agent-link-title = Assistant IA
 agent-link-enable = Laisser mon assistant IA se connecter
-agent-link-enable-hint = Votre propre assistant IA, sur cet ordinateur, peut demander à chercher et lire votre inventaire. Vous acceptez chaque connexion dans le viewer. Désactivé, rien ne peut se connecter.
+agent-link-enable-about = Votre propre assistant IA, sur cet ordinateur, peut demander à chercher, lire et ranger votre inventaire. Vous acceptez chaque connexion dans le viewer, et chaque modification sauf choix contraire. Désactivé, rien ne peut se connecter.
 agent-link-asks = Un assistant IA demande à se connecter
 agent-link-asks-hint = Répondez dans la fenêtre Assistant IA.
 agent-link-calls-itself = Il se présente comme « { $client } ».
 agent-link-claim = N’importe quel programme de cet ordinateur peut prendre ce nom. N’autorisez que si vous venez de lancer votre assistant.
-agent-link-accept-means = Autorisé, il peut lire votre inventaire jusqu’à sa déconnexion. Ce qu’il lit part chez la société de l’assistant. Il ne peut rien modifier.
+agent-link-accept-allows = Autorisé, il peut lire votre inventaire jusqu’à sa déconnexion. Ce qu’il lit part chez la société de l’assistant. Il vous demande avant toute modification.
 agent-link-allow = Autoriser
 agent-link-refuse = Refuser
 agent-link-connected = Un assistant IA est connecté
@@ -18517,7 +18517,10 @@ agent-link-is-off-hint = Le lien est désactivé dans Préférences › Confiden
 agent-link-open-preferences = Préférences
 agent-link-failed = Le lien pour les assistants IA n’a pas pu démarrer
 agent-link-change = Il demande à faire une modification
-agent-link-change-count = { $tool } : { $count }
+agent-link-change-things = { $count ->
+    [one] { $count } élément sera modifié
+   *[other] { $count } éléments seront modifiés
+    }
 agent-link-change-among = Parmi eux : { $names }
 agent-link-change-irreversible = C’est irréversible.
 agent-link-chosen-by-assistant = choisi par l’assistant :
@@ -18543,7 +18546,7 @@ agent-link-log-approved = Vous avez approuvé la modification
 agent-link-log-declined = Vous avez refusé la modification
 agent-link-log-expired = Une modification est restée sans réponse : refusée
 agent-link-log-job = Une modification est terminée : { $state }
-agent-link-log-undone = Vous avez annulé la dernière modification
+agent-link-log-put-back = Une modification a été annulée
 agent-link-log-disconnected = Il s’est déconnecté
 agent-link-log-stopped = Vous l’avez déconnecté
 agent-link-log-turned-away = Vous avez refusé la connexion
@@ -18551,8 +18554,53 @@ agent-link-log-off = Le lien a été fermé
 agent-link-disclosure-title = Avant de connecter un assistant IA
 agent-link-disclosure-what = Votre propre assistant IA, un programme de cet ordinateur, peut demander au viewer de chercher dans votre inventaire et de décrire vos objets : noms, descriptions, dossiers, dates, droits. Vous acceptez chaque connexion et pouvez y mettre fin à tout moment.
 agent-link-disclosure-provider = Ce qu’il lit quitte cet ordinateur : cela part chez la société de l’assistant que vous avez choisi, selon ses conditions et non celles d’Aurora.
-agent-link-disclosure-never = Il ne peut ni discuter, ni envoyer de messages, ni déplacer votre avatar, ni dépenser d’argent, ni rien modifier. Il ne lit jamais vos conversations ni votre liste d’amis. Les cartes de visite et les repères sont exclus, sauf si vous les activez pour une connexion.
+agent-link-disclosure-cannot = Il ne peut ni discuter, ni envoyer de messages, ni déplacer votre avatar, ni dépenser d’argent, ni rien supprimer, ni modifier ce que voient les autres. Il ne lit jamais vos conversations ni votre liste d’amis. Les cartes de visite et les repères sont exclus, sauf si vous les activez pour une connexion.
 agent-link-disclosure-log = Tout ce qu’il demande et tout ce qui lui est envoyé est gardé dans un journal sur cet ordinateur pendant 30 jours. Vous pouvez le lire et le supprimer.
 agent-link-disclosure-scripted = Un compte surtout piloté par un programme doit être déclaré à Second Life comme agent scripté. Ce lien est fait pour un assistant que vous dirigez vous-même.
 agent-link-turn-on = Activer
+agent-link-small-changes = Petites modifications de l’inventaire sans demander
+agent-link-small-changes-hint = Il peut déplacer vos affaires sans demande, jusqu’à { $cap } depuis votre dernière approbation, et seulement quand vous êtes à l’ordinateur. Au-delà, ou pour un nouveau dossier, il demande toujours.
+agent-link-small-changes-left = { $count ->
+    [one] Encore { $count } élément avant qu’il demande
+   *[other] Encore { $count } éléments avant qu’il demande
+    }
+agent-link-change-given = Sur { $count } qu’il a désignés ; les autres restent où ils sont.
+agent-link-change-all = Tout voir
+agent-link-line-operation = Il veut :
+agent-link-line-destination = Vers :
+agent-link-line-new-folder = Nouveau dossier :
+agent-link-line-made-in = Créé dans :
+agent-link-line-with-contents = Avec tout leur contenu :
+agent-link-line-left-there = Laissés, déjà sur place :
+agent-link-line-left-protected = Laissés, protégés :
+agent-link-line-left-unknown = Laissés, introuvables :
+agent-link-line-left-kind = Laissés, d’une autre sorte :
+agent-link-line-left-inside = Laissés, dans un autre :
+agent-link-line-text = D’une recherche de :
+agent-link-line-type = Type :
+agent-link-line-right = Vous pouvez :
+agent-link-line-worn = Porté :
+agent-link-line-newer = Âge maximal, en jours :
+agent-link-line-older = Âge minimal, en jours :
+agent-link-line-links = Liens :
+agent-link-line-trash = Corbeille :
+agent-link-line-library = Bibliothèque :
+agent-link-line-folder = Dans le dossier :
+agent-link-value-move-items = Déplacer des objets
+agent-link-value-move-folders = Déplacer des dossiers
+agent-link-value-create-folder = Créer un dossier
+agent-link-value-undo = Annuler sa dernière modification
+agent-link-value-not-loaded = Pas encore tout chargé
+agent-link-value-included = Inclus
+agent-link-value-only = Seulement ceux-ci
+agent-link-running = Modification de l’inventaire : { $done } sur { $total }
+agent-link-running-waits = En attente : { $done } sur { $total }
+agent-link-undo = Annuler ses modifications
+agent-link-undo-hint = { $count ->
+    [one] Remet { $count } élément à sa place, s’il n’a pas bougé depuis.
+   *[other] Remet jusqu’à { $count } éléments à leur place : ceux qui n’ont pas bougé depuis.
+    }
+agent-link-log-unasked = Modifié sans demander : { $tool }, { $count }
+agent-link-log-put-back-partly = Une modification a été annulée, sauf { $count } déplacés depuis
+agent-link-disclosure-changes = Il peut aussi déplacer les objets et les dossiers de votre inventaire et créer des dossiers. Vous approuvez chaque modification dans le viewer, sauf si vous laissez passer les petites pour une connexion. Vous pouvez annuler ce qu’il a fait.
 cli-mcp-stdio-terminal = --mcp-stdio est destiné à un assistant IA, qui lance ce programme comme serveur MCP. Voir docs/AGENT_LINK.md.
