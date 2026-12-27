@@ -3545,7 +3545,10 @@ server on port …" instead.
 
 **`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose`**: Agent Link
 ([AGENT_LINK.md](AGENT_LINK.md)) in the demo, which never follows the
-user's own setting. With `1`, a local demo assistant
+user's own setting: the scenario turns the switch of Preferences › Privacy
+on in the demo's own settings at frame 280, and the link follows that switch
+from then on (turned off, the assistant is disconnected and nothing
+listens). With `1`, a local demo assistant
 (`aurora_mcp_link::demo_client`) connects from frame 300 on: the AI
 assistant window opens by itself with its request, and nothing is read until
 Allow is clicked (greyed for 0.7 s; no key presses it). Allowed, it reads the

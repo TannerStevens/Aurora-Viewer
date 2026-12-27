@@ -32,10 +32,12 @@ fn demo_mode() -> Option<Demo> {
 }
 
 /// Whether the link runs: `forced` is `AURORA_AGENT_LINK`, for one launch.
-/// A demo reads the settings of the user's real viewer: they do not count.
+/// A demo runs it only when its variable asks (`demo`), and then follows the
+/// switch of Preferences, which the scenario turns on at its start: what the
+/// switch shows is what happens.
 fn wanted(settings: &crate::mcp::AgentLinkSettings, forced: Option<bool>, demo: Option<bool>) -> (bool, bool) {
     let enabled = match demo {
-        Some(asked) => asked || forced == Some(true),
+        Some(asked) => asked && settings.enabled || forced == Some(true),
         None => forced.unwrap_or(settings.enabled),
     };
     // no variable stands for having read what it does, outside the demo
@@ -186,9 +188,13 @@ impl App {
         let Some(mode) = demo_mode() else { return };
         if self.frame_count == 280 {
             self.panels.perf = false;
-            // each run starts off: the demo keeps settings of its own, and a
-            // run before this one may have turned it on
-            self.settings.agent_link = Default::default();
+            // each run starts the same, whatever a run before it left in the
+            // demo's own settings: the switch on, as the variable asks, and
+            // from here the user's to turn off
+            self.settings.agent_link = crate::mcp::AgentLinkSettings {
+                enabled: true,
+                disclosed: mode != Demo::Discloses,
+            };
             crate::world::inventory::demo::seed(&mut self.world.inventory, self.world.agent_id);
         }
         if self.frame_count > 300
@@ -243,6 +249,8 @@ mod tests {
         };
         assert!(!wanted(&on, None, Some(false)).0);
         assert!(wanted(&on, Some(true), Some(false)).0);
-        assert_eq!(wanted(&AgentLinkSettings::default(), None, Some(true)), (true, true));
+        // its scenario turns the switch on, and the switch turns it off
+        assert_eq!(wanted(&on, None, Some(true)), (true, true));
+        assert_eq!(wanted(&AgentLinkSettings::default(), None, Some(true)), (false, true));
     }
 }
