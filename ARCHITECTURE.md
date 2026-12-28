@@ -3134,7 +3134,9 @@ browsed. What depends on the rows being under tags asks
 `InventoryUi::clustered`; what depends on a tag being browsed, `tag_view`.
 
 Several changes make one step to undo, and one message to the writer
-(`Tags::step`); `Tags::merge` joins two tags, which a rename refuses. What the
+(`Tags::step`, which gives its `StepId`: `Tags::undo_step` takes back that one
+alone, while it is the newest); `Tags::merge` joins two tags, which a rename
+refuses. What the
 viewer does on its own is no step (`tags/follow.rs`): the copies of a paste
 take the tags of their original (`NetEvent::InventoryCopyPaired` tells which
 is which, `tags_copy` turns it off), an item the server replaces on a save

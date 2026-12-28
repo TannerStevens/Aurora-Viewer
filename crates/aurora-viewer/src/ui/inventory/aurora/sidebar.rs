@@ -528,7 +528,7 @@ fn tag_target(ui: &egui::Ui, p: &Palette, inv: &mut Inventory, st: &mut Inventor
         .collect();
     let tag = tag.clone();
     match inv.tags.apply(Change::Assign { items, tag: tag.clone() }) {
-        Ok(()) => st.message.clear(),
+        Ok(_) => st.message.clear(),
         Err(refused) => st.message = tags::refusal(refused, &tag),
     }
 }

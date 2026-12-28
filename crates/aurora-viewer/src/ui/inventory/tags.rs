@@ -421,8 +421,8 @@ impl Editor {
         };
         let renames = matches!(change, Change::Rename { .. });
         match inv.tags.apply(change) {
-            Ok(()) if renames => self.rename = None,
-            Ok(()) => {
+            Ok(_) if renames => self.rename = None,
+            Ok(_) => {
                 self.delete = None;
                 self.merge = None;
                 if typed {

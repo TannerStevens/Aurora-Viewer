@@ -38,6 +38,7 @@ fn rename(tags: &mut Tags, tag: &str, to: &str) -> Result<(), Refused> {
         tag: path(tag),
         to: path(to),
     })
+    .map(|_| ())
 }
 
 fn count(tags: &Tags) -> usize {
@@ -203,6 +204,101 @@ fn what_changes_nothing_is_no_step_and_a_refusal_changes_nothing() {
     assert!(!tags.can_undo() && !tags.undo());
 }
 
+/// `tag` made; the step.
+fn made(tags: &mut Tags, tag: &str) -> StepId {
+    tags.apply(Change::Create { tag: path(tag) }).expect("accepted").expect("a step")
+}
+
+#[test]
+fn only_a_step_to_undo_has_an_id() {
+    let mut tags = Tags::memory();
+    let give = |tag: &str| Change::Assign {
+        items: vec![(id(1), named("1"))],
+        tag: path(tag),
+    };
+    let first = tags.apply(give("a")).unwrap().expect("a step");
+    let second = tags.step(vec![give("b"), give("c")], true).unwrap().expect("a step");
+    assert_ne!(first, second);
+    assert_eq!(tags.apply(give("a")), Ok(None), "it has it");
+    assert_eq!(tags.step(vec![give("a"), give("b")], true), Ok(None));
+    assert_eq!(tags.step(Vec::new(), true), Ok(None));
+    assert_eq!(tags.step(vec![give("d")], false), Ok(None), "not journalled");
+    assert!(tags.find(&path("d")).is_some());
+    let merged = tags.merge(&path("a"), &path("b")).unwrap().expect("a step");
+    assert_eq!(tags.merge(&path("b"), &path("b")), Ok(None));
+    assert!([first, second, merged].iter().all(|step| tags.has_step(*step)));
+    assert_eq!(tags.undo_step(merged), StepUndo::Undone);
+    assert!(tags.find(&path("a")).is_some());
+    // other tags give other ids
+    assert!(!tags.has_step(made(&mut Tags::memory(), "a")));
+}
+
+#[test]
+fn a_step_is_undone_by_its_id_only_while_it_is_the_newest() {
+    let mut tags = Tags::memory();
+    let mine = made(&mut tags, "mine");
+    let before = text(&tags);
+    let other = made(&mut tags, "other");
+    let (after, revision) = (text(&tags), tags.revision());
+    assert_eq!(tags.undo_step(mine), StepUndo::NotNewest);
+    assert_eq!((text(&tags), tags.revision(), tags.undo.len()), (after, revision, 2));
+    assert_eq!(tags.undo_step(other), StepUndo::Undone);
+    assert_eq!(text(&tags), before);
+    assert_eq!(tags.undo_step(other), StepUndo::Gone);
+    assert!(tags.has_step(mine) && !tags.has_step(other));
+    // the user's undo took it
+    assert!(tags.undo());
+    assert!(!tags.has_step(mine));
+    let again = made(&mut tags, "mine");
+    assert!(again != mine && again != other, "never given again");
+    assert_eq!(tags.undo_step(mine), StepUndo::Gone);
+    assert!(tags.find(&path("mine")).is_some());
+}
+
+#[test]
+fn a_step_too_old_or_that_cannot_be_edited_is_not_undone() {
+    let mut tags = Tags::memory();
+    let steps: Vec<StepId> = (0..=UNDO).map(|n| made(&mut tags, &format!("t{n}"))).collect();
+    assert_eq!(steps.len(), 33);
+    assert_eq!(tags.undo_step(steps[0]), StepUndo::Gone);
+    assert!(!tags.has_step(steps[0]) && tags.has_step(steps[1]));
+    assert_eq!(tags.undo_step(steps[1]), StepUndo::NotNewest);
+    assert!(tags.find(&path("t0")).is_some());
+    let last = steps[UNDO];
+    for (state, refused) in [(State::ReadOnly, Refused::ReadOnly), (State::Loading, Refused::NotReady)] {
+        tags.state = state;
+        assert_eq!(tags.undo_step(last), StepUndo::Refused(refused));
+        assert!(tags.has_step(last));
+    }
+    tags.state = State::Ready;
+    // (what cannot happen: the tag it made is gone without a step)
+    tags.step(vec![Change::Delete { tag: path("t32") }], false).unwrap();
+    let before = text(&tags);
+    assert_eq!(tags.undo_step(last), StepUndo::Refused(Refused::UnknownTag));
+    assert!(tags.has_step(last) && text(&tags) == before);
+}
+
+#[test]
+fn a_step_whose_items_are_forgotten_stays_and_gives_back_the_others() {
+    let mut tags = Tags::memory();
+    assign(&mut tags, &[1, 2], "a");
+    let mut off = |items: &[u128]| {
+        let items = items.iter().map(|n| id(*n)).collect();
+        tags.apply(Change::Unassign { items, tag: path("a") }).unwrap().expect("a step")
+    };
+    let (one, two) = (off(&[1]), off(&[2]));
+    tags.forget(&[id(2)]);
+    // nothing left in it: still a step, whose undo changes nothing
+    let revision = tags.revision();
+    assert!(tags.has_step(two));
+    assert_eq!(tags.undo_step(one), StepUndo::NotNewest);
+    assert_eq!(tags.undo_step(two), StepUndo::Undone);
+    assert!(!tags.has_step(two) && tags.revision() == revision);
+    assert_eq!(tags.undo_step(one), StepUndo::Undone);
+    assert_eq!(paths(&tags, tags.of(id(1))), ["a"]);
+    assert!(tags.of(id(2)).is_empty());
+}
+
 #[test]
 fn a_rename_moves_what_is_under_it_and_keeps_the_ids() {
     let mut tags = Tags::memory();
@@ -340,7 +436,7 @@ fn the_writers_copy_stays_equal_to_the_frames() {
         let before = text(&tags);
         if random(4) == 0 && tags.can_undo() {
             // (as `undo` does it, each change sent on)
-            let changes = tags.undo.back().cloned().unwrap();
+            let changes = tags.undo.back().unwrap().inverse.clone();
             assert!(tags.undo());
             for change in &changes {
                 assert!(copy.apply(change).is_ok(), "step {step}: {change:?}");
@@ -487,7 +583,7 @@ fn a_merge_refused_changes_nothing() {
     assert_eq!(merge("a", "a.b"), Err(Refused::IntoItself));
     assert_eq!(merge("none", "a"), Err(Refused::UnknownTag));
     assert_eq!(merge("a", "k.l.m.n.o.p"), Err(Refused::TooDeep));
-    assert_eq!(merge("a", "a"), Ok(()));
+    assert_eq!(merge("a", "a"), Ok(None));
     assert_eq!((text(&tags), tags.revision()), (before, revision));
     assert!(tags.take_renames().is_empty());
     let mut closed = Tags::from_store(None);
