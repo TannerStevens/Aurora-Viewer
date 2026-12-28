@@ -10024,10 +10024,11 @@ Viewer's upload window.
   object taken with this viewer, the item it was rezzed from (its ItemID) tells
   which tags are its own, even renamed in the world or among several of the
   same name: `take-trace: offered item=… lost=… by=source` in the log.
-  Otherwise (an object returned, a take sent before its properties came,
-  several objects taken as one item) the question is a guess from the name,
-  the type and the creator: `by=name`. It is not asked for an object returned
-  while you were offline nor before the whole inventory is read; and it is
+  Otherwise (an object returned, a take sent before its properties came, an
+  object rezzed from an item of several objects) the question is a guess from
+  the name, the type and the creator: `by=name`. It is not asked for several
+  objects taken as one item, for an object returned while you were offline,
+  nor before the whole inventory is read; and it is
   asked wrongly for a second purchase of the same no-copy product while the
   first is rezzed.
   In any mode with tags, a copy and paste of a tagged item gives the copy its

@@ -68,11 +68,6 @@ impl Takes {
 
     /// The item that the object `item` comes from had been rezzed from.
     fn source(&self, item: &InvItem, now: Instant) -> Option<Uuid> {
-        // Several objects taken as one item: it is none of them. (What the
-        // grid answers to such a take was not verified.)
-        if coalesced(item) {
-            return None;
-        }
         let since = |time: Duration| self.0.iter().filter(move |take| now.saturating_duration_since(take.at) <= time);
         let mut named = since(BY_NAME).filter(|take| !take.used && take.of.name == item.name);
         let take = match (named.next(), named.next()) {
@@ -140,6 +135,14 @@ impl World {
         let mut asked = Vec::new();
         for item in items {
             if item.id.is_nil() || inv.items.contains_key(&item.id) || waiting.iter().any(|(of, _)| *of == item.id) {
+                continue;
+            }
+            // Several objects taken as one item: it is none of the items they
+            // were, even when it is named like one. On the grid, five objects
+            // taken as one came back as one item (seen once); taken apart
+            // again, each says it was rezzed from that item, and its name
+            // tells which it was.
+            if coalesced(item) {
                 continue;
             }
             let claimed: Vec<Uuid> = waiting.iter().map(|(_, lost)| *lost).collect();
@@ -388,6 +391,12 @@ mod tests {
         let mut w = lamps();
         take(&mut w, 1, 8202, "Lamp", now);
         let mut both = called(9000, "Lamp");
+        both.flags = crate::ui::inventory::OBJECT_HAS_MULTIPLE_ITEMS;
+        arrive_at(&mut w, vec![both], now);
+        assert!(asked(&w).is_empty());
+        // nor by its name, where one lost item only has it
+        let mut w = lamps();
+        let mut both = hud(9001);
         both.flags = crate::ui::inventory::OBJECT_HAS_MULTIPLE_ITEMS;
         arrive_at(&mut w, vec![both], now);
         assert!(asked(&w).is_empty());
