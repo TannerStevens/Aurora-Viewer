@@ -71,6 +71,7 @@ impl Test {
             around: &self.around,
             look: &mut self.desk,
             sends: &mut sends,
+            log: None,
         };
         let result = act(&mut self.core, &mut viewer, now);
         assert!(sends.is_empty(), "a look sends nothing to the grid");

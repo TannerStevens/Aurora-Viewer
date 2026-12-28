@@ -16,6 +16,7 @@ It is off until the user turns it on (Preferences › Privacy › AI assistant).
 | The connection, its approval, the log, the AI assistant window | there |
 | `viewer_status`, `inventory_search`, `inventory_items`, `inventory_folder` | there |
 | `inventory_move`, `inventory_create_folder`, with their approval; `undo_last_batch` and the user's Undo | there |
+| `activity_log`: what the assistant's own changes did, to put things back | there |
 | `outfit_current`, `attach_points` | there |
 | `outfit_wear`, `outfit_take_off`, asked every time, with the same Undo | there |
 | `look_at_me`: pictures of the user's own avatar, alone, asked every time | there |
@@ -287,6 +288,44 @@ angles, and nothing is remembered for the next one. Declined, nothing is taken.
 The AI assistant window shows each picture sent, small, in the activity: what
 the user sees there is what the assistant saw.
 
+### What it can read of its own changes
+
+`activity_log` tells what the changes made through the link did, the newest
+first, so that the assistant can put things back itself where the one Undo
+does not do ("put back all you moved in the last ten minutes, except the
+hats"). It changes nothing: putting back goes through the ordinary tools, with
+their requests.
+
+- **Changes only**: what the assistant asked for, and each undoing of it, the
+  user's Undo button included. Never what the user did in the viewer, and
+  never what a tool that only reads, or a look, answered. A change that waits
+  or runs is not there yet: `job_status` is for that one.
+- For each: its job, tool and kind, who started it (`asked_and_approved`,
+  `unasked`, `user_undo_button`; `asked` when it was never approved), when it
+  ended, its outcome (`done`, `declined`, `expired`, `failed` with the reason,
+  `cancelled`, `timed_out`; then `undone` or `partly_undone`, with the job that
+  undid it and how many things it left), how many things it was asked for, and
+  what became of each thing.
+- **What really happened, not what was asked.** A thing moved has the folder it
+  came from and the one it went to; one put on or taken off, its place before
+  and after, and whether it came along `as_a_consequence`. What was sent and
+  never seen done says `sent_not_seen`; what was not touched, `left`.
+- `kind` (`inventory`, `outfit`, and those of tools added later), `minutes` (60
+  if not given, 43,200 at most: the 30 days of the log), `job` for one change.
+  10 changes an answer, 50 at most, each with its first 10 things; with `job`,
+  50 things, 200 at most. `next_offset` goes on.
+- **Told under the rules of now.** The log keeps ids and facts, no name: names
+  are looked up when it is read. A calling card or a landmark that was shared
+  then is left out, and counted, while they are not shared now, even once it is
+  gone. So are the changes of a group of tools that is not granted now. A thing
+  no longer in the inventory is its id and `gone` (or `not_loaded`).
+- **Earlier connections and logins too**, whichever assistant made them, as far
+  as the log goes. A job of another login has it in its id (`j3@1766900000`).
+  "Delete the log" empties it at once, this login's changes included.
+- The files are read by the log's own thread, while the call waits. After 10
+  seconds, or when a file cannot be read, the answer has what is known and
+  says `incomplete`.
+
 ### Result sets
 
 A search can give, with its first rows, a handle to everything it found. The
@@ -424,6 +463,12 @@ the part of the log that names it. The AI assistant
 window sums it up, opens its folder and deletes it. Deleting it does not give
 back what was used of the day's limits.
 
+Each change that ended also has a line of its own (`"event":"changed"`): what
+became of each thing, by ids, without names, 10,000 things at most. It is the
+only part that is read back, and only by `activity_log` (above). A log written
+by an older version has no such line: its changes are not told. A change that
+was running when the viewer crashed has none either.
+
 Before the first use, the viewer says what an assistant can read and do, that
 it goes to the AI provider the user chose, and that an account run mainly by a
 program must be flagged as a scripted agent with Linden Lab.
@@ -435,5 +480,8 @@ A part of the viewer that has something to offer implements `Provider`
 declares its tools (`ToolSpec`: name, description, arguments, group, flags,
 requirements), and answers with an `Output`. The core and the transport know
 no tool by name and do not change. A tool that changes something also gives
-what the user is asked (`prepare`), the work (`apply`, `step`) and the way back
-(`undoable`, `undo`).
+what the user is asked (`prepare`), the work (`apply`, `step`), the way back
+(`undoable`, `undo`), and what it did for the log: `changes` gives a row for
+each thing (ids and facts, no name, and a word `did`), `describe` tells such
+rows again under the rules of the moment, and `kind` names them for
+`activity_log`.

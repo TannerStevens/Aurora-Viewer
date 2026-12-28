@@ -84,6 +84,9 @@ enum Demo {
     Wears { auto: bool },
     /// It asks to see the avatar from two sides, then once more.
     Looks { auto: bool },
+    /// It moves things, reads in the log what it did, and puts them back from
+    /// what the log says.
+    Logs { auto: bool },
     /// Many small moves, for the switch that lets them run without asking.
     Small { auto: bool },
 }
@@ -97,6 +100,7 @@ impl Demo {
                 | Demo::Moves { auto: true }
                 | Demo::Wears { auto: true }
                 | Demo::Looks { auto: true }
+                | Demo::Logs { auto: true }
                 | Demo::Small { auto: true }
         )
     }
@@ -113,6 +117,8 @@ fn demo_mode() -> Option<Demo> {
         "wear-auto" => Some(Demo::Wears { auto: true }),
         "look" => Some(Demo::Looks { auto: false }),
         "look-auto" => Some(Demo::Looks { auto: true }),
+        "log" => Some(Demo::Logs { auto: false }),
+        "log-auto" => Some(Demo::Logs { auto: true }),
         "small" => Some(Demo::Small { auto: false }),
         "small-auto" => Some(Demo::Small { auto: true }),
         "" | "0" => None,
@@ -378,7 +384,7 @@ impl App {
         }
     }
 
-    /// AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|small: the link in
+    /// AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small: the link in
     /// the demo, with an assistant (`aurora_mcp_link::demo_client`) that
     /// connects and reads or tidies the demo's inventory. Everything stays on
     /// 127.0.0.1.
@@ -428,9 +434,9 @@ impl App {
     /// The user's clicks, in the runs nobody looks at: the first request is
     /// approved after a while on screen; then, for `move-auto`, Undo. For
     /// `wear-auto`, both requests are approved, then the last one is undone;
-    /// for `look-auto`, both are approved.
+    /// for `look-auto` and `log-auto`, both are approved.
     fn demo_agent_link_clicks(&mut self, mode: Demo) {
-        if let Demo::Wears { auto: true } | Demo::Looks { auto: true } = mode {
+        if let Demo::Wears { auto: true } | Demo::Looks { auto: true } | Demo::Logs { auto: true } = mode {
             if self.frame_count >= 900 && self.frame_count % 600 == 300 {
                 if let Some(job) = self.mcp.prompt().map(|(job, _)| job) {
                     self.agent_link_action(Action::Answer(job, true));
@@ -473,6 +479,30 @@ fn script(mode: Demo) -> Script {
                     ("inventory_move", to)
                 }
                 3 => ("inventory_folder", json!({ "folder": id(&result["result"]["folder"], "folder") })),
+                _ => return None,
+            })
+        }),
+        Demo::Logs { .. } => Box::new(move |last| {
+            step += 1;
+            let result = &last["result"];
+            Some(match step {
+                1 => ("inventory_search", json!({ "types": ["object"], "limit": 5 })),
+                2 => {
+                    let near = id(&result["rows"][0]["folder"], "folder");
+                    let set = &last["set"]["id"];
+                    let to = json!({ "set": set, "new_folder_in": near, "new_folder_name": "Tidied objects" });
+                    ("inventory_move", to)
+                }
+                3 | 5 => ("activity_log", json!({ "kind": "inventory", "minutes": 5 })),
+                4 => {
+                    // what came from the same folder as the first goes back
+                    let rows = result["changes"][0]["things"].as_array().cloned().unwrap_or_default();
+                    let moved = || rows.iter().filter(|row| row["did"] == "moved");
+                    let from = id(&moved().next()?["from"]["id"], "folder");
+                    let back = moved().filter(|row| row["from"]["id"]["folder"] == from);
+                    let ids: Vec<Value> = back.map(|row| id(&row["id"], "item")).collect();
+                    ("inventory_move", json!({ "kind": "item", "ids": ids, "to": from }))
+                }
                 _ => return None,
             })
         }),

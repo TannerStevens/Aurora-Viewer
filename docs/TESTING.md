@@ -2457,7 +2457,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_SCRIPTS=<mode>` | Editing and saving scripts offline |
 | `AURORA_DEMO_SCRIPT_RECOVERY=1\|recover\|edit` | Copies of unsaved scripts and their recovery at login |
 | `AURORA_DEMO_EDITOR_SYNC=1\|<port>` | External script editor sync with a local demo editor |
-| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|wear\|look\|small` | Agent Link: a local demo assistant connects, reads or tidies the demo inventory, changes the outfit, or asks to see the avatar |
+| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|wear\|look\|log\|small` | Agent Link: a local demo assistant connects, reads or tidies the demo inventory, changes the outfit, asks to see the avatar, or reads back what it changed |
 | `AURORA_DEMO_AGENT_PRESENT=1\|0` | Agent Link in the demo: somebody is (1) or is not (0) at the computer, whatever is true |
 | `AURORA_AGENT_LINK=1\|0` | Agent Link on or off for this launch, the setting untouched |
 | `AURORA_AGENT_LINK_PORT=<port>` | Agent Link on this port of 127.0.0.1 (1024 or above) instead of one the system picks |
@@ -3544,7 +3544,7 @@ line 6."; the demo compiler says `(5, 9)`, counted from 0). The log says `demo e
 the computer. A port already in use shows "Could not start external editor
 server on port …" instead.
 
-**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|small`**: Agent Link
+**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small`**: Agent Link
 ([AGENT_LINK.md](AGENT_LINK.md)) in the demo, which never follows the
 user's own setting: the scenario turns the switch of Preferences › Privacy
 on in the demo's own settings at frame 280, and the link follows that switch
@@ -3588,6 +3588,15 @@ the view stays as it was. Ten seconds later it asks again, for the face alone:
 nothing is remembered. The pictures sent are also files, in the log's folder
 ("Open the log"). `look-auto` approves both requests (at frame 900, then every
 600 frames).
+
+`log`: the assistant asks for the same move as `move`. Approved, it calls
+`activity_log`, which shows in the activity, and asks to move back the things
+that came from the same folder as the first, from what the log says of them
+(no Undo). Approve that too: they are in their folder again, and it reads the
+log once more. The answers are in the viewer's log (`demo agent link:`), and
+the lines `"event":"changed"` in the log's folder ("Open the log"). Press
+"Delete the log" and the next `activity_log` has nothing from before.
+`log-auto` approves both requests (at frame 900, then every 600 frames).
 
 `move-auto` and `small-auto` click in the user's place, for captures: the connection accepted
 after frame 420, the first request approved at frame 900 and, for

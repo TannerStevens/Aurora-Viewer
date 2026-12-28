@@ -158,6 +158,7 @@ impl Test {
             around: &self.around,
             look: &mut crate::mcp::look::Desk::default(),
             sends: &mut sends,
+            log: None,
         };
         let result = act(&mut self.core, &mut viewer, now);
         for send in sends {
@@ -691,4 +692,135 @@ fn a_path_keeps_its_end() {
     assert!(long.chars().count() <= 80, "{long}");
     assert_eq!(path(&t.world.inventory, INNER), "Boxes / Inner");
     assert_eq!(path(&t.world.inventory, ROOT), "My Inventory");
+}
+
+impl Test {
+    /// What the log tells of the last change.
+    fn last_change(&mut self) -> Value {
+        match self.call("activity_log", json!({ "limit": 1 })) {
+            Reply::Done(body) => body["result"]["changes"][0].clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// A folder as the log tells it now.
+fn told_folder(id: Uuid, name: &str) -> Value {
+    json!({ "id": { "folder": id.to_string() }, "name": { "untrusted": name } })
+}
+
+#[test]
+fn the_log_tells_where_each_thing_went_and_the_undo_of_it() {
+    let mut t = Test::new();
+    item(&mut t.world, 200, HATS);
+    t.approved("inventory_move", into_new([100, 200], BOXES, "New"));
+    let made = t.at(100);
+    let change = t.last_change();
+    assert_eq!((&change["kind"], &change["outcome"]), (&json!("inventory"), &json!("done")));
+    assert_eq!(change["did"], json!({ "folder_made": 1, "moved": 2 }));
+    let new = told_folder(made, "New");
+    assert_eq!(
+        change["things"],
+        json!([
+            { "did": "folder_made", "folder": new, "to": told_folder(BOXES, "Boxes") },
+            { "did": "moved", "id": { "item": Uuid::from_u128(100).to_string() }, "name": { "untrusted": "item 100" },
+              "from": told_folder(ROOT, "My Inventory"), "to": new },
+            { "did": "moved", "id": { "item": Uuid::from_u128(200).to_string() }, "name": { "untrusted": "item 200" },
+              "from": told_folder(HATS, "Hats"), "to": new },
+        ])
+    );
+    // the user moves one since: the undo leaves it, and the log says so
+    let by_hand = Change::Move(vec![(Uuid::from_u128(200), BOXES)]);
+    let mutation = mutation(&t.world.inventory, &by_hand, &HashSet::new(), &HashSet::new()).expect("allowed");
+    demo_mutate(&mut t.world.inventory, ME, mutation).expect("done");
+    t.undo();
+    t.wait(10);
+    let undo = t.last_change();
+    assert_eq!(undo["started_by"], "user_undo_button");
+    assert_eq!(undo["did"], json!({ "moved": 1, "left": 1, "folder_trashed": 1 }));
+    let trashed = undo["things"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["did"] == "folder_trashed");
+    assert_eq!(trashed.expect("the folder")["in_trash"], true);
+    let Reply::Done(body) = t.call("activity_log", json!({ "job": change["job"] })) else {
+        panic!("no answer")
+    };
+    let told = &body["result"]["change"];
+    assert_eq!((&told["outcome"], &told["left_as_they_are"]), (&json!("partly_undone"), &json!(1)));
+    assert_eq!(told["undone_by"], undo["job"]);
+}
+
+#[test]
+fn what_the_log_keeps_has_no_name() {
+    let mut t = Test::new();
+    t.approved("inventory_move", into_new([100], BOXES, "Secret plans"));
+    let kept = t.core.take_changes();
+    let line = kept.first().expect("a change").to_json().to_string();
+    for name in ["Secret", "item 100", "Boxes", "My Inventory"] {
+        assert!(!line.contains(name), "{name}: {line}");
+    }
+}
+
+#[test]
+fn a_thing_that_is_gone_is_told_by_its_id() {
+    let mut t = Test::new();
+    t.approved("inventory_move", items([100], HATS));
+    t.world.inventory.remove(&[Uuid::from_u128(100), HATS]);
+    let row = t.last_change()["things"][0].clone();
+    let gone = |kind: &str, id: Uuid| json!({ "id": { kind: id.to_string() }, "gone": true });
+    assert_eq!(row["to"], gone("folder", HATS));
+    assert_eq!((&row["gone"], row.get("name")), (&json!(true), None));
+    assert_eq!(row["id"], json!({ "item": Uuid::from_u128(100).to_string() }));
+    // while the inventory loads, nobody knows
+    t.world.inventory.folders.get_mut(&BOXES).expect("a folder").state = FetchState::Fetching;
+    let row = t.last_change()["things"][0].clone();
+    assert_eq!((&row["not_loaded"], row.get("gone")), (&json!(true), None));
+}
+
+#[test]
+fn a_landmark_shared_then_is_not_told_now() {
+    let mut t = Test::new();
+    let landmark = item(&mut t.world, 300, ROOT);
+    t.world.inventory.items.get_mut(&landmark).expect("it").asset_type = 3;
+    t.core.choose(Choice::FriendsAndPlaces, true, t.now());
+    t.approved("inventory_move", items([100, 300], HATS));
+    assert!(t.last_change().to_string().contains("item 300"));
+    t.core.choose(Choice::FriendsAndPlaces, false, t.now());
+    // nor once it is gone, when nothing else says what it was
+    for _ in 0..2 {
+        let change = t.last_change();
+        let text = change.to_string();
+        assert!(!text.contains("item 300") && !text.contains(&landmark.to_string()), "{text}");
+        assert_eq!(change["friends_and_places_left_out"], 1);
+        assert_eq!(change["things"].as_array().map(Vec::len), Some(1));
+        t.world.inventory.remove(&[landmark]);
+    }
+}
+
+#[test]
+fn a_change_the_server_did_not_do_is_told_as_sent() {
+    let mut t = Test::new();
+    t.answers.push_back(Answer::Refuses);
+    let job = t.asked("inventory_move", items([100], HATS));
+    t.answer(job, true);
+    t.wait(10);
+    let change = t.last_change();
+    assert_eq!(
+        (&change["outcome"], &change["did"]),
+        (&json!("failed"), &json!({ "sent_not_seen": 1 }))
+    );
+    // and one that was never sent has no thing
+    let job = t.asked("inventory_move", items([100], HATS));
+    t.answer(job, false);
+    let change = t.last_change();
+    assert_eq!((&change["outcome"], &change["things_total"]), (&json!("declined"), &json!(0)));
+}
+
+#[test]
+fn a_row_of_another_version_is_passed_over() {
+    let t = Test::new();
+    let told = describe(&t.world.inventory, &[json!({ "did": "renamed", "id": "x" }), json!(3)], true);
+    assert_eq!(told, [Described::Unreadable, Described::Unreadable]);
 }

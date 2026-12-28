@@ -18,6 +18,7 @@ use crate::world::inventory::actions::{self, COPY, MODIFY, TRANSFER};
 use crate::world::inventory::{FetchState, Inventory};
 use aurora_mcp::approval::Proposal;
 use aurora_mcp::core::Answered;
+use aurora_mcp::history::Described;
 use aurora_mcp::job::{JobId, Step, Tick, Undoable};
 use aurora_mcp::output::Output;
 use aurora_mcp::result_set::{Condition, ConditionValue, Found, MAX_IDS};
@@ -193,6 +194,12 @@ impl Provider for InventoryProvider {
     }
     fn forget(&mut self, job: JobId) {
         self.edits.forget(job);
+    }
+    fn changes(&mut self, job: JobId) -> Vec<Value> {
+        self.edits.changes(job)
+    }
+    fn describe(&self, cx: &Context<'_>, things: &[Value], friends_and_places: bool) -> Vec<Described> {
+        edit::describe(&cx.world.inventory, things, friends_and_places)
     }
     fn edited(&mut self, request: Uuid, accepted: bool, made: Option<Uuid>) {
         self.edits.edited(request, accepted, made);
@@ -703,6 +710,13 @@ fn answered(output: Vec<(&'static str, Output)>, incomplete: bool) -> Answered {
         found: None,
         incomplete,
     }
+}
+
+/// What to say of a thing that is not in the inventory: gone, unless some of
+/// it is not loaded.
+pub(super) fn missing(inv: &Inventory) -> &'static str {
+    let loaded = inv.folders.values().all(|f| f.library || f.state == FetchState::Fetched);
+    if loaded { "gone" } else { "not_loaded" }
 }
 
 fn someone(id: Uuid) -> Output {

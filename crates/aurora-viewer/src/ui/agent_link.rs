@@ -710,7 +710,7 @@ pub fn disclosure(ctx: &egui::Context, p: &Palette) -> Option<bool> {
             tr!("agent-link-disclosure-can-change"),
             tr!("agent-link-disclosure-pictures"),
             tr!("agent-link-disclosure-never"),
-            tr!("agent-link-disclosure-log"),
+            tr!("agent-link-disclosure-log-read"),
             tr!("agent-link-disclosure-scripted"),
         ] {
             widgets::dialog_text(ui, RichText::new(text).size(13.0).color(p.muted));

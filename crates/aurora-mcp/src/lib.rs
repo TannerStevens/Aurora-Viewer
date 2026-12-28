@@ -5,8 +5,8 @@
 //! This crate is the part that must not depend on the care of each tool: what
 //! a tool declares (`spec`), whether a call may run (`policy`, `land`,
 //! `area`), what was granted (`session`), how much (`budget`), what the human
-//! is asked (`approval`), what leaves the PC (`output`, `audit`), and the
-//! work that lasts (`job`). `core` ties them together and calls the viewer
+//! is asked (`approval`), what leaves the PC (`output`, `audit`), what the
+//! changes did (`history`), and the work that lasts (`job`). `core` ties them together and calls the viewer
 //! through one trait object, [`Host`].
 //!
 //! It opens no socket, reads no file, knows no type of the viewer and starts
@@ -17,6 +17,7 @@ pub mod area;
 pub mod audit;
 pub mod budget;
 pub mod core;
+pub mod history;
 pub mod job;
 pub mod land;
 pub mod output;

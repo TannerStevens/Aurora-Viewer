@@ -1,5 +1,7 @@
 //! The whole path of a call against a made-up viewer.
 
+mod activity;
+
 use super::*;
 use crate::approval::{Also, Consequence, Line, Shown};
 use crate::budget::ObjectRoom;
@@ -37,6 +39,10 @@ struct Viewer {
     undoable: BTreeMap<JobId, u32>,
     /// What an undo comes to; empty: done at once.
     undos: VecDeque<Applied>,
+    /// What each job did, for the log.
+    did: BTreeMap<JobId, Vec<Value>>,
+    /// The other end of the files of the log; None: there are none.
+    files: Option<std::sync::mpsc::Receiver<Earlier>>,
 }
 
 impl Viewer {
@@ -77,6 +83,8 @@ impl Viewer {
             chunk: 0,
             undoable: BTreeMap::new(),
             undos: VecDeque::new(),
+            did: BTreeMap::new(),
+            files: None,
         }
     }
 
@@ -181,6 +189,26 @@ impl Host for Viewer {
     fn forget(&mut self, job: JobId) {
         self.undoable.remove(&job);
         self.told.push(format!("forget {job}"));
+    }
+    fn changes(&mut self, job: JobId) -> Vec<Value> {
+        self.did.remove(&job).unwrap_or_default()
+    }
+    fn describe(&mut self, tool: &str, things: &[Value], friends_and_places: bool) -> Vec<Described> {
+        self.told.push(format!("describe {} of {tool}", things.len()));
+        let tell = |thing: &Value| match thing["what"].as_str() {
+            Some("friend") if !friends_and_places => Described::FriendOrPlace,
+            Some(name) => Described::Shown(Output::Map(vec![
+                ("name", Output::yours(name)),
+                ("asset", Output::Asset(PROTECTED)),
+                ("whose", Output::Resident(STRANGER)),
+            ])),
+            None => Described::Unreadable,
+        };
+        things.iter().map(tell).collect()
+    }
+    fn earlier(&mut self, since: u64) -> Option<std::sync::mpsc::Receiver<Earlier>> {
+        self.told.push(format!("read since {since}"));
+        self.files.take()
     }
 }
 
@@ -328,7 +356,7 @@ impl Test {
 fn nothing_runs_before_the_user_accepts_the_connection() {
     let mut t = Test::connected();
     assert!(
-        t.core.tools().as_array().is_some_and(|tools| tools.len() == 16),
+        t.core.tools().as_array().is_some_and(|tools| tools.len() == 17),
         "the list is no secret"
     );
     assert_eq!(t.call("plain", json!({})), Reply::AwaitingConnection);
@@ -352,7 +380,16 @@ fn a_tool_is_refused_before_the_viewer_hears_of_it() {
     assert_eq!(t.refused("pay", json!({})), Refusal::CostsMoney);
     assert!(matches!(t.refused("plain", json!({ "who": 1 })), Refusal::BadArguments(_)));
     t.viewer.facts.rlva_held = true;
-    for name in ["plain", "look", "tag", "build", "viewer_status", "job_status", "undo_last_batch"] {
+    for name in [
+        "plain",
+        "look",
+        "tag",
+        "build",
+        "viewer_status",
+        "job_status",
+        "undo_last_batch",
+        "activity_log",
+    ] {
         assert_eq!(t.refused(name, json!({})), Refusal::RlvaHeld, "{name}");
     }
     assert!(t.viewer.told().is_empty());

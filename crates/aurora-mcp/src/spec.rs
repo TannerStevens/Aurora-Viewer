@@ -279,11 +279,14 @@ impl ToolSpec {
     /// The arguments' shape: an object, without an argument the schema does
     /// not list, with those it requires. The values are the tool's to read.
     pub fn check_arguments(&self, args: &Value) -> Result<(), crate::Refusal> {
+        ToolSpec::check_shape(&self.full_schema(), args)
+    }
+
+    pub(crate) fn check_shape(schema: &Value, args: &Value) -> Result<(), crate::Refusal> {
         use crate::Refusal::BadArguments;
         let Some(given) = args.as_object() else {
             return Err(BadArguments("The arguments must be an object."));
         };
-        let schema = self.full_schema();
         let known = |name: &String| schema["properties"].get(name).is_some();
         if !given.keys().all(known) {
             return Err(BadArguments("An argument is not one of this tool's."));

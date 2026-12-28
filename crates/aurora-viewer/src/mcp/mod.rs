@@ -30,6 +30,7 @@ use crate::world::land::BuildRight;
 use aurora_mcp::approval::Proposal;
 use aurora_mcp::audit::{End, Event as Logged};
 use aurora_mcp::budget::{GridToken, Limits, LookupToken};
+use aurora_mcp::history::{Described, Earlier};
 use aurora_mcp::job::{JobId, State, Step, Tick, Undoable};
 use aurora_mcp::land::{CellMask, LandFacts, Place, Region};
 use aurora_mcp::output::{AssetText, Picture, ResidentClass, Resolver};
@@ -38,9 +39,11 @@ use aurora_mcp::session::Choice;
 use aurora_mcp::{Applied, ApprovedCall, CallResult, Core, Host, Now, Refusal, ToolSpec};
 use aurora_mcp_link::{Event, Server, server::Times};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -140,6 +143,24 @@ pub trait Provider {
         0
     }
     fn forget(&mut self, _job: JobId) {}
+
+    // For the tools that change something: what the log keeps of a change,
+    // which `activity_log` tells the assistant later.
+    /// What the assistant calls these changes (`kind`); None: the name of
+    /// their scope.
+    fn kind(&self) -> Option<&'static str> {
+        None
+    }
+    /// What `job` really did until now, a row for each thing, given once
+    /// (`Host::changes`). It is kept 30 days: ids and facts, never a name.
+    fn changes(&mut self, _job: JobId) -> Vec<Value> {
+        Vec::new()
+    }
+    /// Such rows as they may be told now, one answer for each: perhaps of an
+    /// earlier version, or of things that are gone.
+    fn describe(&self, _cx: &Context<'_>, things: &[Value], _friends_and_places: bool) -> Vec<Described> {
+        vec![Described::Unreadable; things.len()]
+    }
     /// The answer to an [`AgentCmd::Inventory`], which the inventory has
     /// already. `made`: the folder it made.
     fn edited(&mut self, _request: Uuid, _accepted: bool, _made: Option<Uuid>) {}
@@ -161,7 +182,11 @@ impl Providers {
         let mut by_tool = HashMap::new();
         for (n, provider) in list.iter().enumerate() {
             for spec in provider.tools() {
-                match core.register(spec) {
+                let registered = match provider.kind() {
+                    Some(kind) => core.register_as(spec, kind),
+                    None => core.register(spec),
+                };
+                match registered {
                     Ok(()) => {
                         by_tool.insert(spec.name, n);
                     }
@@ -219,6 +244,8 @@ struct Viewer<'a> {
     around: &'a Around,
     look: &'a mut look::Desk,
     sends: &'a mut Vec<AgentCmd>,
+    /// What was logged before this login.
+    log: Option<&'a audit_log::AuditLog>,
 }
 
 impl Viewer<'_> {
@@ -394,6 +421,22 @@ impl Host for Viewer<'_> {
             provider.forget(job);
         }
         self.providers.by_job.remove(&job);
+    }
+
+    fn changes(&mut self, job: JobId) -> Vec<Value> {
+        self.providers.of_job(job).map_or_else(Vec::new, |provider| provider.changes(job))
+    }
+
+    fn describe(&mut self, tool: &str, things: &[Value], friends_and_places: bool) -> Vec<Described> {
+        let (providers, cx) = self.split();
+        match providers.of_tool(tool) {
+            Some((_, provider)) => provider.describe(&cx, things, friends_and_places),
+            None => vec![Described::Unreadable; things.len()],
+        }
+    }
+
+    fn earlier(&mut self, since: u64) -> Option<Receiver<Earlier>> {
+        self.log?.changes_since(since)
     }
 }
 
@@ -606,6 +649,7 @@ impl Mcp {
                 around: &self.around,
                 look: &mut self.look,
                 sends: &mut self.outbox,
+                log: Some(&link.log),
             };
             pump(&mut link.core, link.server.as_mut(), &mut viewer, frame.now, &mut tips);
         }
@@ -635,6 +679,9 @@ impl Mcp {
     /// The link is over: the user logs out or quits.
     pub fn stop(&mut self, world: &mut World, now: Now) {
         self.turn_off(world, now);
+        if let Some((core, mut viewer)) = self.open(world) {
+            core.close(&mut viewer, now);
+        }
         self.keep_records();
         self.link = None;
         self.look = look::Desk::default();
@@ -659,6 +706,7 @@ impl Mcp {
             around: &self.around,
             look: &mut self.look,
             sends: &mut self.outbox,
+            log: Some(&link.log),
         };
         Some((&mut link.core, viewer))
     }
@@ -675,6 +723,9 @@ impl Mcp {
                 self.activity.push_front(Row::from(&record));
                 self.activity.truncate(MAX_ROWS);
             }
+        }
+        for change in link.core.take_changes() {
+            link.log.write_change(&change);
         }
         crate::ui::agent_link::keep_newest_pictures(&mut self.activity, MAX_PICTURES_SHOWN);
         link.log.keep_daily(link.core.daily());
@@ -788,10 +839,14 @@ impl Mcp {
         self.end(world, if accepted { End::Stopped } else { End::Refused }, now);
     }
 
-    /// Deletes this account's log, and what the window shows of it.
+    /// Deletes this account's log, what the window shows of it, and what an
+    /// assistant could read back of it.
     pub fn clear_log(&mut self) {
+        // what happened since the last frame goes with it
+        self.keep_records();
         self.activity.clear();
-        if let Some(link) = &self.link {
+        if let Some(link) = &mut self.link {
+            link.core.forget_changes();
             link.log.clear();
         }
     }

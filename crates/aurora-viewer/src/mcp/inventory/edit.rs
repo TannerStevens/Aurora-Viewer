@@ -8,7 +8,8 @@
 //! change, under the same rules read again, at the moment it is sent.
 //!
 //! What a job did is kept here, apart from the inventory's own Undo: that one
-//! undoes what the user did last, never what an assistant did.
+//! undoes what the user did last, never what an assistant did. The log keeps
+//! it too, thing by thing ([`Did`]), for the assistant to read back.
 
 use super::{id, personal};
 use crate::mcp::{AgentCmd, Context};
@@ -16,11 +17,13 @@ use crate::world::inventory::actions as rules;
 use crate::world::inventory::{FetchState, Inventory};
 use aurora_mcp::approval::{Line, Proposal, QUOTE, Shown};
 use aurora_mcp::budget::CHUNK;
+use aurora_mcp::history::Described;
 use aurora_mcp::job::{JobId, JobSpec, Step, Tick, Undoable};
 use aurora_mcp::output::Output;
 use aurora_mcp::spec::{EntityKind, Flag, Flags, Scope};
 use aurora_mcp::{Applied, ApprovedCall, Refusal, ToolSpec};
 use aurora_net::inventory::operations::Mutation;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -369,6 +372,146 @@ enum Made {
     },
 }
 
+impl Made {
+    fn id(&self) -> Option<Uuid> {
+        match self {
+            Made::Yes { id, .. } => Some(*id),
+            Made::None | Made::Asked { .. } => None,
+        }
+    }
+}
+
+/// What became of a thing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Act {
+    /// Seen in its new folder.
+    Moved,
+    FolderMade,
+    FolderTrashed,
+    /// Sent to the server, and not seen done.
+    SentNotSeen,
+    /// Not touched: moved or locked by the user since, for example.
+    Left,
+    /// For an undo: it was there already.
+    BackAlready,
+}
+
+impl Act {
+    fn label(self) -> &'static str {
+        match self {
+            Act::Moved => "moved",
+            Act::FolderMade => "folder_made",
+            Act::FolderTrashed => "folder_trashed",
+            Act::SentNotSeen => "sent_not_seen",
+            Act::Left => "left",
+            Act::BackAlready => "back_already",
+        }
+    }
+}
+
+/// What a job did to one thing, as the log keeps it: ids only. The names are
+/// looked up when it is read ([`describe`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Did {
+    did: Act,
+    /// None: a folder the server did not say it made.
+    id: Option<Uuid>,
+    #[serde(default)]
+    folder: bool,
+    from: Option<Uuid>,
+    to: Option<Uuid>,
+    /// A calling card or a landmark, as [`personal`] saw it: once it is gone,
+    /// nothing else says so.
+    #[serde(default)]
+    personal: bool,
+}
+
+impl Did {
+    fn thing(inv: &Inventory, did: Act, id: Uuid, to: Option<Uuid>) -> Did {
+        Did {
+            did,
+            id: Some(id),
+            folder: inv.folders.contains_key(&id),
+            from: rules::parent(inv, id),
+            to,
+            personal: inv.items.get(&id).is_some_and(|it| personal(inv, it)),
+        }
+    }
+
+    /// The rows of a change that is about to be sent.
+    fn sent(inv: &Inventory, change: &Change) -> Vec<Did> {
+        match change {
+            Change::Move(moves) => {
+                let row = |(id, to): &(Uuid, Uuid)| Did::thing(inv, Act::SentNotSeen, *id, Some(*to));
+                moves.iter().map(row).collect()
+            }
+            Change::CreateFolder { parent, .. } => vec![Did {
+                did: Act::SentNotSeen,
+                id: None,
+                folder: true,
+                from: None,
+                to: Some(*parent),
+                personal: false,
+            }],
+            Change::TrashFolder(id) => vec![Did::thing(inv, Act::SentNotSeen, *id, rules::system(inv, super::TRASH))],
+        }
+    }
+
+    /// The inventory has the server's answer: what is there is done. `made`:
+    /// the folder of the job.
+    fn look(&mut self, inv: &Inventory, made: Option<Uuid>) {
+        if self.did != Act::SentNotSeen {
+            return;
+        }
+        let trash = rules::system(inv, super::TRASH);
+        match self.id {
+            None if made.is_some() => (self.did, self.id) = (Act::FolderMade, made),
+            Some(id) if self.to.is_some() && rules::parent(inv, id) == self.to => {
+                self.did = if self.to == trash { Act::FolderTrashed } else { Act::Moved };
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Rows of the log as they may be told now: the names of now, and nothing of
+/// a calling card or a landmark unless the user shares them now.
+pub fn describe(inv: &Inventory, things: &[Value], friends_and_places: bool) -> Vec<Described> {
+    // (looked up once: it goes through all the folders)
+    let word = std::cell::OnceCell::new();
+    let missing = || (*word.get_or_init(|| super::missing(inv)), Output::Bool(true));
+    let folder = |id: Uuid| {
+        let name = inv.folders.get(&id).map(|f| ("name", Output::yours(&f.info.name)));
+        Output::Map(vec![("id", Output::Folder(id)), name.unwrap_or_else(missing)])
+    };
+    let tell = |thing: &Value| {
+        let Ok(row) = Did::deserialize(thing) else {
+            return Described::Unreadable;
+        };
+        let item = row.id.and_then(|id| inv.items.get(&id));
+        if !friends_and_places && (row.personal || item.is_some_and(|it| personal(inv, it))) {
+            return Described::FriendOrPlace;
+        }
+        let mut told = vec![("did", Output::Label(row.did.label()))];
+        match row.id {
+            Some(id) if row.folder => told.push(("folder", folder(id))),
+            Some(id) => {
+                told.push(("id", Output::Item(id)));
+                told.push(item.map_or_else(missing, |it| ("name", Output::yours(&it.name))));
+            }
+            None => {}
+        }
+        told.extend(row.from.map(|from| ("from", folder(from))));
+        told.extend(row.to.map(|to| ("to", folder(to))));
+        if row.id.is_some_and(|id| rules::in_type(inv, id, super::TRASH)) {
+            told.push(("in_trash", Output::Bool(true)));
+        }
+        Described::Shown(Output::Map(told))
+    };
+    things.iter().map(tell).collect()
+}
+
 /// A job that runs.
 #[derive(Debug)]
 struct Run {
@@ -408,6 +551,8 @@ pub struct Edits {
     plans: HashMap<JobId, Plan>,
     runs: HashMap<JobId, Run>,
     records: HashMap<JobId, Record>,
+    /// What each job did, until the core takes it for the log.
+    did: HashMap<JobId, Vec<Did>>,
     waiting: Option<Waiting>,
 }
 
@@ -495,6 +640,11 @@ impl Edits {
         self.records.remove(&job);
     }
 
+    pub fn changes(&mut self, job: JobId) -> Vec<Value> {
+        let did = self.did.remove(&job).unwrap_or_default();
+        did.iter().filter_map(|did| serde_json::to_value(did).ok()).collect()
+    }
+
     /// The server's answer to a change sent; the inventory has it already.
     /// The record takes it even if the job is over. `made`: the folder.
     pub fn edited(&mut self, request: Uuid, accepted: bool, made: Option<Uuid>) {
@@ -526,6 +676,14 @@ impl Edits {
                 answer => {
                     let change = self.waiting.take().map(|w| w.change);
                     if let Some(change) = change.filter(|_| mine) {
+                        let made = self
+                            .records
+                            .get(&run.record)
+                            .and_then(|record| record.folder.id())
+                            .filter(|_| !run.undo);
+                        for did in self.did.get_mut(&job).into_iter().flatten() {
+                            did.look(&cx.world.inventory, made);
+                        }
                         let result = match answer {
                             Some(true) => run.answered(&cx.world.inventory, &self.records, &change),
                             Some(false) => Err(REFUSED),
@@ -544,7 +702,8 @@ impl Edits {
             return run.working();
         }
         let record = self.records.entry(run.record).or_default();
-        let change = match run.next(&cx.world.inventory, cx.protected, record) {
+        let did = self.did.entry(job).or_default();
+        let change = match run.next(&cx.world.inventory, cx.protected, record, did) {
             Ok(Some(change)) => change,
             Ok(None) => {
                 record.left = run.left;
@@ -561,6 +720,7 @@ impl Edits {
             run.put_back(&cx.world.inventory, change);
             return run.working();
         };
+        did.extend(Did::sent(&cx.world.inventory, &change));
         if !run.undo {
             // kept before it is sent: whatever happens next, it can be undone
             match &change {
@@ -607,8 +767,9 @@ impl Run {
     }
 
     /// The next change to send; None: it is done. What the user moved, or
-    /// locked, since the plan was made is left where it is.
-    fn next(&mut self, inv: &Inventory, protected: &HashSet<Uuid>, record: &Record) -> Result<Option<Change>, Refusal> {
+    /// locked, since the plan was made is left where it is. `did` gets what is
+    /// not sent.
+    fn next(&mut self, inv: &Inventory, protected: &HashSet<Uuid>, record: &Record, did: &mut Vec<Did>) -> Result<Option<Change>, Refusal> {
         if let Some((parent, name)) = self.make.take() {
             if !open_destination(inv, parent) {
                 return Err(CLOSED);
@@ -625,6 +786,7 @@ impl Run {
             if self.undo && rules::parent(inv, id) == Some(to) {
                 // put back by hand, or by an undo that was stopped
                 self.done += 1;
+                did.push(Did::thing(inv, Act::BackAlready, id, None));
                 continue;
             }
             let judge = Judge {
@@ -637,6 +799,7 @@ impl Run {
                 chunk.push((id, to));
             } else {
                 self.left += 1;
+                did.push(Did::thing(inv, Act::Left, id, None));
             }
         }
         if !chunk.is_empty() {
@@ -650,11 +813,14 @@ impl Run {
             if folder.info.parent == *parent && folder.info.name == *name && empty(inv, *id) {
                 return Ok(Some(Change::TrashFolder(*id)));
             }
-            if rules::in_type(inv, *id, super::TRASH) {
+            let act = if rules::in_type(inv, *id, super::TRASH) {
                 self.done += 1;
+                Act::BackAlready
             } else {
                 self.left += 1;
-            }
+                Act::Left
+            };
+            did.push(Did::thing(inv, act, *id, None));
         }
         Ok(None)
     }
