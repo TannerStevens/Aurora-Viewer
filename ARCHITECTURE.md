@@ -3496,8 +3496,11 @@ one, which searches with the inventory window's own `ui::inventory::smart`;
 window's own rules when planned and again when sent, with its own record for
 Undo; `mcp/outfit.rs`: what is worn and the attachment points, putting on and
 taking off, with its own record for Undo (`world/dressing.rs` works out what a
-change takes off or moves); `mcp/presence.rs`: whether somebody is at the computer (Windows only);
-`mcp/audit_log.rs`: the log, on a thread of its own; `mcp/relay.rs`:
+change takes off or moves); `mcp/look.rs`: pictures of the user's own avatar,
+asked every time, an order that `app/agent_look.rs` draws (one frame in a view
+and a light of its own, the avatar alone, the user's camera and isolation
+untouched) and encodes on a worker; `mcp/presence.rs`: whether somebody is at the computer (Windows only);
+`mcp/audit_log.rs`: the log and the pictures sent, on a thread of its own; `mcp/relay.rs`:
 `--mcp-stdio`. `app/mcp.rs` runs it once a frame (`update_mcp`, one call a
 frame at most) and holds `send_agent`, the only way from a tool to the grid:
 a closed list of actions (`AgentCmd`: a change of the inventory or of the

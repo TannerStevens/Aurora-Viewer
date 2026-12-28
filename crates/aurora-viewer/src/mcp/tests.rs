@@ -83,6 +83,7 @@ fn ask(core: &mut Core, providers: &mut Providers, world: &mut World, tool: &str
         providers,
         world,
         around: &around,
+        look: &mut look::Desk::default(),
         sends: &mut Vec::new(),
     };
     core.call(&mut viewer, 1, tool, args, now()).expect("no tool waits for the land")
@@ -227,6 +228,7 @@ fn only_known_land_of_the_region_counts() {
         providers: &mut providers,
         world: &mut world,
         around: &Around::default(),
+        look: &mut look::Desk::default(),
         sends: &mut Vec::new(),
     };
     let facts = viewer.land(&mask);

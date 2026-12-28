@@ -13,6 +13,7 @@
 
 mod audit_log;
 mod inventory;
+pub mod look;
 mod outfit;
 mod presence;
 mod relay;
@@ -22,7 +23,7 @@ pub use outfit::Change as OutfitChange;
 pub use presence::attended;
 pub use relay::relay;
 
-use crate::ui::agent_link::Row;
+use crate::ui::agent_link::{Progress, Row};
 use crate::world::World;
 use crate::world::inventory::asset_ids::{AssetId, AssetIds};
 use crate::world::land::BuildRight;
@@ -31,7 +32,7 @@ use aurora_mcp::audit::{End, Event as Logged};
 use aurora_mcp::budget::{GridToken, Limits, LookupToken};
 use aurora_mcp::job::{JobId, State, Step, Tick, Undoable};
 use aurora_mcp::land::{CellMask, LandFacts, Place, Region};
-use aurora_mcp::output::{AssetText, ResidentClass, Resolver};
+use aurora_mcp::output::{AssetText, Picture, ResidentClass, Resolver};
 use aurora_mcp::policy::{AreaState, Attended, Facts};
 use aurora_mcp::session::Choice;
 use aurora_mcp::{Applied, ApprovedCall, CallResult, Core, Host, Now, Refusal, ToolSpec};
@@ -47,6 +48,8 @@ use uuid::Uuid;
 const RETRY: Duration = Duration::from_secs(60);
 /// The lines of the window's activity.
 const MAX_ROWS: usize = 200;
+/// The pictures it shows with them: the older ones are in the log.
+const MAX_PICTURES_SHOWN: usize = 40;
 
 /// Preferences › Privacy › AI assistant.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +102,8 @@ pub struct Context<'a> {
     pub protected: &'a HashSet<Uuid>,
     /// A change of the inventory or the outfit is on its way: it goes first.
     pub busy: bool,
+    /// The pictures ordered, and whether one could be taken.
+    look: &'a mut look::Desk,
     sends: &'a mut Vec<AgentCmd>,
 }
 
@@ -186,6 +191,7 @@ fn all_providers() -> Vec<Box<dyn Provider>> {
     vec![
         Box::new(inventory::InventoryProvider::default()),
         Box::new(outfit::OutfitProvider::default()),
+        Box::new(look::LookProvider::default()),
     ]
 }
 
@@ -211,6 +217,7 @@ struct Viewer<'a> {
     providers: &'a mut Providers,
     world: &'a mut World,
     around: &'a Around,
+    look: &'a mut look::Desk,
     sends: &'a mut Vec<AgentCmd>,
 }
 
@@ -220,6 +227,7 @@ impl Viewer<'_> {
             world: &mut *self.world,
             protected: &self.around.protected,
             busy: self.around.busy,
+            look: &mut *self.look,
             sends: &mut *self.sends,
         };
         (&mut *self.providers, context)
@@ -474,6 +482,8 @@ pub struct Frame<'a> {
     pub protected: &'a HashSet<Uuid>,
     /// A change of the user's inventory or outfit waits for the server.
     pub busy: bool,
+    /// Whether a picture of the avatar could be taken now.
+    pub look: look::Readiness,
     pub now: Now,
 }
 
@@ -494,6 +504,8 @@ pub struct Mcp {
     activity: VecDeque<Row>,
     outbox: Vec<AgentCmd>,
     around: Around,
+    /// What the application is to draw for the assistant.
+    pub look: look::Desk,
     /// The inventory changes sent that are not answered, each with the
     /// folders to read again if it is refused. The answer is taken even when
     /// the link is over.
@@ -561,6 +573,7 @@ impl Mcp {
         let mut tips = Vec::new();
         self.around.attended = frame.attended;
         self.around.busy = frame.busy;
+        self.look.frame(frame.look);
         if self.around.protected != *frame.protected {
             self.around.protected.clone_from(frame.protected);
         }
@@ -591,6 +604,7 @@ impl Mcp {
                 providers: &mut link.providers,
                 world,
                 around: &self.around,
+                look: &mut self.look,
                 sends: &mut self.outbox,
             };
             pump(&mut link.core, link.server.as_mut(), &mut viewer, frame.now, &mut tips);
@@ -623,6 +637,7 @@ impl Mcp {
         self.turn_off(world, now);
         self.keep_records();
         self.link = None;
+        self.look = look::Desk::default();
         self.outbox.clear();
     }
 
@@ -642,6 +657,7 @@ impl Mcp {
             providers: &mut link.providers,
             world,
             around: &self.around,
+            look: &mut self.look,
             sends: &mut self.outbox,
         };
         Some((&mut link.core, viewer))
@@ -660,6 +676,7 @@ impl Mcp {
                 self.activity.truncate(MAX_ROWS);
             }
         }
+        crate::ui::agent_link::keep_newest_pictures(&mut self.activity, MAX_PICTURES_SHOWN);
         link.log.keep_daily(link.core.daily());
     }
 
@@ -716,11 +733,16 @@ impl Mcp {
         }
     }
 
-    /// The change that runs: how much is done, of how much, and whether it
+    /// The work that runs: how much is done, of how much, and whether it
     /// waits.
-    pub fn running(&self) -> Option<(u32, u32, bool)> {
-        self.link.as_ref()?.core.jobs().find_map(|(.., state)| match state {
-            State::Running { done, total, paused } => Some((*done, *total, paused.is_some())),
+    pub fn running(&self) -> Option<Progress> {
+        self.link.as_ref()?.core.jobs().find_map(|(job, _, state)| match state {
+            State::Running { done, total, paused } => Some(Progress {
+                done: *done,
+                total: *total,
+                waits: paused.is_some(),
+                pictures: self.look.job() == Some(job),
+            }),
             _ => None,
         })
     }
@@ -799,7 +821,7 @@ fn pump(core: &mut Core, mut server: Option<&mut Server>, viewer: &mut Viewer<'_
                 request, tool, arguments, ..
             } => {
                 if let Some(reply) = core.call(viewer, request, &tool, arguments, now) {
-                    server.answer(request, reply.body(), reply.is_error());
+                    answer(server, request, &reply);
                 }
                 // one a frame: a burst of searches in a large inventory is
                 // spread over several
@@ -811,8 +833,21 @@ fn pump(core: &mut Core, mut server: Option<&mut Server>, viewer: &mut Viewer<'_
     }
     for (request, reply) in core.poll(viewer, now) {
         if let Some(server) = &mut server {
-            server.answer(request, reply.body(), reply.is_error());
+            answer(server, request, &reply);
         }
+    }
+}
+
+/// An answer, its pictures beside it.
+fn answer(server: &Server, request: aurora_mcp::RequestId, reply: &aurora_mcp::Reply) {
+    let images = reply.pictures().iter().map(image).collect();
+    server.answer(request, reply.body(), images, reply.is_error());
+}
+
+fn image(picture: &Picture) -> aurora_mcp_link::protocol::Image {
+    aurora_mcp_link::protocol::Image {
+        mime: Picture::MIME,
+        data: picture.jpeg().to_vec(),
     }
 }
 

@@ -5,13 +5,22 @@
 //!   resident's and the user has not chosen to share it;
 //! - an asset is written by the viewer's rule for showing its id;
 //! - a resident is "you", "your_group" or "someone_else", never a key;
-//! - an object has an id only when the user owns it.
+//! - an object has an id only when the user owns it;
+//! - a picture is said in the text by its name and its size, and leaves
+//!   beside it, only from a tool that says it sends some.
 //!
 //! The one way out is a `&'static str` made at run time (`String::leak`):
 //! the review of a provider refuses it.
 
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 use uuid::Uuid;
+
+/// The largest file of one picture. [`MAX_PICTURES`] of them, in base64, fit
+/// in one message of the link (`aurora-mcp-link`, `MAX_REPLY`).
+pub const MAX_PICTURE_BYTES: usize = 600 * 1024;
+/// The most pictures of one answer.
+pub const MAX_PICTURES: usize = 5;
 
 /// What the viewer says of an asset id: `world::inventory::asset_ids`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +59,73 @@ pub struct Text {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectRef(Uuid);
 
+/// A small copy of a picture, for the viewer to show what was sent.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Thumbnail {
+    pub width: u32,
+    pub height: u32,
+    /// RGBA8, rows top to bottom.
+    pub rgba: Arc<[u8]>,
+}
+
+/// A picture the viewer drew, as a JPEG file.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Picture {
+    name: &'static str,
+    width: u32,
+    height: u32,
+    jpeg: Arc<[u8]>,
+    thumbnail: Thumbnail,
+}
+
+impl Picture {
+    pub const MIME: &'static str = "image/jpeg";
+
+    /// None: the file is empty or larger than [`MAX_PICTURE_BYTES`].
+    pub fn new(name: &'static str, (width, height): (u32, u32), jpeg: Vec<u8>, thumbnail: Thumbnail) -> Option<Picture> {
+        (!jpeg.is_empty() && jpeg.len() <= MAX_PICTURE_BYTES).then(|| Picture {
+            name,
+            width,
+            height,
+            jpeg: jpeg.into(),
+            thumbnail,
+        })
+    }
+
+    /// What it shows, in a word of the viewer's own.
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub fn jpeg(&self) -> &[u8] {
+        &self.jpeg
+    }
+
+    pub fn thumbnail(&self) -> &Thumbnail {
+        &self.thumbnail
+    }
+}
+
+// (never the pixels: a failed test or a log line would hold a megabyte)
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Picture({} {}x{}, {} bytes)",
+            self.name,
+            self.width,
+            self.height,
+            self.jpeg.len()
+        )
+    }
+}
+
+impl std::fmt::Debug for Thumbnail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Thumbnail({}x{})", self.width, self.height)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Output {
     None,
@@ -64,6 +140,7 @@ pub enum Output {
     Object(ObjectRef),
     Asset(Uuid),
     Resident(Uuid),
+    Picture(Picture),
     List(Vec<Output>),
     Map(Vec<(&'static str, Output)>),
 }
@@ -121,12 +198,28 @@ impl Output {
                 ResidentClass::YourGroup => json!({ "resident": "your_group" }),
                 ResidentClass::SomeoneElse => json!({ "resident": "someone_else" }),
             },
+            Output::Picture(picture) => json!({ "picture": picture.name, "width": picture.width, "height": picture.height }),
             Output::List(list) => Value::Array(list.iter().map(|o| o.render(resolver, share_others)).collect()),
             Output::Map(entries) => {
                 let entries = entries.iter().map(|(k, o)| ((*k).to_owned(), o.render(resolver, share_others)));
                 Value::Object(entries.collect::<Map<_, _>>())
             }
         }
+    }
+
+    /// The pictures of the tree, in its order, [`MAX_PICTURES`] at most.
+    pub(crate) fn pictures(&self) -> Vec<Picture> {
+        fn gather(output: &Output, into: &mut Vec<Picture>) {
+            match output {
+                Output::Picture(picture) if into.len() < MAX_PICTURES => into.push(picture.clone()),
+                Output::List(list) => list.iter().for_each(|o| gather(o, into)),
+                Output::Map(entries) => entries.iter().for_each(|(_, o)| gather(o, into)),
+                _ => {}
+            }
+        }
+        let mut pictures = Vec::new();
+        gather(self, &mut pictures);
+        pictures
     }
 }
 
@@ -161,6 +254,31 @@ pub(crate) mod tests {
         fn scrub(&self, text: &str) -> String {
             text.replace(&PROTECTED.to_string(), "hidden-000000ab")
         }
+    }
+
+    pub fn picture(name: &'static str, bytes: usize) -> Option<Picture> {
+        let thumbnail = Thumbnail {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4].into(),
+        };
+        Picture::new(name, (1024, 1024), vec![7; bytes], thumbnail)
+    }
+
+    #[test]
+    fn a_picture_is_named_in_the_text_and_gathered_beside_it() {
+        assert!(picture("front", 0).is_none());
+        assert!(picture("front", MAX_PICTURE_BYTES + 1).is_none());
+        let one = |name| Output::Picture(picture(name, MAX_PICTURE_BYTES).expect("fits"));
+        let tree = Output::Map(vec![("pictures", Output::List(vec![one("back"), one("front")]))]);
+        assert_eq!(
+            tree.render(&Rules, false),
+            json!({ "pictures": [{ "picture": "back", "width": 1024, "height": 1024 }, { "picture": "front", "width": 1024, "height": 1024 }] })
+        );
+        let names: Vec<_> = tree.pictures().iter().map(Picture::name).collect();
+        assert_eq!(names, ["back", "front"]);
+        assert_eq!(Output::List((0..9).map(|_| one("front")).collect()).pictures().len(), MAX_PICTURES);
+        assert!(!format!("{tree:?}").contains("7, 7"), "the pixels are never written out");
     }
 
     #[test]

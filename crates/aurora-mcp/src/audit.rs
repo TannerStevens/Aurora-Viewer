@@ -4,6 +4,7 @@
 
 use crate::Refusal;
 use crate::job::JobId;
+use crate::output::Picture;
 
 /// How a session ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +48,8 @@ pub enum Event {
     Sent {
         tool: String,
         body: String,
+        /// The pictures sent with it, in the order they were sent.
+        pictures: Vec<Picture>,
     },
     Refused {
         tool: String,

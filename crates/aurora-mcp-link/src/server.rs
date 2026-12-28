@@ -91,6 +91,7 @@ pub enum Event {
 struct Answered {
     request: u64,
     body: Value,
+    images: Vec<protocol::Image>,
     is_error: bool,
 }
 
@@ -188,11 +189,16 @@ impl Server {
         self.events.try_recv().ok()
     }
 
-    /// The answer to an [`Event::Call`]. It goes nowhere once its time is
-    /// over or its client gone.
-    pub fn answer(&self, request: u64, body: Value, is_error: bool) {
+    /// The answer to an [`Event::Call`], with the pictures it has. It goes
+    /// nowhere once its time is over or its client gone.
+    pub fn answer(&self, request: u64, body: Value, images: Vec<protocol::Image>, is_error: bool) {
         if let Some(current) = self.shared.current().as_ref() {
-            let _ = current.answers.send(Answered { request, body, is_error });
+            let _ = current.answers.send(Answered {
+                request,
+                body,
+                images,
+                is_error,
+            });
         }
     }
 
@@ -475,7 +481,7 @@ impl Client {
 
     fn answered(&mut self, answer: Answered) -> Option<String> {
         let waiting = self.waiting.remove(&answer.request)?;
-        let text = protocol::tool_result(&waiting.id, &answer.body, answer.is_error);
+        let text = protocol::tool_result(&waiting.id, &answer.body, &answer.images, answer.is_error);
         if text.len() > MAX_REPLY {
             log::warn!("agent link: an answer of {} bytes not sent", text.len());
             return Some(rpc::error(&waiting.id, &RpcError::internal("The answer is too large")));
@@ -494,7 +500,7 @@ impl Client {
             .filter_map(|request| self.give_up(request))
             .map(|waiting| {
                 let body = json!({ "message": "The viewer did not answer in time." });
-                protocol::tool_result(&waiting.id, &body, true)
+                protocol::tool_result(&waiting.id, &body, &[], true)
             })
             .collect()
     }

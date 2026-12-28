@@ -181,6 +181,7 @@ impl Test {
             providers: &mut self.providers,
             world: &mut self.world,
             around: &self.around,
+            look: &mut crate::mcp::look::Desk::default(),
             sends: &mut sends,
         };
         let result = act(&mut self.core, &mut viewer, now);

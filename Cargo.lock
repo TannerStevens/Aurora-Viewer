@@ -623,6 +623,7 @@ name = "aurora-mcp-link"
 version = "0.1.0"
 dependencies = [
  "aurora-json-rpc",
+ "base64 0.23.1",
  "getrandom 0.3.4",
  "hmac 0.13.0",
  "log",

@@ -303,7 +303,7 @@ pub(super) fn page(cx: &mut Cx) {
     cx.group(tr!("agent-link-title"), |cx| {
         cx.keywords("MCP AI IA Agent Link").toggle(
             tr!("agent-link-enable"),
-            tr!("agent-link-enable-scope"),
+            tr!("agent-link-enable-reach"),
             &field!(agent_link.enabled),
         );
     });

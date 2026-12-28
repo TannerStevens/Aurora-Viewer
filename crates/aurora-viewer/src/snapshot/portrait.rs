@@ -311,6 +311,12 @@ pub fn frame(j: &Joints, framing: Framing, angle: Angle, fov: f32) -> (Vec3, Vec
         Angle::ThreeQuarter => 35f32.to_radians(),
         Angle::Profile => 90f32.to_radians(),
     };
+    frame_turned(j, framing, turn, fov)
+}
+
+/// As [`frame`], from any side: `turn` radians around the avatar from its
+/// front, its own left at a quarter turn.
+pub fn frame_turned(j: &Joints, framing: Framing, turn: f32, fov: f32) -> (Vec3, Vec3) {
     let toward = Quat::from_rotation_z(j.facing + turn) * Vec3::X;
     let right = toward.cross(Vec3::Z).normalize_or_zero();
     let crown = j.skull.z + CROWN;

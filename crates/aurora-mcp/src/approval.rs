@@ -1,4 +1,4 @@
-//! What the user is asked before anything changes: made from what the viewer
+//! What the user is asked before anything changes or is shown: made from what the viewer
 //! understood of the call, never from words of the assistant. Where a value
 //! comes from the assistant (a tag, a search text), the request says so and
 //! quotes its start on one line: the user sees what they approve, and a
@@ -23,6 +23,8 @@ pub const QUOTE: usize = 40;
 /// How the user approves it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
+    /// Nothing changes: pictures leave this PC, named one by one.
+    Look,
     /// Changes on this PC: a list.
     Batch,
     /// Changes others see: a preview in the world.

@@ -67,6 +67,10 @@ pub struct Isolation {
     /// 360° snapshot's "Hide all avatars", LLFloater360Capture's
     /// RENDER_TYPE_AVATAR toggle).
     pub hide_avatars: bool,
+    /// This avatar alone on an empty background, whatever was chosen above:
+    /// for one frame, a picture for the user's assistant
+    /// (`app/agent_look.rs`). The photographer's choices are not touched.
+    alone: Option<Uuid>,
 }
 
 impl Default for Isolation {
@@ -80,6 +84,7 @@ impl Default for Isolation {
             open: false,
             version: 0,
             hide_avatars: false,
+            alone: None,
         }
     }
 }
@@ -87,7 +92,15 @@ impl Default for Isolation {
 impl Isolation {
     /// The choice decides what is drawn now.
     pub fn applied(&self) -> bool {
-        self.open && !self.picking && self.mode != Mode::Off
+        self.alone.is_some() || self.open && !self.picking && self.mode != Mode::Off
+    }
+
+    /// `avatar` alone from this frame on, or the choices back.
+    pub fn set_alone(&mut self, avatar: Option<Uuid>) {
+        if self.alone != avatar {
+            self.alone = avatar;
+            self.bump();
+        }
     }
 
     /// Something is left out now: the choice, or every avatar.
@@ -105,12 +118,15 @@ impl Isolation {
 
     /// The background is left empty now (and the photo keeps its alpha).
     pub fn empty_background(&self) -> bool {
-        self.applied() && self.transparent
+        self.alone.is_some() || self.applied() && self.transparent
     }
 
     /// Whether the avatar or linkset whose root is `root` is drawn;
     /// `avatar`: that root is an avatar.
     pub fn root_visible(&self, root: &Uuid, avatar: bool) -> bool {
+        if let Some(alone) = &self.alone {
+            return root == alone;
+        }
         if !self.applied() {
             return true;
         }
@@ -327,12 +343,14 @@ pub fn object_view(world: &crate::world::World, index: usize) -> View {
         return View::Drawn;
     };
     let avatar = world.objects.get(root_index).is_some_and(|o| o.is_avatar());
-    if iso.hide_avatars && avatar {
+    if iso.hide_avatars && avatar && iso.alone.is_none() {
         return View::Gone;
     }
     match (iso.root_visible(&root, avatar), avatar) {
         (true, _) => View::Drawn,
         (false, true) => View::Gone,
+        // (alone, it has a light of its own: no roof shades it)
+        (false, false) if iso.alone.is_some() => View::Gone,
         (false, false) => View::Unseen,
     }
 }
@@ -398,6 +416,36 @@ mod tests {
         assert_eq!(world.photo_isolation.version, version);
         assert_eq!(world.photo_isolation.chosen(), &[id(99)]);
         assert_eq!((world.agent.position, world.agent.yaw), (position, yaw));
+    }
+
+    #[test]
+    fn alone_for_a_frame_leaves_the_photographers_choices() {
+        let mut iso = opened();
+        iso.set_mode(Mode::Chosen);
+        iso.set_transparent(false);
+        iso.toggle(id(1));
+        iso.set_picking(true);
+        let before = iso.clone();
+        iso.set_alone(Some(id(9)));
+        assert!(iso.applied() && iso.empty_background());
+        assert!(iso.version != before.version, "the scene flags again");
+        assert!(iso.root_visible(&id(9), true) && !iso.root_visible(&id(1), false) && !iso.root_visible(&id(2), true));
+        let version = iso.version;
+        iso.set_alone(None);
+        assert!(iso.version != version && iso.version != before.version);
+        assert_eq!(
+            Isolation {
+                version: before.version,
+                ..iso
+            },
+            before
+        );
+        // and with nothing chosen at all
+        let mut closed = Isolation::default();
+        closed.set_alone(Some(id(9)));
+        assert!(closed.hides() && !closed.root_visible(&id(1), false));
+        closed.set_alone(None);
+        assert!(!closed.hides() && !closed.empty_background());
     }
 
     #[test]

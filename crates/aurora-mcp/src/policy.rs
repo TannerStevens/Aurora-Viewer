@@ -64,7 +64,7 @@ const PLAIN: Rule = Rule {
 };
 
 /// One row for each flag.
-const RULES: [Rule; 8] = [
+const RULES: [Rule; 9] = [
     Rule {
         flag: Flag::ExposesThirdParty,
         world_read: true,
@@ -113,6 +113,15 @@ const RULES: [Rule; 8] = [
     Rule {
         flag: Flag::CostsMoney,
         never: Some(Refusal::CostsMoney),
+        ..PLAIN
+    },
+    Rule {
+        flag: Flag::SendsImage,
+        // a request waits for an answer: with nobody there to read it, it is
+        // refused rather than left on the screen
+        attended: true,
+        // asked every time: `may_run_unasked` takes no such approval
+        approval: Some(Kind::Look),
         ..PLAIN
     },
 ];
@@ -260,6 +269,7 @@ mod tests {
                 Flag::VisibleToOthers,
                 Flag::ChangesOwnAvatar,
                 Flag::Irreversible,
+                Flag::SendsImage,
             ] {
                 assert_eq!(evaluate(&tool(&[flag]), &granted(), &facts), Err(Refusal::Away), "{flag:?}");
             }
@@ -273,6 +283,7 @@ mod tests {
         let approval = |flags: &[Flag]| evaluate(&tool(flags), &granted(), &FINE).expect("allowed").approval;
         assert_eq!(approval(&[]), None);
         assert_eq!(approval(&[Flag::ExposesThirdParty]), None);
+        assert_eq!(approval(&[Flag::SendsImage]), Some(Kind::Look));
         assert_eq!(approval(&[Flag::ReachesGrid]), Some(Kind::Batch));
         assert_eq!(approval(&[Flag::ChangesLocal]), Some(Kind::Batch));
         assert_eq!(approval(&[Flag::ChangesOwnAvatar, Flag::ReachesGrid]), Some(Kind::Batch));
@@ -301,6 +312,36 @@ mod tests {
             assert!(!may_run_unasked(&inventory(&[other]), &grants, Kind::Batch), "{other:?}");
         }
         assert!(!may_run_unasked(&own, &Grants::default(), Kind::Batch));
+    }
+
+    #[test]
+    fn a_picture_never_leaves_unasked() {
+        let mut grants = granted();
+        for choice in [
+            Choice::WorldRead,
+            Choice::TextsOfOthers,
+            Choice::FriendsAndPlaces,
+            Choice::SmallChanges,
+        ] {
+            grants.set(choice, true);
+        }
+        for scope in Scope::BUILT_IN {
+            let look = ToolSpec {
+                scope,
+                ..tool(&[Flag::SendsImage])
+            };
+            let verdict = evaluate(&look, &grants, &FINE).expect("allowed");
+            assert_eq!(verdict.approval, Some(Kind::Look), "{scope:?}");
+            for kind in [Kind::Look, Kind::Batch, Kind::Plan] {
+                assert!(!may_run_unasked(&look, &grants, kind), "{scope:?} {kind:?}");
+            }
+        }
+        // nor does the approval of a picture open anything else
+        let own = ToolSpec {
+            scope: Scope::INVENTORY,
+            ..tool(&[Flag::ReachesGrid])
+        };
+        assert!(!may_run_unasked(&own, &grants, Kind::Look));
     }
 
     #[test]

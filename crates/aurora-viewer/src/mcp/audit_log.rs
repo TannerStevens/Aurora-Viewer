@@ -2,6 +2,8 @@
 //! that was sent to it, every answer of the user (`aurora_mcp::audit`). One
 //! folder for each account, readable by the user only, one JSON line for
 //! each record. It is kept 30 days and 20 MB, and the user can delete it.
+//! A picture that was sent is a file beside the line that names it: it counts
+//! in the 20 MB, and goes with the file that holds the line.
 //!
 //! Beside it, what was used of the limits of the day: connecting again, or
 //! starting the viewer again, gives nothing back.
@@ -12,7 +14,9 @@ use aurora_json_rpc::private_files::{create_user_only, create_user_only_dir};
 use aurora_mcp::Now;
 use aurora_mcp::audit::{Answer, End, Event, Record};
 use aurora_mcp::budget::{Daily, Limits};
+use aurora_mcp::output::Picture;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -26,7 +30,7 @@ const PART_BYTES: u64 = 2 * 1024 * 1024;
 const DAILY: &str = "daily.json";
 
 enum Order {
-    Write { day: u64, line: String },
+    Write { day: u64, line: Value, pictures: Vec<Picture> },
     Daily(Daily),
     Clear,
 }
@@ -75,7 +79,11 @@ impl AuditLog {
     pub fn write(&self, record: &Record) {
         self.order(Order::Write {
             day: record.unix / 86_400,
-            line: line(record).to_string(),
+            line: line(record),
+            pictures: match &record.event {
+                Event::Sent { pictures, .. } => pictures.clone(),
+                _ => Vec::new(),
+            },
         });
     }
 
@@ -86,7 +94,7 @@ impl AuditLog {
         }
     }
 
-    /// Deletes every record. What was used of the day stays.
+    /// Deletes every record, with its pictures. What was used of the day stays.
     pub fn clear(&self) {
         self.order(Order::Clear);
     }
@@ -102,7 +110,8 @@ impl Drop for AuditLog {
     }
 }
 
-/// A record as the file has it.
+/// A record as the file has it; the names of its pictures are added once
+/// they are written ([`Files::write`]).
 fn line(record: &Record) -> Value {
     // a body is JSON already: kept readable, not quoted inside a text
     let tree = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_else(|_| json!(text));
@@ -111,7 +120,7 @@ fn line(record: &Record) -> Value {
         Event::Accepted => json!({ "event": "accepted" }),
         Event::Choice { name, on } => json!({ "event": "choice", "name": name, "on": on }),
         Event::Called { tool, arguments } => json!({ "event": "called", "tool": tool, "arguments": tree(arguments) }),
-        Event::Sent { tool, body } => json!({ "event": "sent", "tool": tool, "body": tree(body) }),
+        Event::Sent { tool, body, .. } => json!({ "event": "sent", "tool": tool, "body": tree(body) }),
         Event::Refused { tool, why } => json!({ "event": "refused", "tool": tool, "why": why.code() }),
         Event::Asked { job, tool, count } => json!({ "event": "asked", "job": job.to_string(), "tool": tool, "count": count }),
         Event::Unasked { job, tool, count } => json!({ "event": "unasked", "job": job.to_string(), "tool": tool, "count": count }),
@@ -176,28 +185,45 @@ struct Files {
 
 struct Part {
     day: u64,
+    number: u32,
     file: fs::File,
+    /// With those of its pictures.
     bytes: u64,
+    pictures: u32,
 }
 
 fn part_name(day: u64, part: u32) -> String {
     format!("{day:06}-{part:03}.jsonl")
 }
 
-/// The day and the number of a file of the log; None for another file.
+/// The file of a picture named by a line of the part.
+fn picture_name(day: u64, part: u32, picture: u32) -> String {
+    format!("{day:06}-{part:03}-{picture:03}.jpg")
+}
+
+/// The day and the number of the part a file belongs to, the lines or a
+/// picture; None for another file.
 fn part_of(name: &str) -> Option<(u64, u32)> {
-    let (day, part) = name.strip_suffix(".jsonl")?.split_once('-')?;
+    let name = match name.strip_suffix(".jpg") {
+        Some(picture) => {
+            let (part, number) = picture.rsplit_once('-')?;
+            number.parse::<u32>().ok()?;
+            part
+        }
+        None => name.strip_suffix(".jsonl")?,
+    };
+    let (day, part) = name.split_once('-')?;
     Some((day.parse().ok()?, part.parse().ok()?))
 }
 
-/// Which files go, the oldest first: those past their days, then as many as
-/// it takes to leave room for one more part.
-fn too_much(mut parts: Vec<((u64, u32), u64)>, today: u64) -> Vec<(u64, u32)> {
+/// Which parts go, the oldest first: those past their days, then as many as
+/// it takes to leave `room` bytes for one more.
+fn too_much(mut parts: Vec<((u64, u32), u64)>, today: u64, room: u64) -> Vec<(u64, u32)> {
     parts.sort_unstable();
     let mut total: u64 = parts.iter().map(|(_, bytes)| bytes).sum();
     let mut gone = Vec::new();
     for (part, bytes) in parts {
-        if part.0 + DAYS <= today || total + PART_BYTES > MAX_BYTES {
+        if part.0 + DAYS <= today || total + room > MAX_BYTES {
             total -= bytes;
             gone.push(part);
         }
@@ -207,10 +233,10 @@ fn too_much(mut parts: Vec<((u64, u32), u64)>, today: u64) -> Vec<(u64, u32)> {
 
 impl Files {
     fn run(mut self, todo: &mpsc::Receiver<Order>, today: u64) {
-        self.tidy(today);
+        self.tidy(today, PART_BYTES);
         while let Ok(order) = todo.recv() {
             let done = match order {
-                Order::Write { day, line } => self.write(day, &line),
+                Order::Write { day, line, pictures } => self.write(day, line, &pictures),
                 Order::Daily(daily) => self.write_daily(daily),
                 Order::Clear => {
                     self.current = None;
@@ -223,20 +249,33 @@ impl Files {
         }
     }
 
+    /// The files of the log, each with the part it belongs to.
+    fn files(&self) -> impl Iterator<Item = ((u64, u32), fs::DirEntry)> {
+        let files = fs::read_dir(&self.folder).into_iter().flatten().flatten();
+        files.filter_map(|file| Some((part_of(file.file_name().to_str()?)?, file)))
+    }
+
+    /// The parts, with the bytes of their lines and pictures.
     fn parts(&self) -> Vec<((u64, u32), u64)> {
-        let Ok(files) = fs::read_dir(&self.folder) else { return Vec::new() };
-        files
-            .flatten()
-            .filter_map(|file| Some((part_of(file.file_name().to_str()?)?, file.metadata().ok()?.len())))
-            .collect()
+        let mut parts = BTreeMap::new();
+        for (part, file) in self.files() {
+            *parts.entry(part).or_default() += file.metadata().map_or(0, |data| data.len());
+        }
+        parts.into_iter().collect()
     }
 
-    fn remove(&self, (day, part): (u64, u32)) -> io::Result<()> {
-        fs::remove_file(self.folder.join(part_name(day, part)))
+    /// Deletes a part whole: its lines, its pictures.
+    fn remove(&self, part: (u64, u32)) -> io::Result<()> {
+        let mut done = Ok(());
+        for (_, file) in self.files().filter(|(of, _)| *of == part) {
+            // (one that cannot go does not keep the others)
+            done = fs::remove_file(file.path()).and(done);
+        }
+        done
     }
 
-    fn tidy(&self, today: u64) {
-        for part in too_much(self.parts(), today) {
+    fn tidy(&self, today: u64, room: u64) {
+        for part in too_much(self.parts(), today, room) {
             if let Err(e) = self.remove(part) {
                 log::warn!("agent link: an old log could not be deleted: {e}");
             }
@@ -252,25 +291,51 @@ impl Files {
         Ok(())
     }
 
-    fn write(&mut self, day: u64, line: &str) -> io::Result<()> {
-        let length = line.len() as u64 + 1;
+    fn write(&mut self, day: u64, mut line: Value, pictures: &[Picture]) -> io::Result<()> {
+        let files: u64 = pictures.iter().map(|p| p.jpeg().len() as u64).sum();
+        let length = line.to_string().len() as u64 + 1 + files;
         let full = |part: &Part| part.day != day || part.bytes + length > PART_BYTES;
         if self.current.as_ref().is_none_or(full) {
             self.current = None;
             self.make_folder()?;
-            self.tidy(day);
+            self.tidy(day, length.max(PART_BYTES));
             let next = self
                 .parts()
                 .iter()
                 .filter(|((d, _), _)| *d == day)
                 .map(|((_, part), _)| part + 1)
                 .max();
-            let file = create_user_only(&self.folder.join(part_name(day, next.unwrap_or(0))))?;
-            self.current = Some(Part { day, file, bytes: 0 });
+            let number = next.unwrap_or(0);
+            let file = create_user_only(&self.folder.join(part_name(day, number)))?;
+            self.current = Some(Part {
+                day,
+                number,
+                file,
+                bytes: 0,
+                pictures: 0,
+            });
         }
         if let Some(part) = &mut self.current {
-            part.file.write_all(format!("{line}\n").as_bytes())?;
-            part.bytes += length;
+            if !pictures.is_empty() {
+                let mut names = Vec::new();
+                for picture in pictures {
+                    let name = picture_name(day, part.number, part.pictures);
+                    part.pictures += 1;
+                    let written = create_user_only(&self.folder.join(&name)).and_then(|mut file| file.write_all(picture.jpeg()));
+                    names.push(match written {
+                        Ok(()) => json!(name),
+                        // the line is still written: it says one was sent
+                        Err(e) => {
+                            log::warn!("agent link: a picture sent could not be kept: {e}");
+                            Value::Null
+                        }
+                    });
+                }
+                line["pictures"] = Value::Array(names);
+            }
+            let line = format!("{line}\n");
+            part.file.write_all(line.as_bytes())?;
+            part.bytes += line.len() as u64 + files;
         }
         Ok(())
     }
@@ -312,8 +377,83 @@ mod tests {
             event: Event::Sent {
                 tool: "a_tool".into(),
                 body: json!({ "result": { "name": "one\ntwo" } }).to_string(),
+                pictures: Vec::new(),
             },
         }
+    }
+
+    fn with_pictures(unix: u64, count: usize, bytes: usize) -> Record {
+        let thumbnail = aurora_mcp::output::Thumbnail {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4].into(),
+        };
+        let one = || Picture::new("front", (8, 8), vec![9; bytes], thumbnail.clone()).expect("fits");
+        Record {
+            unix,
+            event: Event::Sent {
+                tool: "a_tool".into(),
+                body: "{}".into(),
+                pictures: (0..count).map(|_| one()).collect(),
+            },
+        }
+    }
+
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .expect("the folder")
+            .flatten()
+            .map(|file| file.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_picture_is_a_file_the_line_names() {
+        let temp = Temp::new();
+        let (log, _) = AuditLog::open(temp.0.clone(), &Limits::default(), at(0));
+        log.write(&with_pictures(1, 2, 10));
+        log.write(&with_pictures(2, 1, 10));
+        drop(log);
+        assert_eq!(
+            names(&temp.0),
+            ["000000-000-000.jpg", "000000-000-001.jpg", "000000-000-002.jpg", "000000-000.jsonl"]
+        );
+        let text = fs::read_to_string(temp.0.join(part_name(0, 0))).expect("the log");
+        let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).expect("JSON")).collect();
+        assert_eq!(lines[0]["pictures"], json!(["000000-000-000.jpg", "000000-000-001.jpg"]));
+        assert_eq!(lines[1]["pictures"], json!(["000000-000-002.jpg"]));
+        assert_eq!(fs::read(temp.0.join("000000-000-002.jpg")).expect("the picture"), [9; 10]);
+        // deleting the log deletes them, and nothing else of the folder
+        fs::write(temp.0.join("other.jpg"), "x").expect("file");
+        let (log, _) = AuditLog::open(temp.0.clone(), &Limits::default(), at(0));
+        log.clear();
+        drop(log);
+        assert_eq!(names(&temp.0), ["other.jpg"]);
+    }
+
+    #[test]
+    fn pictures_count_in_the_size_of_the_log() {
+        let temp = Temp::new();
+        let (log, _) = AuditLog::open(temp.0.clone(), &Limits::default(), at(0));
+        // 3 MB each: a part of its own
+        for n in 0..12 {
+            log.write(&with_pictures(n, 5, 600 * 1024));
+        }
+        drop(log);
+        let files = Files {
+            folder: temp.0.clone(),
+            current: None,
+        };
+        let parts = files.parts();
+        let total: u64 = parts.iter().map(|(_, bytes)| bytes).sum();
+        assert!((MAX_BYTES / 2..=MAX_BYTES).contains(&total), "{total}");
+        assert_eq!(parts.last().map(|(part, _)| *part), Some((0, 11)), "the newest stay");
+        assert!(parts.iter().all(|(_, bytes)| *bytes > 5 * 600 * 1024), "each whole");
+        // and go whole, once old
+        files.tidy(DAYS, PART_BYTES);
+        assert!(names(&temp.0).is_empty());
     }
 
     #[test]
@@ -354,12 +494,19 @@ mod tests {
     #[test]
     fn old_files_and_too_many_bytes_go() {
         let mb = 1024 * 1024;
-        assert_eq!(too_much(vec![((10, 0), 5), ((11, 0), 5)], 40), [(10, 0)]);
+        assert_eq!(too_much(vec![((10, 0), 5), ((11, 0), 5)], 40, PART_BYTES), [(10, 0)]);
         let parts = (0..12).map(|n| ((50, n), 2 * mb)).collect();
-        assert_eq!(too_much(parts, 50), [(50, 0), (50, 1), (50, 2)], "room for one more part");
-        assert!(too_much(Vec::new(), 50).is_empty());
+        assert_eq!(
+            too_much(parts, 50, PART_BYTES),
+            [(50, 0), (50, 1), (50, 2)],
+            "room for one more part"
+        );
+        assert!(too_much(Vec::new(), 50, PART_BYTES).is_empty());
         assert_eq!(part_of(&part_name(20_000, 12)), Some((20_000, 12)));
-        assert_eq!(part_of("daily.json"), None);
+        assert_eq!(part_of(&picture_name(20_000, 12, 3)), Some((20_000, 12)));
+        for other in ["daily.json", "x.jpg", "000001-000.jpg", "a-b-c.jpg"] {
+            assert_eq!(part_of(other), None, "{other}");
+        }
     }
 
     #[test]

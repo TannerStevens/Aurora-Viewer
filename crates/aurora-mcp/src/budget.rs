@@ -67,6 +67,8 @@ pub struct Limits {
     pub chunks_per_second: f64,
     pub lookups_per_second: f64,
     pub lookups_per_day: u32,
+    /// Requests for pictures, whatever the number of pictures in one.
+    pub looks_per_second: f64,
 }
 
 impl Default for Limits {
@@ -79,6 +81,7 @@ impl Default for Limits {
             chunks_per_second: 1.0,
             lookups_per_second: 8.0,
             lookups_per_day: 2000,
+            looks_per_second: 0.1,
         }
     }
 }

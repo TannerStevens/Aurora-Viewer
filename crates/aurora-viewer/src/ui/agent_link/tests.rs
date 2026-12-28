@@ -212,6 +212,70 @@ fn the_request_says_what_is_left_out() {
     assert!(Screen::at(&output, tr!("agent-link-small-changes")).is_none());
 }
 
+#[test]
+fn a_look_names_its_angles_and_shows_what_was_sent() {
+    let picture = |name| {
+        let thumbnail = Thumbnail {
+            width: 2,
+            height: 2,
+            rgba: vec![128; 16].into(),
+        };
+        Picture::new(name, (2, 2), vec![1], thumbnail).expect("a picture")
+    };
+    let sent = |unix, names: &[&'static str]| {
+        Row::from(&Record {
+            unix,
+            event: Event::Sent {
+                tool: "look_at_me".into(),
+                body: "{}".into(),
+                pictures: names.iter().map(|name| picture(name)).collect(),
+            },
+        })
+    };
+    let mut activity = VecDeque::from([sent(2, &["left"]), sent(1, &["front", "back"])]);
+    let angle = |name| Line {
+        label: "angle",
+        value: Shown::Label(name),
+    };
+    let prompt = Prompt {
+        tool: "look_at_me",
+        kind: Kind::Look,
+        irreversible: false,
+        count: 2,
+        given: None,
+        lines: vec![angle("right"), angle("face")],
+        query: Vec::new(),
+        samples: Vec::new(),
+        also: Vec::new(),
+        ids: None,
+    };
+    let view = View {
+        prompt: Some((job(), &prompt)),
+        ..accepted_view(&activity)
+    };
+    let mut screen = Screen::new();
+    screen.frame(&view, 0.0, vec![]);
+    let (_, output) = screen.frame(&view, 1.0, vec![]);
+    for text in [
+        tr!("agent-link-look"),
+        tr!("agent-link-look-count", count = 2).as_str(),
+        tr!("agent-link-value-right"),
+        tr!("agent-link-value-face"),
+        // the ones sent, in the activity
+        tr!("agent-link-value-left"),
+        tr!("agent-link-value-front"),
+        tr!("agent-link-value-back"),
+    ] {
+        assert!(Screen::at(&output, text).is_some(), "{text}");
+    }
+    let approve = Screen::at(&output, tr!("agent-link-approve")).expect("the button is drawn");
+    assert_eq!(screen.click(&view, approve), Some(Action::Answer(job(), true)));
+    // the oldest pictures leave the window, their rows stay
+    keep_newest_pictures(&mut activity, 2);
+    let left: Vec<usize> = activity.iter().map(|row| row.pictures.len()).collect();
+    assert_eq!(left, [1, 1]);
+}
+
 fn accepted_view(activity: &VecDeque<Row>) -> View<'_> {
     View {
         session: Some(SessionView {

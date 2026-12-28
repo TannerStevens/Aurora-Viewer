@@ -1663,6 +1663,17 @@ impl Renderer {
         self.snapshot_dropped = self.snapshot_sent;
     }
 
+    /// The frame of a photo is still on the GPU: the frames until its answer
+    /// are the window's.
+    pub fn snapshot_in_flight(&self) -> bool {
+        self.snapshot_sent
+    }
+
+    /// Clicks wait to be looked for in the next frame.
+    pub fn picks_waiting(&self) -> bool {
+        !self.pick_requests.is_empty()
+    }
+
     /// Apply quality settings: pipelines and targets are rebuilt by the
     /// backend with the next frame, only when needed. The lamps' quality
     /// `AURORA_RT_LAMPS` forces is applied here, so that the settings the

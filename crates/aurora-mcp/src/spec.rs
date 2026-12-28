@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 /// A property of a tool that matters to the rules (`policy::RULES`). Closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
+#[repr(u16)]
 pub enum Flag {
     /// Its output may hold other residents' data.
     ExposesThirdParty,
@@ -29,10 +29,14 @@ pub enum Flag {
     RunsScripts,
     /// Would cost money: always refused, declared so that it is said.
     CostsMoney,
+    /// Its answer holds pictures drawn by the viewer. It changes nothing, yet
+    /// the user is asked every time: nothing they choose for the session
+    /// stands for it.
+    SendsImage,
 }
 
 impl Flag {
-    pub const ALL: [Flag; 8] = [
+    pub const ALL: [Flag; 9] = [
         Flag::ExposesThirdParty,
         Flag::ChangesLocal,
         Flag::ReachesGrid,
@@ -41,12 +45,13 @@ impl Flag {
         Flag::Irreversible,
         Flag::RunsScripts,
         Flag::CostsMoney,
+        Flag::SendsImage,
     ];
 }
 
 /// A set of [`Flag`]s.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Flags(u8);
+pub struct Flags(u16);
 
 impl Flags {
     pub const NONE: Flags = Flags(0);
@@ -55,14 +60,14 @@ impl Flags {
         let mut bits = 0;
         let mut i = 0;
         while i < flags.len() {
-            bits |= 1 << flags[i] as u8;
+            bits |= 1 << flags[i] as u16;
             i += 1;
         }
         Flags(bits)
     }
 
     pub const fn has(self, flag: Flag) -> bool {
-        self.0 & (1 << flag as u8) != 0
+        self.0 & (1 << flag as u16) != 0
     }
 
     /// Whether the tool changes something, here or in the world.
@@ -169,6 +174,9 @@ pub enum SpecError {
     ClippedWrite,
     /// Others see it, without a land rule.
     VisibleWithoutLand,
+    /// Sends a picture and changes something: the request would say one of
+    /// the two.
+    ImageAndChange,
 }
 
 impl ToolSpec {
@@ -217,6 +225,9 @@ impl ToolSpec {
         }
         if self.flags.writes() && self.coverage() == Some(Coverage::Clip) {
             return Err(SpecError::ClippedWrite);
+        }
+        if has(Flag::SendsImage) && self.flags.writes() {
+            return Err(SpecError::ImageAndChange);
         }
         Ok(())
     }
@@ -321,6 +332,7 @@ mod tests {
         assert!(Flags::of(&[Flag::ChangesLocal]).writes());
         assert!(Flags::of(&[Flag::VisibleToOthers]).writes());
         assert!(Flags::of(&[Flag::ChangesOwnAvatar]).writes());
+        assert!(!Flags::of(&[Flag::SendsImage]).writes(), "a picture changes nothing");
         for flag in Flag::ALL {
             let seen = matches!(flag, Flag::VisibleToOthers | Flag::ChangesOwnAvatar);
             assert_eq!(Flags::of(&[flag]).seen(), seen, "{flag:?}");
@@ -343,6 +355,10 @@ mod tests {
         assert_eq!(tool(&[Irreversible], &[]).check(), Err(SpecError::IrreversibleRead));
         assert_eq!(tool(&[ExposesThirdParty], &[]).check(), Err(SpecError::ThirdPartyWithoutLand));
         assert_eq!(tool(&[ExposesThirdParty], CLIP).check(), Ok(()));
+        assert_eq!(tool(&[SendsImage], &[]).check(), Ok(()));
+        for change in [ChangesLocal, ReachesGrid] {
+            assert_eq!(tool(&[SendsImage, change], &[]).check(), Err(SpecError::ImageAndChange));
+        }
     }
 
     #[test]

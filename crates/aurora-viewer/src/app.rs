@@ -303,6 +303,7 @@ mod parcel_music;
 mod photo_gaze;
 pub(crate) use gpu_stall::withdraw_all as withdraw_gpu_notices;
 pub(crate) use mcp::Origin;
+mod agent_look;
 mod autotune;
 mod avatar_align;
 mod debug_settings;
@@ -1579,6 +1580,7 @@ pub struct App {
     agent_link_ui: ui::agent_link::AgentLinkUi,
     mcp_updated: Option<Instant>,
     agent_link_demo: Option<std::sync::mpsc::Receiver<aurora_mcp_link::demo_client::Seen>>,
+    agent_look: agent_look::AgentLook,
     task_transfer: std::collections::VecDeque<ui::inventory::task_drop::PendingTransfer>,
     /// "Copy to inventory" of objects' contents (app/contents_copy.rs).
     contents_copies: contents_copy::ContentsCopies,
@@ -3019,6 +3021,7 @@ impl App {
             agent_link_ui: Default::default(),
             mcp_updated: None,
             agent_link_demo: None,
+            agent_look: Default::default(),
             task_transfer: Default::default(),
             contents_copies: Default::default(),
             world_edits: Default::default(),
@@ -13316,7 +13319,12 @@ impl App {
         self.director_pointer(&gfx.window);
         self.photo_isolate_frame(&mut gfx.renderer);
         self.studio_frame(&mut gfx.renderer, dt);
+        let minimized = self.window_hidden.minimized(&gfx.window).unwrap_or(false);
+        self.agent_look_frame(&mut gfx.renderer, minimized);
         let photo = self.photo_frame(&mut gfx.renderer);
+        self.agent_look_carry(photo.is_some(), &mut gfx.renderer);
+        // (a picture for the assistant, in a view of its own)
+        let agent_look = self.agent_look.view();
         let window_aspect = w as f32 / h.max(1) as f32;
         let aspect = photo.as_ref().map_or(window_aspect, |f| f.aspect);
         let photo_tile = photo.as_ref().map_or(glam::Mat4::IDENTITY, |f| f.tile);
@@ -13723,7 +13731,7 @@ impl App {
             self.release_cursor(false);
             gfx.renderer.cut_motion_history();
         }
-        let studio_view = self.studio_view(aspect);
+        let studio_view = agent_look.or_else(|| self.studio_view(aspect));
         // (both follow `view` when the late camera update rebuilds it, below)
         let mut render_eye = studio_view.map_or(self.camera.position, |v| v.eye);
         let mut render_fov = if studio_view.is_some() && self.studio_photo_session.is_none() {
@@ -13839,6 +13847,7 @@ impl App {
             }
             let debug_alpha = match self.settings.debug {
                 d if d.show_alpha
+                    && agent_look.is_none()
                     && !self.world.rlva.has("viewtransparent")
                     && !self.world.rlva.has("edit")
                     && !self.world.rlva.has("showloc") =>
@@ -13848,7 +13857,8 @@ impl App {
                 _ => None,
             };
             self.scene.set_debug_alpha(&mut self.world, debug_alpha);
-            self.scene.set_pass_view(&mut self.world, self.settings.debug.pass_view);
+            self.scene
+                .set_pass_view(&mut self.world, self.settings.debug.pass_view && agent_look.is_none());
             // finished jobs only leave cheap work to the main thread (their
             // data is staged for the GPU by the jobs): a short budget is
             // enough, and keeps a burst of results from stretching a frame
@@ -14066,15 +14076,18 @@ impl App {
             // also update locally every hover, independently of sendUpdates' 10 Hz throttle. Doing
             // this in UI preparation let an older simulator echo reach the GPU
             // for one frame, before the manipulator restored the current size.
-            self.build.cam = crate::build::geom::Cam::for_world(
-                render_eye,
-                studio_view.map_or(self.camera.target, |v| v.target),
-                view,
-                proj,
-                render_fov,
-                [w as f32, h as f32],
-                self.egui_ctx.pixels_per_point(),
-            );
+            // (a drag goes on in the window's own view, not in the picture's)
+            if agent_look.is_none() {
+                self.build.cam = crate::build::geom::Cam::for_world(
+                    render_eye,
+                    studio_view.map_or(self.camera.target, |v| v.target),
+                    view,
+                    proj,
+                    render_fov,
+                    [w as f32, h as f32],
+                    self.egui_ctx.pixels_per_point(),
+                );
+            }
             if self.build.tool == crate::build::Tool::Edit
                 && self.build.hud_selected(&self.world)
                 && let Some(view) = drag_view
@@ -14129,7 +14142,8 @@ impl App {
                 || self.director_playing()
                 || self.director_filming()
                 || self.interface.ui_off
-                || self.inventory_images.photo_pending();
+                || self.inventory_images.photo_pending()
+                || agent_look.is_some();
             // (and LiveMesh's Fit lab clipping map)
             if bare {
                 self.scene.fit_clip = None;
@@ -14281,7 +14295,11 @@ impl App {
                     self.egui_ctx.pixels_per_point(),
                 );
             }
-            self.scene.update_beacons(&mut self.world, &self.settings.beacons, &cull);
+            let beacons = crate::world::beacons::Beacons {
+                highlights: self.settings.beacons.highlights && agent_look.is_none(),
+                ..self.settings.beacons
+            };
+            self.scene.update_beacons(&mut self.world, &beacons, &cull);
             if studio_view.is_some() {
                 self.scene.fov_y = render_fov;
             }
@@ -14856,7 +14874,9 @@ impl App {
                 &sky_frame,
                 crate::world::env::colored_ambient_now(self.settings.colored_sky_ambient),
             );
-        if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
+        if let Some(view) = &agent_look {
+            env = Self::agent_look_light(view);
+        } else if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
             env = Environment::from_eep(
                 &crate::world::eep::SkyFrame::with_sun(
                     glam::Quat::from_rotation_z(self.avatar_studio.yaw) * Vec3::new(0.3, -0.4, 0.86).normalize(),
@@ -14866,7 +14886,7 @@ impl App {
                 64.0,
             );
         }
-        if let Some(sun) = self.demo.then(crate::demo::sun_override).flatten() {
+        if let Some(sun) = self.demo.then(crate::demo::sun_override).flatten().filter(|_| agent_look.is_none()) {
             env.sun_dir = sun;
         }
         self.options_ui.sky_tone_mapped = !env.sky.no_post;
@@ -15483,7 +15503,9 @@ impl App {
         };
         // the Director's fades and titles, drawn into the picture
         fp.rlva_overlays.extend(self.director_finish_overlays((w, h)));
-        if let Some(view) = studio_view {
+        if agent_look.is_some() {
+            self.agent_look_render(&mut fp);
+        } else if let Some(view) = studio_view {
             self.studio_render(&mut gfx.renderer, &mut fp, view);
         } else {
             // the lightning, lighting the world (not the avatar studio's
@@ -15940,6 +15962,12 @@ impl App {
             ui::chat::shortcuts::publish(ui.ctx(), &self.settings.keybinds);
             ui::inventory::publish_shortcuts(ui.ctx(), &self.settings.keybinds);
             let t = Instant::now();
+            // (the marks on the world follow the window's own view)
+            let vp = if agent_look.is_some() {
+                self.camera.proj(window_aspect) * self.camera.view()
+            } else {
+                vp
+            };
             let projector = ui::hud::Projector::for_ui(ui.ctx(), vp, [w as f32, h as f32]);
             // A discarded pass (`request_discard`) is followed by one that
             // gets no input events: what the first pass clicked must survive
@@ -16584,6 +16612,7 @@ impl App {
         self.photo_gpu_time(&stats);
         self.capture_360_drawn(&mut gfx.renderer);
         self.photo_drawn(&mut gfx.renderer);
+        self.agent_look_restore();
         self.last_render = stats;
         self.busy_pause_frame(gfx.renderer.vr_engaged());
         self.gaming_mode_frame(gfx.renderer.vr_engaged());

@@ -10,10 +10,11 @@
 use crate::theme::Palette;
 use crate::ui::widgets::{self, ActionKind, Floater};
 use aurora_i18n::tr;
-use aurora_mcp::approval::{Also, Consequence, Line, Prompt, Shown};
+use aurora_mcp::approval::{Also, Consequence, Kind, Line, Prompt, Shown};
 use aurora_mcp::audit::{Answer, End, Event, Record};
 use aurora_mcp::budget::SOFT_CAP;
 use aurora_mcp::job::JobId;
+use aurora_mcp::output::{Picture, Thumbnail};
 use aurora_mcp::session::Choice;
 use egui::{RichText, Vec2};
 use std::collections::VecDeque;
@@ -26,14 +27,58 @@ pub const ICON: &str = "robot";
 /// How long a request is on screen before it can be accepted.
 const SETTLE: Duration = Duration::from_millis(700);
 const BUTTON: Vec2 = Vec2::new(0.0, 26.0);
+/// The side of a picture in the activity: five are in a row.
+const PICTURE: f32 = 72.0;
 
 /// One line of the activity.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Row {
     unix: u64,
     icon: &'static str,
     text: String,
     refused: bool,
+    /// What the assistant was shown, the same pixels, smaller.
+    pictures: Vec<Seen>,
+}
+
+/// A picture sent to the assistant.
+struct Seen {
+    name: &'static str,
+    thumbnail: Thumbnail,
+    /// Made the first time it is on screen.
+    texture: std::cell::OnceCell<egui::TextureHandle>,
+}
+
+impl From<&Picture> for Seen {
+    fn from(picture: &Picture) -> Seen {
+        Seen {
+            name: picture.name(),
+            thumbnail: picture.thumbnail().clone(),
+            texture: std::cell::OnceCell::new(),
+        }
+    }
+}
+
+impl PartialEq for Seen {
+    fn eq(&self, other: &Seen) -> bool {
+        self.name == other.name && self.thumbnail == other.thumbnail
+    }
+}
+
+impl std::fmt::Debug for Seen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Seen({})", self.name)
+    }
+}
+
+/// The newest `most` pictures stay in the activity, whose newest row is the
+/// first.
+pub fn keep_newest_pictures(activity: &mut VecDeque<Row>, most: usize) {
+    let mut left = most;
+    for row in activity {
+        row.pictures.truncate(left);
+        left -= row.pictures.len();
+    }
 }
 
 impl From<&Record> for Row {
@@ -51,7 +96,7 @@ impl From<&Record> for Row {
                 ("adjustments-horizontal-filled", text, false)
             }
             Event::Called { tool, .. } => ("arrow-right", tr!("agent-link-log-called", tool = tool.clone()), false),
-            Event::Sent { tool, body } => {
+            Event::Sent { tool, body, .. } => {
                 let size = (body.len() as f64 / 1024.0).max(0.1);
                 (
                     "arrow-left",
@@ -62,16 +107,16 @@ impl From<&Record> for Row {
             Event::Refused { tool, why } => ("ban", tr!("agent-link-log-refused", tool = tool.clone(), reason = why.code()), true),
             Event::Asked { tool, count, .. } => (
                 "help-circle-filled",
-                tr!("agent-link-log-asked", tool = *tool, count = *count as i64),
+                tr!("agent-link-log-request", tool = *tool, count = *count as i64),
                 false,
             ),
             Event::Unasked { tool, count, .. } => ("check", tr!("agent-link-log-unasked", tool = *tool, count = *count as i64), false),
             Event::Answered { answer, .. } => match answer {
-                Answer::Approved => ("check", tr!("agent-link-log-approved").to_owned(), false),
-                Answer::Declined => ("x", tr!("agent-link-log-declined").to_owned(), true),
-                Answer::Expired => ("clock-filled", tr!("agent-link-log-expired").to_owned(), true),
+                Answer::Approved => ("check", tr!("agent-link-log-request-approved").to_owned(), false),
+                Answer::Declined => ("x", tr!("agent-link-log-request-declined").to_owned(), true),
+                Answer::Expired => ("clock-filled", tr!("agent-link-log-request-expired").to_owned(), true),
             },
-            Event::JobEnded { state, .. } => ("circle-check-filled", tr!("agent-link-log-job", state = *state), false),
+            Event::JobEnded { state, .. } => ("circle-check-filled", tr!("agent-link-log-request-ended", state = *state), false),
             Event::Undone { left: 0, .. } => ("arrow-back-up", tr!("agent-link-log-put-back").to_owned(), false),
             Event::Undone { left, .. } => (
                 "arrow-back-up",
@@ -88,11 +133,16 @@ impl From<&Record> for Row {
                 ("unlink", text.to_owned(), false)
             }
         };
+        let pictures = match &record.event {
+            Event::Sent { pictures, .. } => pictures.iter().map(Seen::from).collect(),
+            _ => Vec::new(),
+        };
         Row {
             unix: record.unix,
             icon,
             text,
             refused,
+            pictures,
         }
     }
 }
@@ -120,12 +170,21 @@ pub struct SessionView<'a> {
     pub small_changes_left: u32,
 }
 
+/// The work that runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub done: u32,
+    pub total: u32,
+    pub waits: bool,
+    /// Pictures are taken; else a change is made.
+    pub pictures: bool,
+}
+
 pub struct View<'a> {
     pub listening: bool,
     pub session: Option<SessionView<'a>>,
     pub prompt: Option<(JobId, &'a Prompt)>,
-    /// The change that runs: done, in all, and whether it waits.
-    pub running: Option<(u32, u32, bool)>,
+    pub running: Option<Progress>,
     /// The things Undo would put back, at most.
     pub undo: Option<u32>,
     /// The name of one of the user's own things.
@@ -235,7 +294,7 @@ fn connection(ui: &mut egui::Ui, p: &Palette, client: &str, settled: bool, out: 
     heading(ui, p, ICON, tr!("agent-link-asks"));
     ui.add(egui::Label::new(RichText::new(tr!("agent-link-calls-itself", client = client)).color(p.ink)).wrap());
     note(ui, p, tr!("agent-link-claim"));
-    note(ui, p, tr!("agent-link-accept-allows"));
+    note(ui, p, tr!("agent-link-accept-means"));
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         let allow = widgets::action_button_if(ui, p, "check", tr!("agent-link-allow"), ActionKind::Primary, BUTTON, settled);
@@ -320,7 +379,8 @@ fn nobody(ui: &mut egui::Ui, p: &Palette, listening: bool, out: &mut Option<Acti
     }
 }
 
-/// A change to approve: what the viewer understood of it.
+/// A change to approve, or pictures to take: what the viewer understood of
+/// it.
 fn request(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -330,14 +390,30 @@ fn request(
     settled: bool,
     out: &mut Option<Action>,
 ) {
-    heading(ui, p, "help-circle-filled", tr!("agent-link-change"));
-    let count = tr!("agent-link-change-things", count = prompt.count as i64);
+    let look = prompt.kind == Kind::Look;
+    let (icon, title, count) = if look {
+        (
+            "camera-filled",
+            tr!("agent-link-look"),
+            tr!("agent-link-look-count", count = prompt.count as i64),
+        )
+    } else {
+        (
+            "help-circle-filled",
+            tr!("agent-link-change"),
+            tr!("agent-link-change-things", count = prompt.count as i64),
+        )
+    };
+    heading(ui, p, icon, title);
     ui.add(egui::Label::new(RichText::new(count).strong().color(p.ink)).wrap());
     if let Some(given) = prompt.given.filter(|given| *given != prompt.count) {
         note(ui, p, &tr!("agent-link-change-given", count = given as i64));
     }
     for line in prompt.lines.iter().chain(&prompt.query) {
         shown(ui, p, line);
+    }
+    if look {
+        note(ui, p, tr!("agent-link-look-shows"));
     }
     if !prompt.samples.is_empty() {
         note(ui, p, &tr!("agent-link-change-among", names = prompt.samples.join(", ")));
@@ -405,6 +481,7 @@ fn effects<'a>(ui: &mut egui::Ui, p: &Palette, list: impl Iterator<Item = &'a Co
 fn label_of(label: &'static str) -> &'static str {
     match label {
         "operation" => tr!("agent-link-line-operation"),
+        "angle" => tr!("agent-link-line-angle"),
         "destination" => tr!("agent-link-line-destination"),
         "new_folder" => tr!("agent-link-line-new-folder"),
         "made_in" => tr!("agent-link-line-made-in"),
@@ -435,6 +512,11 @@ fn label_of(label: &'static str) -> &'static str {
 fn value_of(value: &'static str) -> &'static str {
     use crate::world::inventory_offers::kind_label;
     match value {
+        "front" => tr!("agent-link-value-front"),
+        "back" => tr!("agent-link-value-back"),
+        "left" => tr!("agent-link-value-left"),
+        "right" => tr!("agent-link-value-right"),
+        "face" => tr!("agent-link-value-face"),
         "move_items" => tr!("agent-link-value-move-items"),
         "move_folders" => tr!("agent-link-value-move-folders"),
         "create_folder" => tr!("agent-link-value-create-folder"),
@@ -468,17 +550,19 @@ fn value_of(value: &'static str) -> &'static str {
     }
 }
 
-/// The change that runs, and the user's Undo: there whatever became of the
+/// The work that runs, and the user's Undo: there whatever became of the
 /// connection.
 fn changes(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, out: &mut Option<Action>) {
     if view.running.is_none() && view.undo.is_none() {
         return;
     }
     widgets::divider(ui, p);
-    if let Some((done, total, waits)) = view.running {
-        let (done, total) = (done.min(total), total.max(1));
-        let text = if waits {
+    if let Some(running) = view.running {
+        let (done, total) = (running.done.min(running.total), running.total.max(1));
+        let text = if running.waits {
             tr!("agent-link-running-waits", done = i64::from(done), total = i64::from(total))
+        } else if running.pictures {
+            tr!("agent-link-taking-pictures", done = i64::from(done), total = i64::from(total))
         } else {
             tr!("agent-link-changing", done = i64::from(done), total = i64::from(total))
         };
@@ -557,8 +641,32 @@ fn activity(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, out: &mut Option<Ac
                     let ink = if row.refused { p.amber } else { p.ink };
                     ui.add(egui::Label::new(RichText::new(&row.text).size(12.0).color(ink)).wrap());
                 });
+                if !row.pictures.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        for picture in &row.pictures {
+                            seen(ui, p, picture);
+                        }
+                    });
+                }
             }
         });
+}
+
+/// A picture as it was sent, small, and the angle it was taken from.
+fn seen(ui: &mut egui::Ui, p: &Palette, picture: &Seen) {
+    let size = [picture.thumbnail.width as usize, picture.thumbnail.height as usize];
+    if size[0] * size[1] * 4 != picture.thumbnail.rgba.len() {
+        return;
+    }
+    let texture = picture.texture.get_or_init(|| {
+        let image = egui::ColorImage::from_rgba_unmultiplied(size, &picture.thumbnail.rgba);
+        ui.ctx().load_texture("agent_link_picture", image, egui::TextureOptions::LINEAR)
+    });
+    ui.vertical(|ui| {
+        ui.set_width(PICTURE);
+        ui.add(egui::Image::new((texture.id(), Vec2::splat(PICTURE))).corner_radius(ui.visuals().window_corner_radius));
+        ui.label(RichText::new(value_of(picture.name)).size(11.0).color(p.muted));
+    });
 }
 
 /// The sign that an assistant is connected, whatever window is open. True
@@ -600,6 +708,7 @@ pub fn disclosure(ctx: &egui::Context, p: &Palette) -> Option<bool> {
             tr!("agent-link-disclosure-what"),
             tr!("agent-link-disclosure-provider"),
             tr!("agent-link-disclosure-can-change"),
+            tr!("agent-link-disclosure-pictures"),
             tr!("agent-link-disclosure-never"),
             tr!("agent-link-disclosure-log"),
             tr!("agent-link-disclosure-scripted"),

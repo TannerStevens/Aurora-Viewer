@@ -114,12 +114,12 @@ fn a_call_goes_to_the_viewer_and_its_answer_comes_back() {
     };
     assert_eq!((tool.as_str(), arguments), ("echo", json!({"a":1})));
     assert!(!cancelled.load(Ordering::Acquire));
-    rig.server.answer(request, json!({"b":2}), false);
+    rig.server.answer(request, json!({"b":2}), Vec::new(), false);
     let reply = read(&mut link);
     assert_eq!(reply["id"], "c");
     assert_eq!(reply["result"]["content"][0]["text"], r#"{"b":2}"#);
     // a second answer to the same call goes nowhere
-    rig.server.answer(request, json!({"b":3}), false);
+    rig.server.answer(request, json!({"b":3}), Vec::new(), false);
     assert_eq!(ask(&mut link, r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#)["id"], 3);
 }
 
@@ -153,7 +153,7 @@ fn a_client_that_gives_up_gets_no_answer() {
         panic!("not a call")
     };
     assert!(matches!(rig.event(), Event::Cancelled { .. }));
-    rig.server.answer(request, json!({}), false);
+    rig.server.answer(request, json!({}), Vec::new(), false);
     assert_eq!(ask(&mut link, r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#)["id"], 9);
 }
 
@@ -306,8 +306,24 @@ fn the_shim_relays_and_says_when_there_is_no_viewer() {
     let Event::Call { request, .. } = rig.event() else {
         panic!("not a call")
     };
-    rig.server.answer(request, json!({"é":"日本"}), false);
+    rig.server.answer(request, json!({"é":"日本"}), Vec::new(), false);
     assert_eq!(next(&out)["result"]["content"][0]["text"], r#"{"é":"日本"}"#);
+    // the largest answer there is: five pictures of 600 KiB
+    write_line(&mut assistant, CALL).expect("sent");
+    let Event::Call { request, .. } = rig.event() else {
+        panic!("not a call")
+    };
+    let images = (0..5u8)
+        .map(|n| protocol::Image {
+            mime: "image/jpeg",
+            data: vec![n; 600 * 1024],
+        })
+        .collect();
+    rig.server.answer(request, json!({}), images, false);
+    let content = next(&out)["result"]["content"].clone();
+    assert_eq!(content.as_array().map(Vec::len), Some(6));
+    assert_eq!(content[5]["data"].as_str().map(str::len), Some(600 * 1024 * 4 / 3));
+    assert!(content[5]["data"].as_str().is_some_and(|data| data.starts_with("BAQE")));
     // the user disconnects it: the shim is told and can end
     rig.server.disconnect();
     gone.recv_timeout(SOON).expect("the shim knows");
@@ -334,7 +350,7 @@ fn the_demo_assistant_waits_for_the_user_then_asks() {
         let Event::Call { request, arguments, .. } = rig.event() else {
             panic!("not a call")
         };
-        rig.server.answer(request, body, false);
+        rig.server.answer(request, body, Vec::new(), false);
         arguments
     };
     answer(json!({ "pending": true, "message": "wait" }));

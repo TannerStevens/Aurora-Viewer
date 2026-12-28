@@ -6,8 +6,9 @@ propose, later, a narrow set of actions: tidy the inventory, look at the land
 where the user may build, build inside an area the user drew.
 
 **What exists today reads the user's own inventory, moves things in it, makes
-folders, and puts on or takes off what the user's avatar wears.** The outfit is
-the only thing it can change that others see, and each change of it is asked.
+folders, puts on or takes off what the user's avatar wears, and can be shown
+pictures of that avatar, alone.** The outfit is the only thing it can change
+that others see. Each change of it is asked, and so is each look.
 It is off until the user turns it on (Preferences › Privacy › AI assistant).
 
 | | State |
@@ -17,10 +18,11 @@ It is off until the user turns it on (Preferences › Privacy › AI assistant).
 | `inventory_move`, `inventory_create_folder`, with their approval; `undo_last_batch` and the user's Undo | there |
 | `outfit_current`, `attach_points` | there |
 | `outfit_wear`, `outfit_take_off`, asked every time, with the same Undo | there |
+| `look_at_me`: pictures of the user's own avatar, alone, asked every time | there |
 | Small inventory changes without asking | there, off at each connection |
 | Reading the world | the switch is shown; no tool uses it |
 | The build area, building | the rules only |
-| Snapshots, or any picture of the world | not offered |
+| A picture of the surroundings, of someone else or of the viewer's window | not offered |
 | Knowing whether somebody is at the computer | Windows only. On Linux and macOS it is "not known", which **refuses every change** there |
 
 What this page says of the rest is what it will have to do.
@@ -91,8 +93,8 @@ Policy (the last one through a summary).
    to send any command, chat command or capability request.
 3. **Whole categories are absent.** Chat, instant messages, movement,
    teleports, sitting, touching, money, scripts, permissions and sales,
-   giving inventory, land and estate changes, export, snapshots, other
-   people's avatars: there is no tool, so nothing can talk an assistant into
+   giving inventory, land and estate changes, export, pictures of the
+   place, other people's avatars: there is no tool, so nothing can talk an assistant into
    using it. "Scripts" means tools whose purpose is scripts: writing, editing,
    compiling, resetting one, or setting it running. Wearing an object that
    holds scripts is not that: nearly every object holds some, if only to
@@ -145,6 +147,7 @@ declaration that contradicts itself is not registered.
 | `ChangesOwnAvatar` | Needs an approved batch every time and somebody at the computer. No land requirement: it is the user's avatar, wherever it stands. Never part of the small changes. Bounded a second and a day; one change of outfit is one action, however many things it changes. |
 | `VisibleToOthers` | Needs an approved plan with a preview, somebody at the computer, and a land requirement. Bounded a second and a day. |
 | `Irreversible` | Needs somebody at the computer, and the request says so. |
+| `SendsImage` | A picture of the user's own avatar leaves the PC. Needs an approved request every time and somebody at the computer, though it changes nothing. Never part of the small changes; a tool that changes something cannot declare it. |
 | `RunsScripts`, `CostsMoney` | Always refused. |
 
 | Requirement | Meaning |
@@ -177,7 +180,8 @@ leaves are numbers, words of the viewer's own, and these:
   passed through the viewer's rule;
 - an asset, by the rule the windows follow: its id, or `hidden-` and a tag;
 - a resident: `you`, `your_group` or `someone_else`. Only the user has a name;
-- an object, with an id only when the user owns it.
+- an object, with an id only when the user owns it;
+- a picture the viewer drew, as a JPEG beside the text, never in it.
 
 The text of something the user does not own is `withheld`, unless the user
 chose to share such texts for this session and the tool declares
@@ -256,6 +260,33 @@ says that it cannot come back.
 `outfit_current` and `attach_points` only read. Temporary attachments are listed
 by their place, without a name: they are not the user's.
 
+### What a picture shows
+
+`look_at_me` takes a list of one to five angles, each once: `front`, `back`,
+`left`, `right` (the avatar's own) and `face`. It is asked every time, for one
+picture or several angles at once: one call is one request, which names the
+angles, and nothing is remembered for the next one. Declined, nothing is taken.
+
+- **The user's own avatar, alone, as it is now**, with what it wears, on a
+  plain background, in a light of its own. Nobody else, nothing of the place,
+  no name, no window of the viewer.
+- **Worn HUDs are not in it**, nor particles, nor the seat of an avatar that
+  sits. The assistant cannot check a HUD by looking.
+- Each picture is 1024 × 1024, a JPEG of 600 KB at most.
+- The user's view, camera, pose, light and photo settings do not change, and
+  the Photo window does not open. It works in mouselook too: the picture shows
+  the whole avatar, and the view stays in first person.
+- A photo, a 360° capture, a film, the Avatar Studio or a teleport of the
+  user's goes first. The pictures wait 15 seconds for it, then the call fails
+  and says so. With the window minimized or its drawing paused, and in virtual
+  reality, it fails at once.
+- All the pictures come in one answer, in the order asked, or none. They are
+  sent once: the first `job_status` that finds the job done has them, and the
+  viewer keeps no copy but the log's.
+
+The AI assistant window shows each picture sent, small, in the activity: what
+the user sees there is what the assistant saw.
+
 ### Result sets
 
 A search can give, with its first rows, a handle to everything it found. The
@@ -268,7 +299,7 @@ session, lasts 30 minutes, and the 8 latest are kept.
 and nothing more. Accepting it allows reading the user's own data. There is
 one assistant at a time, and everything granted ends with the session.
 
-**With the mouse only.** A connection or a change is accepted by a click of the
+**With the mouse only.** A connection, a change or a look is accepted by a click of the
 mouse button, 0.7 seconds after it appears at the earliest, never by a key.
 The drawback is known: a screen reader or another program that presses
 buttons for the user cannot accept either.
@@ -290,6 +321,8 @@ ones run.
   frozen list's own count), a few names and the whole list. A change of outfit
   is a batch too, and shows all that comes off or moves.
 - A **plan** others would see also needs a preview in the world.
+- A **look** changes nothing, and is asked all the same: it names the angles,
+  and is refused while nobody is at the computer.
 - The request is made from what the viewer understood, never from a text
   the assistant wrote for it. Where a value is the assistant's (a tag, a
   search text), the request says so and quotes its first 40 characters on
@@ -368,6 +401,7 @@ These numbers are ours. They do not come from a rule of Linden Lab.
 | Inventory changes | 1,000 things a plan, 50 a second in one group; no limit a day |
 | Inventory changes without asking | 25 things since the user's last approval |
 | Changes of outfit | 20 things a call; each call is one of the actions others see |
+| Pictures of the avatar | one request every 10 seconds, five pictures each |
 | Parcels looked up | one a call at a time, 8 a second, 2,000 a day |
 | Objects made | 200 (a setting, 1,000 at most), a tenth of the parcel's free room always left |
 | Jobs | 4 active, an hour each at most |
@@ -384,7 +418,9 @@ as somebody.
 Everything asked, everything sent, whole, and every answer of the user goes to
 a log on this PC, for each account. It is the only place where the user can
 see what left it. It is in `agent-link/log` of the viewer's local data, one
-JSON line for each record, for 30 days and 20 MB at most. The AI assistant
+JSON line for each record, for 30 days and 20 MB at most. A picture sent is a
+file beside the log, named by its line; it counts in the 20 MB, and goes with
+the part of the log that names it. The AI assistant
 window sums it up, opens its folder and deletes it. Deleting it does not give
 back what was used of the day's limits.
 

@@ -69,12 +69,14 @@ words! {
         /// The photo window's preview.
         Preview = "preview",
         PortraitPreview = "portrait-preview",
+        /// A picture of our avatar for the user's assistant.
+        Look = "assistant-look",
     }
 }
 
 impl Kind {
     fn preview(self) -> bool {
-        matches!(self, Kind::Preview | Kind::PortraitPreview)
+        matches!(self, Kind::Preview | Kind::PortraitPreview | Kind::Look)
     }
 
     fn text(self) -> &'static str {
@@ -89,6 +91,7 @@ impl Kind {
             Kind::Pano => "360 snapshot",
             Kind::Preview => "the photo window's preview",
             Kind::PortraitPreview => "the outfit portrait's preview",
+            Kind::Look => "the assistant's look",
         }
     }
 }

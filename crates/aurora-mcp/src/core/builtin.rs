@@ -81,8 +81,8 @@ impl Core {
             Builtin::Status => Ok(Reply::Done(self.status(host, now))),
             Builtin::JobStatus => {
                 let id = self.own_job(call)?;
-                let job = self.jobs.iter().find(|job| job.id == id).ok_or(Refusal::UnknownJob)?;
-                Ok(Reply::Done(job.report()))
+                let job = self.jobs.iter_mut().find(|job| job.id == id).ok_or(Refusal::UnknownJob)?;
+                Ok(job.deliver())
             }
             Builtin::JobCancel => {
                 let id = self.own_job(call)?;

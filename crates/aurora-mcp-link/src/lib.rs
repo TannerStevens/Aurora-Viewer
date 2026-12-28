@@ -24,5 +24,6 @@ pub use server::{Config, Event, Server};
 /// The largest message a client may send: a call that lists its ids holds a
 /// few hundred of them, 39 bytes each.
 pub const MAX_MESSAGE: usize = 256 * 1024;
-/// The largest message the viewer sends. An answer is paged well below it.
+/// The largest message the viewer sends. An answer is paged well below it, but
+/// for one with pictures: the viewer bounds each so that they fit.
 pub const MAX_REPLY: usize = 4 * 1024 * 1024;

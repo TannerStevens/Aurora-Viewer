@@ -5,6 +5,8 @@
 //! accepted the connection yet.
 
 use aurora_json_rpc::rpc::{self, Decoded, Incoming, RpcError};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
 
 /// The protocol versions served, newest first. 2025-03-26 is left out: it
@@ -126,13 +128,30 @@ fn malformed(line: &str) -> Action {
     Action::Reply(rpc::error(&id, &RpcError::invalid_request("")))
 }
 
-/// The answer of a tool. One that failed or was refused is a result too, so
-/// that the assistant reads why.
-pub fn tool_result(id: &Value, body: &Value, is_error: bool) -> String {
-    rpc::response(
-        id,
-        json!({ "content": [{ "type": "text", "text": body.to_string() }], "isError": is_error }),
-    )
+/// A picture of an answer, as the file it is.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Image {
+    pub mime: &'static str,
+    pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Image({}, {} bytes)", self.mime, self.data.len())
+    }
+}
+
+/// The answer of a tool: a text block, then one image block for each picture,
+/// in their order. One that failed or was refused is a result too, so that
+/// the assistant reads why.
+pub fn tool_result(id: &Value, body: &Value, images: &[Image], is_error: bool) -> String {
+    let mut content = vec![json!({ "type": "text", "text": body.to_string() })];
+    content.extend(
+        images
+            .iter()
+            .map(|image| json!({ "type": "image", "data": BASE64.encode(&image.data), "mimeType": image.mime })),
+    );
+    rpc::response(id, json!({ "content": content, "isError": is_error }))
 }
 
 #[cfg(test)]
@@ -261,9 +280,28 @@ mod tests {
 
     #[test]
     fn a_refusal_is_a_result_the_assistant_reads() {
-        let text = tool_result(&json!(4), &json!({ "refused": "x" }), true);
+        let text = tool_result(&json!(4), &json!({ "refused": "x" }), &[], true);
         let value: Value = serde_json::from_str(&text).expect("json");
         assert_eq!(value["result"]["isError"], true);
         assert_eq!(value["result"]["content"][0]["text"], r#"{"refused":"x"}"#);
+        assert_eq!(value["result"]["content"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn pictures_follow_the_text_in_their_order() {
+        let image = |data: &[u8]| Image {
+            mime: "image/jpeg",
+            data: data.to_vec(),
+        };
+        let text = tool_result(&json!(4), &json!({}), &[image(b"one"), image(&[0xff, 0xd8, 0xff])], false);
+        let value: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(
+            value["result"],
+            json!({ "content": [
+                { "type": "text", "text": "{}" },
+                { "type": "image", "data": "b25l", "mimeType": "image/jpeg" },
+                { "type": "image", "data": "/9j/", "mimeType": "image/jpeg" },
+            ], "isError": false })
+        );
     }
 }

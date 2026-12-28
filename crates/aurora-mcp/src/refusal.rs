@@ -14,6 +14,8 @@ pub enum Refusal {
     /// What is wrong with the arguments; never quotes them.
     BadArguments(&'static str),
     RateLimited,
+    /// Pictures were asked for a moment ago.
+    LooksTooSoon,
     /// An RLVa restriction is held: the link refuses every tool.
     RlvaHeld,
     RunsScripts,
@@ -66,6 +68,7 @@ impl Refusal {
             Refusal::UnknownTool => "unknown_tool",
             Refusal::BadArguments(_) => "bad_arguments",
             Refusal::RateLimited => "rate_limited",
+            Refusal::LooksTooSoon => "pictures_too_soon",
             Refusal::RlvaHeld => "rlva_restricted",
             Refusal::RunsScripts => "runs_scripts",
             Refusal::CostsMoney => "costs_money",
@@ -105,12 +108,15 @@ impl Refusal {
             Refusal::UnknownTool => "There is no tool of that name.",
             Refusal::BadArguments(what) | Refusal::Tool(what) => what,
             Refusal::RateLimited => "Too many requests: wait a moment.",
+            Refusal::LooksTooSoon => "Pictures can be asked for once every 10 seconds: ask for all the angles you need in one call.",
             Refusal::RlvaHeld => "The user is under an RLVa restriction: no tool runs while it holds.",
             Refusal::RunsScripts => "No tool that writes, compiles, resets or starts scripts is allowed.",
             Refusal::CostsMoney => "Nothing that costs money is allowed.",
             Refusal::ScopeNotGranted => "The user has not granted this group of tools.",
             Refusal::WorldReadOff => "The user has not turned on reading the world for this session.",
-            Refusal::Away => "The user is away from the computer, or the viewer cannot tell: nothing is changed without them.",
+            Refusal::Away => {
+                "The user is away from the computer, or the viewer cannot tell: nothing is changed, and no picture taken, without them."
+            }
             Refusal::NotInWorld => "The user is not in the world.",
             Refusal::NoBuildArea => "The user has not drawn a build area.",
             Refusal::BuildAreaInvalid => "The build area is not valid at the moment.",

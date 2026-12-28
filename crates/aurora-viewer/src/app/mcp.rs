@@ -82,6 +82,8 @@ enum Demo {
     Moves { auto: bool },
     /// It reads the outfit, puts something on, then takes it off.
     Wears { auto: bool },
+    /// It asks to see the avatar from two sides, then once more.
+    Looks { auto: bool },
     /// Many small moves, for the switch that lets them run without asking.
     Small { auto: bool },
 }
@@ -91,7 +93,11 @@ impl Demo {
     fn auto(self) -> bool {
         matches!(
             self,
-            Demo::Accepts | Demo::Moves { auto: true } | Demo::Wears { auto: true } | Demo::Small { auto: true }
+            Demo::Accepts
+                | Demo::Moves { auto: true }
+                | Demo::Wears { auto: true }
+                | Demo::Looks { auto: true }
+                | Demo::Small { auto: true }
         )
     }
 }
@@ -105,6 +111,8 @@ fn demo_mode() -> Option<Demo> {
         "move-auto" => Some(Demo::Moves { auto: true }),
         "wear" => Some(Demo::Wears { auto: false }),
         "wear-auto" => Some(Demo::Wears { auto: true }),
+        "look" => Some(Demo::Looks { auto: false }),
+        "look-auto" => Some(Demo::Looks { auto: true }),
         "small" => Some(Demo::Small { auto: false }),
         "small-auto" => Some(Demo::Small { auto: true }),
         "" | "0" => None,
@@ -161,6 +169,7 @@ impl App {
             // (the links of objects that just arrived included: they are
             // written to the outfit too)
             busy: !self.inventory_ui.external_edit_ready() || self.world.inventory.undo.busy() || self.appearance_ui.pending.is_some(),
+            look: self.agent_look_readiness(),
             now: crate::mcp::now(),
         };
         let tips = self.mcp.update(self.net.runtime(), &mut self.world, &frame);
@@ -289,6 +298,7 @@ impl App {
     /// still gets its answers.
     pub(super) fn pump_mcp_without_frames(&mut self) {
         if self.mcp.runs() && self.mcp_updated.is_none_or(|at| at.elapsed() > Duration::from_millis(500)) {
+            self.agent_look_restore();
             self.update_mcp();
         }
     }
@@ -368,7 +378,7 @@ impl App {
         }
     }
 
-    /// AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|small: the link in
+    /// AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|small: the link in
     /// the demo, with an assistant (`aurora_mcp_link::demo_client`) that
     /// connects and reads or tidies the demo's inventory. Everything stays on
     /// 127.0.0.1.
@@ -417,13 +427,14 @@ impl App {
 
     /// The user's clicks, in the runs nobody looks at: the first request is
     /// approved after a while on screen; then, for `move-auto`, Undo. For
-    /// `wear-auto`, both requests are approved, then the last one is undone.
+    /// `wear-auto`, both requests are approved, then the last one is undone;
+    /// for `look-auto`, both are approved.
     fn demo_agent_link_clicks(&mut self, mode: Demo) {
-        if let Demo::Wears { auto: true } = mode {
+        if let Demo::Wears { auto: true } | Demo::Looks { auto: true } = mode {
             if self.frame_count >= 900 && self.frame_count % 600 == 300 {
                 if let Some(job) = self.mcp.prompt().map(|(job, _)| job) {
                     self.agent_link_action(Action::Answer(job, true));
-                } else if self.frame_count == 3300 {
+                } else if self.frame_count == 3300 && matches!(mode, Demo::Wears { .. }) {
                     self.agent_link_action(Action::Undo);
                 }
             }
@@ -483,6 +494,19 @@ fn script(mode: Demo) -> Script {
                 4 => ("outfit_current", json!({})),
                 5 => ("outfit_take_off", json!({ "ids": ids })),
                 6 => ("outfit_current", json!({})),
+                _ => return None,
+            })
+        }),
+        Demo::Looks { .. } => Box::new(move |_| {
+            step += 1;
+            Some(match step {
+                1 => ("look_at_me", json!({ "angles": ["front", "back"] })),
+                2 => {
+                    // on the client's own thread: the link lets one request
+                    // through every ten seconds
+                    std::thread::sleep(Duration::from_secs(10));
+                    ("look_at_me", json!({ "angles": ["face"] }))
+                }
                 _ => return None,
             })
         }),

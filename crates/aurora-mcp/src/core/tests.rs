@@ -5,7 +5,7 @@ use crate::approval::{Also, Consequence, Line, Shown};
 use crate::budget::ObjectRoom;
 use crate::job::MAX_KEPT;
 use crate::land::tests::{REGION, cells};
-use crate::output::tests::{ME, PROTECTED, Rules, STRANGER};
+use crate::output::tests::{ME, PROTECTED, Rules, STRANGER, picture};
 use crate::policy::Attended;
 use crate::result_set::ConditionValue;
 use crate::spec::{Flags, Requirement, Scope};
@@ -240,6 +240,7 @@ impl Test {
                 scope: Scope::INVENTORY,
                 ..tool("wear", &[Flag::ReachesGrid, Flag::ChangesOwnAvatar], &[], &[EntityKind::Item])
             },
+            tool("portrait", &[Flag::SendsImage], &[], &[]),
             tool("run_script", &[Flag::RunsScripts], &[], &[]),
             tool("pay", &[Flag::CostsMoney], &[], &[]),
         ] {
@@ -308,6 +309,16 @@ impl Test {
         self.core.jobs().find(|(job, ..)| *job == id).expect("the job").2
     }
 
+    /// The next picture tool approved ends at once with these pictures.
+    fn portraits(&mut self, names: &[&'static str]) {
+        let pictures = names.iter().map(|name| Output::Picture(picture(name, 50).expect("fits"))).collect();
+        self.viewer.applied.push_back(Applied::Done(Output::List(pictures)));
+    }
+
+    fn follow(&mut self, job: JobId) -> Reply {
+        self.call("job_status", json!({ "job": job.to_string() }))
+    }
+
     fn one_item() -> Value {
         json!({ "ids": [ME.to_string()] })
     }
@@ -317,7 +328,7 @@ impl Test {
 fn nothing_runs_before_the_user_accepts_the_connection() {
     let mut t = Test::connected();
     assert!(
-        t.core.tools().as_array().is_some_and(|tools| tools.len() == 15),
+        t.core.tools().as_array().is_some_and(|tools| tools.len() == 16),
         "the list is no secret"
     );
     assert_eq!(t.call("plain", json!({})), Reply::AwaitingConnection);
@@ -1249,6 +1260,7 @@ fn the_log_holds_exactly_what_left() {
             Event::Sent {
                 tool: "search".into(),
                 body: body.to_string(),
+                pictures: Vec::new(),
             },
             called("pay", "{}"),
             Event::Refused {
@@ -1274,4 +1286,109 @@ fn the_log_holds_exactly_what_left() {
     assert!(events.contains(&Event::JobEnded { job, state: "done" }));
     assert_eq!(events.last(), Some(&Event::Ended(End::Stopped)));
     assert!(t.core.take_records().is_empty());
+}
+
+#[test]
+fn pictures_are_asked_for_every_time() {
+    let mut t = Test::new();
+    let now = t.now();
+    t.core.choose(Choice::SmallChanges, true, now);
+    for _ in 0..3 {
+        let job = t.pending("portrait", json!({}));
+        assert_eq!(t.state(job), &State::Asking);
+        assert_eq!(t.core.prompts().next().map(|(_, prompt)| prompt.kind), Some(Kind::Look));
+        t.portraits(&["front"]);
+        assert!(t.answer(job, true));
+        assert_eq!(t.state(job).name(), "done");
+        t.time += 10_000;
+    }
+    // refused, nothing is taken
+    t.viewer.told.clear();
+    let job = t.pending("portrait", json!({}));
+    t.answer(job, false);
+    assert_eq!(t.viewer.told, [format!("prepare {job}"), format!("discard {job}")]);
+    assert_eq!(t.follow(job).pictures(), []);
+}
+
+#[test]
+fn pictures_are_sent_once_and_not_kept() {
+    let mut t = Test::new();
+    let job = t.pending("portrait", json!({}));
+    t.portraits(&["back", "front"]);
+    t.answer(job, true);
+    t.core.take_records();
+    let first = t.follow(job);
+    let names = |reply: &Reply| reply.pictures().iter().map(|p| p.name()).collect::<Vec<_>>();
+    assert_eq!(names(&first), ["back", "front"], "in the order asked");
+    assert_eq!(first.body()["result"]["result"][1]["picture"], "front");
+    let sent = t.core.take_records().into_iter().any(|record| match record.event {
+        Event::Sent { pictures, .. } => pictures == first.pictures(),
+        _ => false,
+    });
+    assert!(sent, "the log has what left");
+    let again = t.follow(job);
+    assert_eq!(names(&again), [""; 0]);
+    assert_eq!(again.body()["state"], "done");
+    assert!(again.body()["note"].is_string());
+    assert!(t.core.jobs.iter().all(|job| job.pictures.is_empty()));
+    // those nobody came for go when newer ones are made
+    t.time += 10_000;
+    let left = t.pending("portrait", json!({}));
+    t.portraits(&["left"]);
+    t.answer(left, true);
+    t.time += 10_000;
+    let newer = t.pending("portrait", json!({}));
+    t.portraits(&["face"]);
+    t.answer(newer, true);
+    assert_eq!(names(&t.follow(left)), [""; 0]);
+    assert_eq!(names(&t.follow(newer)), ["face"]);
+}
+
+#[test]
+fn pictures_have_a_rate_of_their_own() {
+    let mut t = Test::new();
+    let job = t.pending("portrait", json!({}));
+    t.answer(job, false);
+    t.time += 9_000;
+    assert_eq!(t.refused("portrait", json!({})), Refusal::LooksTooSoon);
+    assert!(t.viewer.told.last().is_some_and(|told| told.starts_with("discard")));
+    // connecting again gives none back
+    let now = t.now();
+    t.core.end(&mut t.viewer, End::Disconnected, now);
+    t.core.connect("Again", now).expect("free");
+    t.core.accept(now);
+    assert_eq!(t.refused("portrait", json!({})), Refusal::LooksTooSoon);
+    t.done("plain", json!({}));
+    t.time += 1_500;
+    t.pending("portrait", json!({}));
+}
+
+#[test]
+fn a_picture_changes_nothing() {
+    let mut t = Test::new();
+    let change = t.pending("tag", Test::one_item());
+    assert_eq!(t.refused("portrait", json!({})), Refusal::ApprovalPending, "one question at a time");
+    t.answer(change, true);
+    let before = t.core.can_undo();
+    assert!(before.is_some());
+    t.core.unasked = 7;
+    let job = t.pending("portrait", json!({}));
+    t.portraits(&["front"]);
+    t.answer(job, true);
+    assert_eq!(t.core.can_undo(), before, "the change before can still be undone");
+    assert_eq!(t.core.unasked, 7, "and the count of small changes goes on");
+}
+
+#[test]
+fn no_picture_is_asked_for_or_taken_while_the_user_is_away() {
+    let mut t = Test::new();
+    for attended in [Attended::Away, Attended::Unknown] {
+        t.viewer.facts.attended = attended;
+        assert_eq!(t.refused("portrait", json!({})), Refusal::Away);
+    }
+    t.viewer.facts.attended = Attended::Present;
+    let job = t.pending("portrait", json!({}));
+    t.viewer.facts.rlva_held = true;
+    t.answer(job, true);
+    assert_eq!(t.state(job), &State::Failed(Refusal::RlvaHeld));
 }

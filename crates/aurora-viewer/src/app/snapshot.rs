@@ -88,6 +88,10 @@ pub(super) enum Purpose {
     Portrait {
         preview: bool,
     },
+    /// Our avatar alone, for the user's assistant (`app::agent_look`): a
+    /// photo of the user's takes its place, and nothing of it is said in
+    /// the photo window.
+    Look,
 }
 
 impl Purpose {
@@ -104,18 +108,20 @@ impl Purpose {
             Purpose::Outfit(_) => Kind::Outfit,
             Purpose::Portrait { preview: false } => Kind::Portrait,
             Purpose::Portrait { preview: true } => Kind::PortraitPreview,
+            Purpose::Look => Kind::Look,
         }
     }
 
-    /// A preview, drawn again and again: not logged, not "busy".
+    /// A preview, drawn again and again, or the assistant's look: not
+    /// logged, not "busy".
     fn quiet(&self) -> bool {
-        matches!(self, Purpose::Preview | Purpose::Portrait { preview: true })
+        matches!(self, Purpose::Preview | Purpose::Portrait { preview: true } | Purpose::Look)
     }
 
     /// An outfit's picture: square, never the interface, the HUDs or the
     /// photo quality.
     fn outfit(&self) -> bool {
-        matches!(self, Purpose::Outfit(_) | Purpose::Portrait { .. })
+        matches!(self, Purpose::Outfit(_) | Purpose::Portrait { .. } | Purpose::Look)
     }
 }
 
@@ -509,9 +515,30 @@ pub(super) struct Snapshots {
     pub(super) isolate_picks: Vec<(u64, super::photo_isolate::Pick)>,
     pub(super) isolate_point: Option<((f32, f32), super::photo_isolate::Pick)>,
     pub(super) isolate_hover: Option<Uuid>,
+    /// The assistant's look was given up: told by its job, not here.
+    look_failed: bool,
 }
 
 impl Snapshots {
+    /// The assistant's look is the photo under way.
+    pub(super) fn looking(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.purpose == Purpose::Look)
+    }
+
+    /// Whether it could not be drawn, said once.
+    pub(super) fn take_look_failed(&mut self) -> bool {
+        std::mem::take(&mut self.look_failed)
+    }
+
+    /// The assistant's look under way is dropped, wherever it is.
+    pub(super) fn drop_look(&mut self, renderer: &mut Renderer) {
+        if self.looking() {
+            crash_photo::ended(true, crash_photo::End::Abandoned);
+            self.job = None;
+            renderer.drop_snapshot();
+        }
+    }
+
     /// A photo is being drawn (the crash report's effects list).
     pub(super) fn drawing(&self) -> bool {
         self.job.is_some()
@@ -534,9 +561,14 @@ impl Snapshots {
 
     /// The photo under way is given up, and why is said.
     fn give_up(&mut self, why: DrawFailure) {
+        let look = self.looking();
         if let Some(job) = self.job.take() {
             crash_photo::ended(job.purpose.quiet(), why.noted());
             self.draw_failures.set(job.purpose, why);
+        }
+        if look {
+            self.look_failed = true;
+            return;
         }
         self.say(why.message(), true);
     }
@@ -855,6 +887,7 @@ impl Default for Snapshots {
             isolate_picks: Vec::new(),
             isolate_point: None,
             isolate_hover: None,
+            look_failed: false,
         }
     }
 }
@@ -1018,6 +1051,11 @@ impl App {
                 log::info!("photo: part {} waits for the render thread", job.next + 1);
             }
             job.waited += 1;
+            // (its picture is on the GPU already: the window keeps its own
+            // view until the answer)
+            if job.purpose == Purpose::Look && renderer.snapshot_in_flight() {
+                return None;
+            }
         }
         let scale = snapshot::viewfinder_scale(job.size, renderer.size(), self.settings.render_scale_percent);
         if let ContextPass::Pending((width, height)) = job.context {
@@ -1120,6 +1158,10 @@ impl App {
         let Some(job) = self.snapshots.job.as_mut() else {
             return;
         };
+        if !job.asked {
+            // of the job it took the place of (a preview, the assistant's look)
+            return;
+        }
         job.asked = false;
         if job.waited > 0 {
             log::info!("photo: part {} drawn after {} frame(s) of waiting", job.next + 1, job.waited);
@@ -1256,6 +1298,7 @@ impl App {
                 self.prepare_inventory_photo(request, job.size.0, job.size.1, job.pixels);
             }
             Purpose::Portrait { preview } => self.outfit_portrait_drawn(preview, job.size, job.pixels, job.cutout),
+            Purpose::Look => self.agent_look_drawn(job.size, job.pixels),
         }
     }
 
@@ -1568,7 +1611,7 @@ impl App {
         }
         let window = renderer.size();
         let outfit = purpose.outfit();
-        let full = if purpose == (Purpose::Portrait { preview: false }) {
+        let full = if matches!(purpose, Purpose::Portrait { preview: false } | Purpose::Look) {
             // (the HD picture is chosen once the photo is shown)
             (snapshot::portrait::SHOT_SIDE, snapshot::portrait::SHOT_SIDE)
         } else if outfit {
@@ -1577,7 +1620,7 @@ impl App {
             self.photo_size(window)
         };
         let s = &self.settings.snapshot;
-        let size = if purpose.quiet() {
+        let size = if purpose.quiet() && purpose != Purpose::Look {
             let (w, h) = full;
             let side = if purpose == Purpose::Preview {
                 PREVIEW_SIDE
@@ -1636,6 +1679,7 @@ impl App {
             ..self.photo_noted(purpose.noted(), size, renderer)
         };
         self.snapshots.jobs += 1;
+        let look = purpose == Purpose::Look;
         // (a photo takes the place of the preview under way)
         if let Some(replaced) = &self.snapshots.job {
             crash_photo::ended(replaced.purpose.quiet(), crash_photo::End::Abandoned);
@@ -1656,7 +1700,8 @@ impl App {
             huds: !outfit && s.huds,
             started: Instant::now(),
             supersample,
-            cutout: self.world.photo_isolation.empty_background(),
+            // (the look is alone in the frames that carry it only)
+            cutout: look || self.world.photo_isolation.empty_background(),
             looks: Vec::new(),
             focus: self.snapshots.look_focus,
             photo: full,
