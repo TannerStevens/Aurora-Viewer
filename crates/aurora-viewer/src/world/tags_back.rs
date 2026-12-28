@@ -2,18 +2,106 @@
 //! another one, without its tags. When an item arrives that may be one of
 //! those that left (`inventory::tags::lost::taken_back`), a notification asks
 //! whether to give it their tags. Aurora's own; nothing is sent.
+//!
+//! The arrival does not name the take it answers. But an object says which
+//! item it was rezzed from (ItemID of its ObjectProperties), and what this
+//! viewer takes is noted as it is sent ([`World::note_taken`]): the item that
+//! arrives soon after, called like the object, is the one it was.
 
 use super::World;
+use super::appearance::coalesced;
 use super::inventory::tags::TagPath;
 use super::inventory::tags::lost::{taken_back, whole};
 use super::notifications::{Data, Kind};
 use aurora_net::inventory::{FolderContents, InvItem};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// The tags named by the question, the others being counted by "…".
 const NAMED: usize = 8;
 
+/// How long the item of an object taken is waited for, under the name the
+/// object had. The one take measured on the grid took 185 ms; a loaded region
+/// is given far more, as the name tells it from others.
+const BY_NAME: Duration = Duration::from_secs(30);
+/// The same when the names differ (an object renamed after its properties
+/// were read) and only one object was taken: shorter, as an unrelated item
+/// that lands meanwhile would pass for it.
+const ALONE: Duration = Duration::from_secs(10);
+/// Objects remembered: a take can hold hundreds.
+const TAKES: usize = 512;
+
+/// An object being taken.
+pub struct Taken {
+    pub object: Uuid,
+    /// The item it was rezzed from, nil when it is not known. Noted all the
+    /// same: another object taken makes the one meant less certain.
+    pub from_item: Uuid,
+    /// Its name in the world.
+    pub name: String,
+}
+
+struct Take {
+    of: Taken,
+    at: Instant,
+    /// Its tags were offered.
+    used: bool,
+}
+
+/// The last objects taken.
+#[derive(Default)]
+pub(super) struct Takes(VecDeque<Take>);
+
+impl Takes {
+    fn note(&mut self, taken: Vec<Taken>, now: Instant) {
+        for of in taken {
+            // (asked again: the same object)
+            self.0
+                .retain(|take| take.of.object != of.object && now.saturating_duration_since(take.at) <= BY_NAME);
+            if self.0.len() == TAKES {
+                self.0.pop_front();
+            }
+            self.0.push_back(Take { of, at: now, used: false });
+        }
+    }
+
+    /// The item that the object `item` comes from had been rezzed from.
+    fn source(&self, item: &InvItem, now: Instant) -> Option<Uuid> {
+        // Several objects taken as one item: it is none of them. (What the
+        // grid answers to such a take was not verified.)
+        if coalesced(item) {
+            return None;
+        }
+        let since = |time: Duration| self.0.iter().filter(move |take| now.saturating_duration_since(take.at) <= time);
+        let mut named = since(BY_NAME).filter(|take| !take.used && take.of.name == item.name);
+        let take = match (named.next(), named.next()) {
+            (Some(take), None) => take,
+            (Some(_), Some(_)) => return None,
+            (None, _) => {
+                let mut all = since(ALONE);
+                all.next().filter(|take| !take.used && all.next().is_none())?
+            }
+        };
+        (!take.of.from_item.is_nil()).then_some(take.of.from_item)
+    }
+
+    /// The tags of the lost item `lost` were offered.
+    fn offered(&mut self, lost: Uuid) {
+        for take in self.0.iter_mut().filter(|take| take.of.from_item == lost) {
+            take.used = true;
+        }
+    }
+}
+
 impl World {
+    /// Objects this viewer takes into the inventory (`BuildTool::taken`).
+    pub fn note_taken(&mut self, taken: Vec<Taken>, now: Instant) {
+        if self.ask_tags_back {
+            self.takes.note(taken, now);
+        }
+    }
+
     /// The items of folders read again, before they are applied. The first
     /// read of the inventory is no arrival: it is not whole then, nor while
     /// one of its folders is being read again.
@@ -31,6 +119,10 @@ impl World {
 
     /// The items of a server update, before it is applied.
     pub(super) fn offer_tags_back(&mut self, items: &[InvItem]) {
+        self.offer_tags_back_at(items, Instant::now());
+    }
+
+    fn offer_tags_back_at(&mut self, items: &[InvItem], now: Instant) {
         if !self.ask_tags_back {
             return;
         }
@@ -51,7 +143,14 @@ impl World {
                 continue;
             }
             let claimed: Vec<Uuid> = waiting.iter().map(|(_, lost)| *lost).collect();
-            if let Some(lost) = taken_back(inv, item, &claimed) {
+            if let Some((lost, by_source)) = taken_back(inv, item, &claimed, self.takes.source(item, now)) {
+                log::info!(
+                    "take-trace: offered item={} lost={} by={}",
+                    item.id,
+                    lost.id,
+                    if by_source { "source" } else { "name" }
+                );
+                self.takes.offered(lost.id);
                 waiting.push((item.id, lost.id));
                 asked.push((item, lost));
             }
@@ -154,6 +253,181 @@ mod tests {
             _ => None,
         };
         w.notifications.list.iter().filter_map(pair).collect()
+    }
+
+    /// The object of `from_item` (0: not known) taken, called `name`.
+    fn take(w: &mut World, object: u128, from_item: u128, name: &str, now: Instant) {
+        let taken = Taken {
+            object: Uuid::from_u128(object),
+            from_item: Uuid::from_u128(from_item),
+            name: name.into(),
+        };
+        w.note_taken(vec![taken], now);
+    }
+
+    fn called(id: u128, name: &str) -> InvItem {
+        InvItem {
+            name: name.into(),
+            ..hud(id)
+        }
+    }
+
+    /// `items` arrive at that time.
+    fn arrive_at(w: &mut World, items: Vec<InvItem>, now: Instant) {
+        w.offer_tags_back_at(&items, now);
+        w.inventory.server_updated(Vec::new(), items);
+    }
+
+    /// Two lost lamps with tags of their own, which a name does not tell
+    /// apart: 8201 and 8202.
+    fn lamps() -> World {
+        let mut w = world();
+        for (id, tag) in [(8201, "lamp.red"), (8202, "lamp.blue")] {
+            lose(&mut w, id, tag, Snapshot::of(&called(0, "Lamp")));
+        }
+        w
+    }
+
+    #[test]
+    fn the_item_of_an_object_taken_is_the_one_it_was_rezzed_from() {
+        let now = Instant::now();
+        let later = now + Duration::from_millis(185);
+        // by its name alone, which one is not known
+        let mut w = lamps();
+        arrive_at(&mut w, vec![called(9000, "Lamp")], later);
+        assert!(asked(&w).is_empty());
+        let mut w = lamps();
+        take(&mut w, 1, 8202, "Lamp", now);
+        arrive_at(&mut w, vec![called(9000, "Lamp")], later);
+        assert_eq!(asked(&w), [(9000, 8202)]);
+        assert!(w.notifications.list[0].body.contains("lamp.blue"));
+        // that take is over: the next lamp is not its item
+        w.notifications.list.clear();
+        arrive_at(&mut w, vec![called(9001, "Lamp")], later);
+        assert!(asked(&w).is_empty());
+        // too long ago
+        let mut w = lamps();
+        take(&mut w, 1, 8202, "Lamp", now);
+        arrive_at(&mut w, vec![called(9000, "Lamp")], now + BY_NAME + Duration::from_millis(1));
+        assert!(asked(&w).is_empty());
+        // and what only the name tells is still offered
+        take(&mut w, 1, 8202, "Lamp", now);
+        let late = now + BY_NAME + Duration::from_millis(1);
+        arrive_at(&mut w, vec![hud(9001)], late);
+        assert_eq!(asked(&w), [(9001, LOST.as_u128())]);
+    }
+
+    #[test]
+    fn an_object_renamed_in_the_world_is_known() {
+        let now = Instant::now();
+        // the viewer knows its new name
+        let mut w = lamps();
+        take(&mut w, 1, 8202, "Lantern", now);
+        take(&mut w, 2, 0, "Chair", now);
+        arrive_at(&mut w, vec![called(9000, "Lantern")], now + Duration::from_secs(20));
+        assert_eq!(asked(&w), [(9000, 8202)]);
+        // it does not: the only object taken, just now
+        for (seconds, asks) in [(9, true), (11, false)] {
+            let mut w = lamps();
+            take(&mut w, 1, 8202, "Lamp", now);
+            arrive_at(&mut w, vec![called(9000, "Lantern")], now + Duration::from_secs(seconds));
+            assert_eq!(!asked(&w).is_empty(), asks, "{seconds} s");
+        }
+        // one of two: no telling, even once the other one was offered
+        let mut w = lamps();
+        take(&mut w, 1, 8202, "Lamp", now);
+        take(&mut w, 2, 8201, "Torch", now);
+        arrive_at(&mut w, vec![called(9000, "Lantern")], now);
+        assert!(asked(&w).is_empty());
+        arrive_at(&mut w, vec![called(9001, "Torch"), called(9002, "Lantern")], now);
+        assert_eq!(asked(&w), [(9001, 8201)]);
+    }
+
+    #[test]
+    fn objects_taken_together_each_get_their_own() {
+        let now = Instant::now();
+        // whatever the order, and in one update or two
+        for together in [true, false] {
+            let mut w = lamps();
+            take(&mut w, 1, 8201, "Red lamp", now);
+            take(&mut w, 2, 8202, "Blue lamp", now);
+            let items = vec![called(9000, "Blue lamp"), called(9001, "Red lamp")];
+            if together {
+                arrive_at(&mut w, items, now);
+            } else {
+                items.into_iter().for_each(|item| arrive_at(&mut w, vec![item], now));
+            }
+            assert_eq!(asked(&w), [(9000, 8202), (9001, 8201)]);
+        }
+        // one that was not tagged comes first: not with the tags of the other
+        for from in [0, 4242] {
+            let mut w = lamps();
+            take(&mut w, 1, 8201, "Lamp", now);
+            take(&mut w, 2, from, "Chair", now);
+            arrive_at(&mut w, vec![called(9000, "Chair"), called(9001, "Lamp")], now);
+            assert_eq!(asked(&w), [(9001, 8201)], "{from}");
+        }
+        // two of one name: which is which is not known
+        let mut w = lamps();
+        take(&mut w, 1, 8201, "Lamp", now);
+        take(&mut w, 2, 8202, "Lamp", now);
+        arrive_at(&mut w, vec![called(9000, "Lamp"), called(9001, "Lamp")], now);
+        assert!(asked(&w).is_empty());
+        // the same object, asked twice, is one
+        let mut w = lamps();
+        take(&mut w, 1, 8201, "Lamp", now);
+        take(&mut w, 1, 8201, "Lamp", now);
+        arrive_at(&mut w, vec![called(9000, "Lamp")], now);
+        assert_eq!(asked(&w), [(9000, 8201)]);
+    }
+
+    #[test]
+    fn a_take_that_tells_nothing_leaves_the_name_to_tell() {
+        let now = Instant::now();
+        // several objects in one item: it is named like one of them
+        let mut w = lamps();
+        take(&mut w, 1, 8202, "Lamp", now);
+        let mut both = called(9000, "Lamp");
+        both.flags = crate::ui::inventory::OBJECT_HAS_MULTIPLE_ITEMS;
+        arrive_at(&mut w, vec![both], now);
+        assert!(asked(&w).is_empty());
+        // its properties did not come in time
+        let mut w = lamps();
+        take(&mut w, 1, 0, "", now);
+        arrive_at(&mut w, vec![called(9000, "Lamp"), hud(9001)], now);
+        assert_eq!(asked(&w), [(9001, LOST.as_u128())]);
+        // what today's checks refuse stays refused
+        let cases: [(&str, fn(&mut InvItem)); 3] = [
+            ("another creator", |item| item.creator = Uuid::from_u128(6)),
+            ("another type", |item| item.inv_type = 10),
+            ("copyable", |item| item.owner_mask = FULL),
+        ];
+        for (case, change) in cases {
+            let mut w = lamps();
+            take(&mut w, 1, 8202, "Lamp", now);
+            let mut item = called(9000, "Lamp");
+            change(&mut item);
+            arrive_at(&mut w, vec![item], now);
+            assert!(asked(&w).is_empty(), "{case}");
+        }
+        let mut w = lamps();
+        w.ask_tags_back = false;
+        take(&mut w, 1, 8202, "Lamp", now);
+        w.ask_tags_back = true;
+        arrive_at(&mut w, vec![called(9000, "Lamp")], now);
+        assert!(asked(&w).is_empty(), "turned off at the take");
+    }
+
+    #[test]
+    fn the_takes_remembered_are_few() {
+        let now = Instant::now();
+        let mut w = lamps();
+        for n in 0..TAKES as u128 + 10 {
+            take(&mut w, n, 0, "Chair", now);
+        }
+        assert_eq!(w.takes.0.len(), TAKES);
+        take(&mut w, 1, 0, "Chair", now + BY_NAME + Duration::from_millis(1));
+        assert_eq!(w.takes.0.len(), 1);
     }
 
     fn lose(w: &mut World, id: u128, tag: &str, snapshot: Snapshot) {

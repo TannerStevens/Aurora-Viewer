@@ -3192,6 +3192,12 @@ impl App {
         if let NetCommand::Build(aurora_net::build::BuildCmd::Transform { handle, updates }) = &cmd {
             self.world.objects.note_sent_transforms(*handle, updates, Instant::now());
         }
+        if self.world.ask_tags_back
+            && let NetCommand::Build(command) = &cmd
+        {
+            let taken = self.build.taken(&self.world, command);
+            self.world.note_taken(taken, Instant::now());
+        }
         self.world.rlva_note_sent(&mut cmd, actor, Instant::now());
         self.world.rlva_filter_lure(&mut cmd);
         let cmd = if let NetCommand::Chat {

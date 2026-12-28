@@ -2961,6 +2961,35 @@ impl BuildTool {
         }
     }
 
+    /// The objects `command` takes into the inventory, as far as their
+    /// properties are known: a take of our own objects does not wait for them.
+    /// None for a copy, a deletion or a return.
+    pub fn taken(&self, world: &World, command: &BuildCmd) -> Vec<crate::world::tags_back::Taken> {
+        let BuildCmd::DeRez {
+            handle,
+            local_ids,
+            destination: derez::TAKE_INTO_AGENT_INVENTORY,
+            ..
+        } = command
+        else {
+            return Vec::new();
+        };
+        let object = |local_id: &u32| {
+            let key = ObjKey {
+                region: *handle,
+                local_id: *local_id,
+            };
+            let object = world.objects.get(world.objects.index_of(&key)?)?.full_id;
+            let props = self.props.get(&object);
+            Some(crate::world::tags_back::Taken {
+                object,
+                from_item: props.map_or(Uuid::nil(), |p| p.item_id),
+                name: props.map_or_else(String::new, |p| p.name.clone()),
+            })
+        };
+        local_ids.iter().filter_map(object).collect()
+    }
+
     /// Ctrl+D: copies 0.5 m away, selected (LLSelectMgr::duplicate).
     /// Group selection follows packDuplicateHeader (indra/newview/llselectmgr.cpp).
     pub fn duplicate(&mut self, world: &mut World, s: &BuildSettings, offset: Vec3, select_copy: bool) {

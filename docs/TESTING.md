@@ -10020,12 +10020,16 @@ Viewer's upload window.
   the contents of the demo's cube, which arrives with its whole folder read
   again. By hand: drop the HUD in an object's contents, then move it back.
   Nothing is asked while a folder is being read.
-  On the grid the question is a guess from the name, the type and the creator
-  (the server does not say that an item was rezzed before). It is not asked
-  for an object returned while you were offline, for several objects taken as
-  one item, for one renamed in the world, nor before the whole inventory is
-  read; and it is asked wrongly for a second purchase of the same no-copy
-  product while the first is rezzed.
+  On the grid the server does not say that an item was rezzed before. For an
+  object taken with this viewer, the item it was rezzed from (its ItemID) tells
+  which tags are its own, even renamed in the world or among several of the
+  same name: `take-trace: offered item=… lost=… by=source` in the log.
+  Otherwise (an object returned, a take sent before its properties came,
+  several objects taken as one item) the question is a guess from the name,
+  the type and the creator: `by=name`. It is not asked for an object returned
+  while you were offline nor before the whole inventory is read; and it is
+  asked wrongly for a second purchase of the same no-copy product while the
+  first is rezzed.
   In any mode with tags, a copy and paste of a tagged item gives the copy its
   tags (Preferences, "Copies keep the tags of their original"), and renaming
   a tag to another one offers to merge them.

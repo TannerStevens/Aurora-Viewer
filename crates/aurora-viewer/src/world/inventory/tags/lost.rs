@@ -71,11 +71,14 @@ pub fn lost(inv: &Inventory) -> Found {
 
 /// The lost item that `item`, about to enter the inventory, may be: one the
 /// agent cannot copy (a copyable one never leaves when it is rezzed), without
-/// tags, of the same name, type and creator. Several can match; the first is
-/// told only when they all have the same tags, so that it matters to none.
-/// `claimed` are already offered to other items. It is a guess, from what is
+/// tags, of the same type and creator. `source` is the item that the object
+/// it was taken from had been rezzed from, when that is known: it is that
+/// one, whatever its name, and true comes with it. Otherwise it is one of the
+/// same name. Several can match; the first is told only when they all have
+/// the same tags, so that it matters to none. That is a guess, from what is
 /// known here: the server does not say that an item was rezzed before.
-pub fn taken_back(inv: &Inventory, item: &InvItem, claimed: &[Uuid]) -> Option<Lost> {
+/// `claimed` are already offered to other items.
+pub fn taken_back(inv: &Inventory, item: &InvItem, claimed: &[Uuid], source: Option<Uuid>) -> Option<(Lost, bool)> {
     let tags = &inv.tags;
     if matches!(item.asset_type, 24 | 25)
         || actions::held(inv, item) & actions::COPY != 0
@@ -86,18 +89,22 @@ pub fn taken_back(inv: &Inventory, item: &InvItem, claimed: &[Uuid]) -> Option<L
     {
         return None;
     }
-    let same =
-        |name: &str, kind: i32, creator: Uuid| name == item.name && kind == item.inv_type && (creator.is_nil() || creator == item.creator);
+    let like = |kind: i32, creator: Uuid| kind == item.inv_type && (creator.is_nil() || creator == item.creator);
     // (before the whole inventory is looked at)
     let snapshots = tags.index.snapshots();
-    if !snapshots.values().any(|s| same(&s.name, s.kind, s.creator)) {
+    let source = source.filter(|id| snapshots.get(id).is_some_and(|s| like(s.kind, s.creator)));
+    if source.is_none() && !snapshots.values().any(|s| s.name == item.name && like(s.kind, s.creator)) {
         return None;
     }
     let Found::Items(mut lost) = lost(inv) else { return None };
-    lost.retain(|lost| lost.id != item.id && same(&lost.name, lost.kind, lost.creator) && !claimed.contains(&lost.id));
+    lost.retain(|lost| lost.id != item.id && like(lost.kind, lost.creator) && !claimed.contains(&lost.id));
+    if let Some(at) = lost.iter().position(|lost| Some(lost.id) == source) {
+        return Some((lost.swap_remove(at), true));
+    }
+    lost.retain(|lost| lost.name == item.name);
     let alike = lost.windows(2).all(|pair| pair[0].tags == pair[1].tags);
     // (of one name, they are by id)
-    alike.then(|| lost.into_iter().next()).flatten()
+    alike.then(|| lost.into_iter().next()).flatten().map(|lost| (lost, false))
 }
 
 /// Every folder of the inventory was read, so that an item not there is not

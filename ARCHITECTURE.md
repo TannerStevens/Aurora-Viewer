@@ -3146,7 +3146,11 @@ items or to forget them. When an item the agent cannot copy
 arrives in a server update, or in a folder read again, and is like one of
 them (`lost::taken_back`),
 `world/tags_back.rs` asks in a notification (`Data::TagsBack`, never in the
-saved history) whether it gets their tags, `tags_restore_prompt` on.
+saved history) whether it gets their tags, `tags_restore_prompt` on. The
+objects this viewer takes are noted there as the take is sent
+(`App::send_from`, `BuildTool::taken`), with the item each was rezzed from:
+the item that arrives soon after under the object's name, or alone, is that
+one; the lost items of the same name are the guess left for the others.
 `tags/file.rs` is the format of an exported file and
 what an import adds; `ui/inventory/tags/file.rs` runs its dialogs on a thread,
 its state on the application.
