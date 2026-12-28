@@ -20,7 +20,7 @@ use super::super::tags;
 use super::super::view::ViewCache;
 use super::super::*;
 use crate::ui::{menu, widgets};
-use crate::world::inventory::tags::{Change, TagPath, snapshot};
+use crate::world::inventory::tags::{Change, TagPath, snapshot, taggable};
 use egui::{Pos2, Rect, Sense, Vec2};
 
 const ROW: f32 = super::rows::HEIGHT;
@@ -509,7 +509,7 @@ fn tag_target(ui: &egui::Ui, p: &Palette, inv: &mut Inventory, st: &mut Inventor
         return;
     }
     let Some(ids) = drag::carried_ids(ui.ctx()) else { return };
-    let some = ids.iter().any(|id| tags::taggable(inv, *id).is_some());
+    let some = ids.iter().any(|id| taggable(inv, *id).is_some());
     tree::drop_outline(ui, p, rect, some);
     drag::feedback(ui.ctx(), if some { egui::CursorIcon::Copy } else { egui::CursorIcon::NoDrop });
     if !ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
@@ -523,7 +523,7 @@ fn tag_target(ui: &egui::Ui, p: &Palette, inv: &mut Inventory, st: &mut Inventor
     let mut seen = HashSet::new();
     let items = ids
         .iter()
-        .filter(|id| tags::taggable(inv, **id).is_some_and(|item| seen.insert(item)))
+        .filter(|id| taggable(inv, **id).is_some_and(|item| seen.insert(item)))
         .filter_map(|id| snapshot(inv, *id))
         .collect();
     let tag = tag.clone();

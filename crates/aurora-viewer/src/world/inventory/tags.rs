@@ -14,7 +14,7 @@
 //! inventory loads folder by folder, and absence is not deletion. Only what
 //! this viewer deleted for good loses its tags (`follow::purged`).
 
-use super::Inventory;
+use super::{Inventory, actions as rules};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -525,6 +525,15 @@ pub fn subject(inv: &Inventory, id: Uuid) -> Option<Uuid> {
         }
     }
     None
+}
+
+/// The item whose tags the entry `id` shows and edits: its [`subject`], none
+/// for a folder, nor for what is in the Trash, the entry or the item it
+/// points at. The one rule for what can be tagged, for the window and for
+/// anything else that edits tags.
+pub fn taggable(inv: &Inventory, id: Uuid) -> Option<Uuid> {
+    let subject = subject(inv, id)?;
+    (!rules::in_type(inv, id, 14) && !rules::in_type(inv, subject, 14)).then_some(subject)
 }
 
 /// What [`Change::Assign`] takes for the entry `id`: its subject, and what

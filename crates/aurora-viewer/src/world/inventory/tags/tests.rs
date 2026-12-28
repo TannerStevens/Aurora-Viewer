@@ -928,6 +928,45 @@ fn a_link_shows_the_tags_of_its_target_loaded_or_not() {
 }
 
 #[test]
+fn an_item_can_be_tagged_itself_or_by_a_link_but_not_in_the_trash() {
+    let (mut inv, ids) = fixture();
+    let to_shirt = link(&mut inv, 900, ids.shirt, 24);
+    let to_hat = link(&mut inv, 901, ids.hat, 24);
+    let unloaded = link(&mut inv, 902, id(4242), 24);
+    let to_folder = link(&mut inv, 903, ids.clothes, 25);
+    let binned = link(&mut inv, 904, ids.shirt, 24);
+    for entry in [to_shirt, to_hat, unloaded, to_folder] {
+        inv.items.get_mut(&entry).unwrap().parent = ids.objects;
+    }
+    inv.items.get_mut(&binned).unwrap().parent = ids.trash;
+    assert_eq!(taggable(&inv, ids.shirt), Some(ids.shirt));
+    assert_eq!(taggable(&inv, to_shirt), Some(ids.shirt));
+    assert_eq!(taggable(&inv, unloaded), Some(id(4242)));
+    for none in [ids.clothes, to_folder, id(4242), binned] {
+        assert_eq!(taggable(&inv, none), None, "{none}");
+    }
+    // at any depth
+    assert_eq!(taggable(&inv, to_hat), Some(ids.hat));
+    inv.items.get_mut(&ids.hat).unwrap().parent = ids.trash_sub;
+    assert_eq!(taggable(&inv, ids.hat), None);
+    assert_eq!(taggable(&inv, to_hat), None, "its target is in the Trash");
+}
+
+/// Tags are local: an item of the Library, which cannot be edited, takes them
+/// like another.
+#[test]
+fn a_library_item_can_be_tagged() {
+    use crate::world::inventory::undo::tests_support::folder;
+    let (mut inv, ids) = fixture();
+    let library = id(50);
+    folder(&mut inv, library, Uuid::nil(), "Library", 8);
+    inv.folders.get_mut(&library).unwrap().library = true;
+    inv.items.get_mut(&ids.shirt).unwrap().parent = library;
+    assert!(rules::library(&inv, ids.shirt));
+    assert_eq!(taggable(&inv, ids.shirt), Some(ids.shirt));
+}
+
+#[test]
 fn the_demo_seeds_its_tags() {
     let mut inv = Inventory::default();
     crate::world::inventory::demo::seed(&mut inv, id(2));
