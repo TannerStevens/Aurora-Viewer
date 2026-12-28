@@ -527,7 +527,7 @@ impl Core {
     /// What others see is counted for the day; the user's own inventory only
     /// waits when the region refused something.
     fn check_grid(&mut self, spec: &ToolSpec, actions: u32, now: Now) -> Result<(), Refusal> {
-        if spec.flags.has(Flag::VisibleToOthers) {
+        if spec.flags.seen() {
             self.grid.check(actions, now)
         } else if spec.flags.has(Flag::ReachesGrid) {
             self.grid.open()
@@ -1102,7 +1102,7 @@ impl Core {
         // an action at a time, and never more than the user approved
         let may_send = grid_tool && self.in_flight.is_none() && job.actions_left != Some(0);
         let sends = Sends {
-            visible: job.ready.spec.flags.has(Flag::VisibleToOthers),
+            visible: job.ready.spec.flags.seen(),
             left: job.actions_left.unwrap_or(0),
         };
         let mut tick = Tick::new(may_send.then_some((&mut self.grid, sends)), now);

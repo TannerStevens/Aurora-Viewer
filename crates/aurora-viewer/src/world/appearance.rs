@@ -130,6 +130,14 @@ pub enum Action {
         remove: Vec<Uuid>,
         wear: Vec<WearRequest>,
     },
+    /// Things put back as they were, in one COF update (Agent Link's undo):
+    /// the removals, then the wears, then the place of each clothing layer
+    /// among its type, 0 closest to the body, the lowest first.
+    PutBack {
+        remove: Vec<Uuid>,
+        wear: Vec<WearRequest>,
+        layers: Vec<(Uuid, usize)>,
+    },
     ReplaceWearable {
         old: Uuid,
         new: Uuid,
@@ -788,6 +796,7 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
             | Action::WearItem { .. }
             | Action::WearItems { .. }
             | Action::Force { .. }
+            | Action::PutBack { .. }
             | Action::Remove(_)
             | Action::RemoveItems(_)
             | Action::RemoveOutfit(_)
@@ -1089,6 +1098,17 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
                 // clothing of a layer replaces, the next ones add).
                 let layers = if request.replace { Layers::ReplaceAll } else { Layers::Add };
                 wear_link(inv, &mut current, worn, &mut seen, request, layers)?;
+            }
+            change.links = current;
+        }
+        Action::PutBack { remove, wear, layers } => {
+            remove_links(inv, &mut current, remove)?;
+            let mut seen = HashSet::new();
+            for request in wear {
+                wear_link(inv, &mut current, worn, &mut seen, request, Layers::Add)?;
+            }
+            for (item, index) in layers {
+                place_layer(inv, &mut current, item, index);
             }
             change.links = current;
         }
@@ -1400,6 +1420,23 @@ fn ordered_layers<'a>(inv: &Inventory, links: &'a mut [OutfitLink], kind: u32) -
     layers
 }
 
+/// Puts a clothing layer at `index` among those of its type, the others in
+/// the order they have.
+fn place_layer(inv: &Inventory, links: &mut [OutfitLink], item: Uuid, index: usize) {
+    let Some(kind) = inv.items.get(&item).filter(|it| it.asset_type == 5).map(|it| it.flags & 0xff) else {
+        return;
+    };
+    let mut layers = ordered_layers(inv, links, kind);
+    let Some(at) = layers.iter().position(|l| l.target == item) else {
+        return;
+    };
+    let layer = layers.remove(at);
+    layers.insert(index.min(layers.len()), layer);
+    for (order, link) in layers.into_iter().enumerate() {
+        link.desc = format!("@{}", kind * 100 + order as u32);
+    }
+}
+
 fn normalize_layers(inv: &Inventory, links: &mut [OutfitLink]) {
     for kind in 4..=16 {
         for (order, link) in ordered_layers(inv, links, kind).into_iter().enumerate() {
@@ -1658,7 +1695,7 @@ pub fn attachments_for_action(inv: &Inventory, agent: Uuid, action: &Action) -> 
                 point: *point,
             })
             .collect(),
-        Action::Force { wear, .. } => wear.clone(),
+        Action::Force { wear, .. } | Action::PutBack { wear, .. } => wear.clone(),
         Action::ImportJson { backup, .. } => {
             let available: HashSet<_> = backup.resolve(inv, agent).links.into_iter().map(|link| link.target).collect();
             backup

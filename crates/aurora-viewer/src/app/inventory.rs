@@ -1449,6 +1449,25 @@ impl App {
             }
             return;
         }
+        // (what stops it is in the panes already)
+        let _ = self.change_outfit(action, super::Origin::of(actor), Uuid::new_v4());
+    }
+
+    /// Sends a change of the outfit under the id `request`, in the name of
+    /// `origin`, which every message it still causes keeps: the objects are
+    /// worn and detached once the outfit is written. An error: why nothing
+    /// was sent. The user reads it in the panes, unless an assistant asked:
+    /// it is then the assistant's to be told.
+    pub(super) fn change_outfit(
+        &mut self,
+        action: crate::world::appearance::Action,
+        origin: super::Origin,
+        request: Uuid,
+    ) -> Result<(), String> {
+        if self.appearance_ui.pending.is_some() {
+            return Err("another change of the outfit is on its way".to_owned());
+        }
+        let actor = origin.actor();
         self.appearance_ui.saved_new = matches!(
             &action,
             crate::world::appearance::Action::Save(Some(_))
@@ -1472,18 +1491,28 @@ impl App {
         }
         match crate::world::appearance::plan(&self.world.inventory, action, &self.world.outfit_attachment_points()) {
             Ok((change, sync)) => {
-                let request = uuid::Uuid::new_v4();
                 self.appearance_ui.pending = Some((request, sync));
-                self.appearance_ui.pending_actor = actor;
+                self.appearance_ui.pending_origin = origin;
                 self.appearance_ui.attachments = attachments;
                 self.appearance_ui.worn_before = self.world.outfit_attachment_items();
-                self.appearance_ui.message.clear();
+                if !origin.is_agent() {
+                    self.appearance_ui.message.clear();
+                }
                 let mut command = NetCommand::UpdateOutfit { request, change };
                 // An attachment the outfit write left out must not reach the
                 // rez that follows: RLVa would refuse it as a whole.
                 let dropped = self.world.rlva_prepare_outfit(&mut command, actor);
                 self.appearance_ui.attachments.retain(|a| !dropped.contains(&a.item_id));
-                if !self.world.rlva_allows_command(&command, actor) {
+                let allowed = self.world.rlva_allows_command(&command, actor);
+                if origin.is_agent() && !(allowed && dropped.is_empty()) {
+                    // the user approved the whole change, not what a
+                    // restriction leaves of it
+                    self.appearance_ui.pending = None;
+                    self.appearance_ui.pending_origin = super::Origin::User;
+                    self.appearance_ui.attachments.clear();
+                    return Err("a restriction holds part of it".to_owned());
+                }
+                if !allowed {
                     self.appearance_ui.pending = None;
                     self.appearance_ui.attachments.clear();
                 } else if let NetCommand::UpdateOutfit { change, .. } = &mut command {
@@ -1495,12 +1524,16 @@ impl App {
                         self.world.agent_id,
                     );
                 }
-                self.send_from(command, actor);
+                self.send_as(command, origin);
+                Ok(())
             }
             Err(reason) => {
-                self.inventory_ui.message.clone_from(&reason);
-                self.appearance_ui.message = reason;
+                if !origin.is_agent() {
+                    self.inventory_ui.message.clone_from(&reason);
+                    self.appearance_ui.message.clone_from(&reason);
+                }
                 self.reload_outfit();
+                Err(reason)
             }
         }
     }

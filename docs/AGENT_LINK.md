@@ -5,18 +5,22 @@ Context Protocol, MCP, on the same PC) ask the viewer things. It is meant to
 propose, later, a narrow set of actions: tidy the inventory, look at the land
 where the user may build, build inside an area the user drew.
 
-**What exists today reads the user's own inventory, moves things in it and
-makes folders.** Nothing anyone else sees can change. It is off until the user
-turns it on (Preferences › Privacy › AI assistant).
+**What exists today reads the user's own inventory, moves things in it, makes
+folders, and puts on or takes off what the user's avatar wears.** The outfit is
+the only thing it can change that others see, and each change of it is asked.
+It is off until the user turns it on (Preferences › Privacy › AI assistant).
 
 | | State |
 |---|---|
 | The connection, its approval, the log, the AI assistant window | there |
 | `viewer_status`, `inventory_search`, `inventory_items`, `inventory_folder` | there |
 | `inventory_move`, `inventory_create_folder`, with their approval; `undo_last_batch` and the user's Undo | there |
+| `outfit_current`, `attach_points` | there |
+| `outfit_wear`, `outfit_take_off`, asked every time, with the same Undo | there |
 | Small inventory changes without asking | there, off at each connection |
 | Reading the world | the switch is shown; no tool uses it |
 | The build area, building | the rules only |
+| Snapshots, or any picture of the world | not offered |
 | Knowing whether somebody is at the computer | Windows only. On Linux and macOS it is "not known", which **refuses every change** there |
 
 What this page says of the rest is what it will have to do.
@@ -55,6 +59,10 @@ policy on bots is under review, and its post of December 2026 on scripted
 agents has not been read yet. Linden Lab is to be asked before any tool that
 changes the world ships.
 
+By "changes the world" we mean land: who owns it, its land impact, what stands
+on a parcel. An outfit is the avatar's own, and puts nothing on anyone's land.
+So the outfit tools do not wait for that answer.
+
 No reference viewer has this feature: it is Aurora's own.
 
 ## What the rules ask
@@ -83,8 +91,12 @@ Policy (the last one through a summary).
    to send any command, chat command or capability request.
 3. **Whole categories are absent.** Chat, instant messages, movement,
    teleports, sitting, touching, money, scripts, permissions and sales,
-   giving inventory, land and estate changes, export, snapshots, avatars:
-   there is no tool, so nothing can talk an assistant into using it.
+   giving inventory, land and estate changes, export, snapshots, other
+   people's avatars: there is no tool, so nothing can talk an assistant into
+   using it. "Scripts" means tools whose purpose is scripts: writing, editing,
+   compiling, resetting one, or setting it running. Wearing an object that
+   holds scripts is not that: nearly every object holds some, if only to
+   change its color, and it is what the user does by wearing it.
 4. **Other residents' data stays home.** What the user does not own is a place
    taken, without a name.
 5. **The creators' rules of the windows apply**, through the same functions,
@@ -97,7 +109,7 @@ Policy (the last one through a summary).
    at the computer. It is no way to raise a place's traffic.
 
 Two points are open, and both are settled before any tool that reads or
-changes the world exists:
+changes the world (land, above) exists:
 
 - **Estates that refuse scripted agents.** The world tools must not be a way
   to act on such an estate. What the viewer can know of an estate's rule is
@@ -130,6 +142,7 @@ declaration that contradicts itself is not registered.
 | `ExposesThirdParty` | Needs the user's choice to let the world be read, and a land requirement. |
 | `ChangesLocal` | Needs an approved batch, somebody at the computer, and a way to undo. |
 | `ReachesGrid` | Needs an approved batch and somebody at the computer. Bounded a second. One exception, the user's: "Small changes" below. |
+| `ChangesOwnAvatar` | Needs an approved batch every time and somebody at the computer. No land requirement: it is the user's avatar, wherever it stands. Never part of the small changes. Bounded a second and a day; one change of outfit is one action, however many things it changes. |
 | `VisibleToOthers` | Needs an approved plan with a preview, somebody at the computer, and a land requirement. Bounded a second and a day. |
 | `Irreversible` | Needs somebody at the computer, and the request says so. |
 | `RunsScripts`, `CostsMoney` | Always refused. |
@@ -150,9 +163,10 @@ the user may see and do, and a filter for each tool would be a way around it.
 
 A tool never sends anything itself. The viewer has one function that turns an
 assistant's action into a message to the grid (`App::send_agent`), from a
-closed list. It holds one action today: a change of the user's own inventory
-(move things, make a folder, send an empty folder it made to the Trash). The
-rules are read again there, at the moment it is sent.
+closed list. It holds two actions today: a change of the user's own inventory
+(move things, make a folder, send an empty folder it made to the Trash), and a
+change of what the user wears. The rules are read again there, at the moment it
+is sent.
 
 ### What an answer can hold
 
@@ -196,13 +210,51 @@ window's own rules, through the same functions, then stricter ones:
   many of those the assistant named are left out, by reason. A plan that
   changes nothing is refused.
 
-There is no tool to rename, delete, copy, link or wear. General rule: a tool
+There is no tool to rename, delete, copy or link. General rule: a tool
 accepts no value of the assistant's longer than the request can show.
 
 The changes go 50 at a time, one group a second, and the next one leaves only
 once the server took the last. The user's own change goes first. The server
 says nothing of each thing moved: after each group the viewer looks at the
 inventory, and reports what is there. An error stops the work where it is.
+
+### What can change in the outfit
+
+`outfit_wear` puts on clothing, body parts and objects; `outfit_take_off` takes
+off clothing and objects. They go through the same plan and the same sends as
+the user's own windows. 20 things a call at most, by their ids.
+
+- **Wearing adds.** Unless the assistant says `replace`, what is worn stays:
+  clothing goes over the layers of its type, an object beside the others of
+  its point. With `replace`, clothing takes the place of the top layer of its
+  type, and an object of all that its point holds.
+- An object goes to the attachment point given, or to the one it was last worn
+  on. One that is worn already and is given another point moves there.
+- **What comes off or moves is in the request, all of it**, whatever the
+  assistant named: a body part always replaces the one of its kind, and a full
+  type of clothing loses its top layer. The viewer works it out. If it is no
+  longer true when the change is sent, nothing is sent, and the assistant has
+  to ask again.
+- One item that cannot be worn refuses the whole call, with the reason: a
+  Library item, one in the Trash, a link, a gesture, several objects in one,
+  the viewer's own scripting bridge. So does an object that would replace what
+  is on a point when it was never worn and no point is given, two that would
+  replace each other, and more objects than the user can wear. A body part is
+  never taken off.
+- Nothing changes while the outfit is still loading.
+
+The server says that the outfit is written, not what became of each object. The
+viewer looks at the avatar, for a time that grows with the number of things,
+and names those it did not see come on or off (`not_seen`). A parcel or a
+script can refuse an object: the viewer does not guess which from the alerts.
+
+Undoing puts back what is still where the change left it. A thing goes back only
+if the user has put nothing else in its place since; the rest is left, and
+counted. An object an experience attached for a while has no item: the request
+says that it cannot come back.
+
+`outfit_current` and `attach_points` only read. Temporary attachments are listed
+by their place, without a name: they are not the user's.
 
 ### Result sets
 
@@ -235,7 +287,8 @@ and the viewer shows the request. One choice of the user's, below, lets small
 ones run.
 
 - A **batch** of local changes shows the operation, the number of things (the
-  frozen list's own count), a few names and the whole list.
+  frozen list's own count), a few names and the whole list. A change of outfit
+  is a batch too, and shows all that comes off or moves.
 - A **plan** others would see also needs a preview in the world.
 - The request is made from what the viewer understood, never from a text
   the assistant wrote for it. Where a value is the assistant's (a tag, a
@@ -263,7 +316,8 @@ connection. On, a move runs without a request while all of this holds:
   one included. A folder counts with all it holds. Past it, the next change
   asks, whatever is turned on, and approving starts the count again. Turning
   the choice off and on, or connecting again, does not;
-- it makes no folder and shows no word of the assistant's: those always ask.
+- it makes no folder and shows no word of the assistant's: those always ask;
+- it changes nothing that the avatar wears.
 
 The count runs over all the changes, not for each one, because an assistant
 misled by a text of the inventory could make many small ones. Turning the
@@ -313,6 +367,7 @@ These numbers are ours. They do not come from a rule of Linden Lab.
 | Actions others see | one at a time, 2 a second, 1,500 a day |
 | Inventory changes | 1,000 things a plan, 50 a second in one group; no limit a day |
 | Inventory changes without asking | 25 things since the user's last approval |
+| Changes of outfit | 20 things a call; each call is one of the actions others see |
 | Parcels looked up | one a call at a time, 8 a second, 2,000 a day |
 | Objects made | 200 (a setting, 1,000 at most), a tenth of the parcel's free room always left |
 | Jobs | 4 active, an hour each at most |

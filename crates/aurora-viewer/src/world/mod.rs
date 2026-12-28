@@ -168,6 +168,7 @@ pub mod contact_sets;
 pub mod derender;
 pub mod dialog_names;
 pub mod direct_history;
+pub mod dressing;
 pub mod edit_echo;
 pub mod eep;
 pub mod eep_env;

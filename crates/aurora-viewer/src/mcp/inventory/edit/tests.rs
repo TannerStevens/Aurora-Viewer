@@ -159,10 +159,13 @@ impl Test {
             sends: &mut sends,
         };
         let result = act(&mut self.core, &mut viewer, now);
-        for AgentCmd::Inventory {
-            request, change, token, ..
-        } in sends
-        {
+        for send in sends {
+            let AgentCmd::Inventory {
+                request, change, token, ..
+            } = send
+            else {
+                panic!("{send:?}")
+            };
             assert!(change.things() as u32 <= token.things());
             self.send(request, change);
         }

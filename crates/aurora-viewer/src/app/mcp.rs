@@ -2,10 +2,11 @@
 //! its windows, its demo, and the one door from an assistant to the grid.
 
 use super::App;
-use crate::mcp::{AgentCmd, Frame, InventoryChange, Tip};
+use crate::mcp::{AgentCmd, Dressed, Frame, InventoryChange, OutfitChange, Tip};
 use crate::ui::agent_link::{self, Action, SessionView, View};
 use crate::world::notifications::{Data, Kind};
 use aurora_i18n::tr;
+use aurora_mcp::budget::GridToken;
 use aurora_mcp::job::JobId;
 use aurora_mcp::session::Choice;
 use aurora_mcp_link::demo_client::Script;
@@ -15,8 +16,9 @@ use std::time::{Duration, Instant};
 
 /// Who a command comes from. It never leaves the viewer: the server sees no
 /// difference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Origin {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Origin {
+    #[default]
     User,
     /// An object, through RLVa or the scripts' own commands.
     Script(uuid::Uuid),
@@ -27,28 +29,32 @@ pub(super) enum Origin {
 /// Only [`App::send_agent`] makes one. A job's number is never given twice
 /// during a login: the log says which session it was of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Stamp {
+pub(crate) struct Stamp {
     job: JobId,
 }
 
 impl Origin {
     /// As `actor` stands on the send path: nil for the user.
-    pub(super) fn of(actor: uuid::Uuid) -> Origin {
+    pub(crate) fn of(actor: uuid::Uuid) -> Origin {
         if actor.is_nil() { Origin::User } else { Origin::Script(actor) }
     }
 
     /// An assistant acts for the user, under the same restrictions.
-    pub(super) fn actor(self) -> uuid::Uuid {
+    pub(crate) fn actor(self) -> uuid::Uuid {
         match self {
             Origin::Script(actor) => actor,
             Origin::User | Origin::Agent(_) => uuid::Uuid::nil(),
         }
     }
 
+    pub(super) fn is_agent(self) -> bool {
+        matches!(self, Origin::Agent(_))
+    }
+
     /// Whether a command RLVa refuses is said to the user: an assistant's is
     /// told to the assistant, by its job.
     pub(super) fn refusal_shown(self) -> bool {
-        !matches!(self, Origin::Agent(_)) && crate::world::rlva::refusal_shown(self.actor())
+        !self.is_agent() && crate::world::rlva::refusal_shown(self.actor())
     }
 }
 
@@ -74,6 +80,8 @@ enum Demo {
     Discloses,
     /// It asks to move what it finds into a new folder.
     Moves { auto: bool },
+    /// It reads the outfit, puts something on, then takes it off.
+    Wears { auto: bool },
     /// Many small moves, for the switch that lets them run without asking.
     Small { auto: bool },
 }
@@ -81,7 +89,10 @@ enum Demo {
 impl Demo {
     /// The demo clicks in the user's place, for a run nobody looks at.
     fn auto(self) -> bool {
-        matches!(self, Demo::Accepts | Demo::Moves { auto: true } | Demo::Small { auto: true })
+        matches!(
+            self,
+            Demo::Accepts | Demo::Moves { auto: true } | Demo::Wears { auto: true } | Demo::Small { auto: true }
+        )
     }
 }
 
@@ -92,6 +103,8 @@ fn demo_mode() -> Option<Demo> {
         "disclose" => Some(Demo::Discloses),
         "move" => Some(Demo::Moves { auto: false }),
         "move-auto" => Some(Demo::Moves { auto: true }),
+        "wear" => Some(Demo::Wears { auto: false }),
+        "wear-auto" => Some(Demo::Wears { auto: true }),
         "small" => Some(Demo::Small { auto: false }),
         "small-auto" => Some(Demo::Small { auto: true }),
         "" | "0" => None,
@@ -145,7 +158,9 @@ impl App {
             account_name: &account_name,
             attended: crate::mcp::attended(self.demo),
             protected: &self.settings.inventory.protected,
-            busy: !self.inventory_ui.external_edit_ready() || self.world.inventory.undo.busy(),
+            // (the links of objects that just arrived included: they are
+            // written to the outfit too)
+            busy: !self.inventory_ui.external_edit_ready() || self.world.inventory.undo.busy() || self.appearance_ui.pending.is_some(),
             now: crate::mcp::now(),
         };
         let tips = self.mcp.update(self.net.runtime(), &mut self.world, &frame);
@@ -168,12 +183,43 @@ impl App {
     /// each written out here as the command it is, under the rules of this
     /// moment, then sent like the user's own.
     fn send_agent(&mut self, cmd: AgentCmd) {
-        let AgentCmd::Inventory {
-            job,
-            request,
-            change,
-            token,
-        } = cmd;
+        match cmd {
+            AgentCmd::Inventory {
+                job,
+                request,
+                change,
+                token,
+            } => self.send_agent_inventory(job, request, change, token),
+            AgentCmd::Outfit {
+                job,
+                request,
+                change,
+                token,
+            } => self.send_agent_outfit(job, request, change, token),
+        }
+    }
+
+    /// The outfit changes as it does from the user's own windows: the same
+    /// plan, the same writes, the same restrictions.
+    fn send_agent_outfit(&mut self, job: JobId, request: uuid::Uuid, change: OutfitChange, token: GridToken) {
+        log::info!(
+            "agent link: {job}: outfit change of {} things, {} action",
+            change.things(),
+            token.things()
+        );
+        if let Err(why) = self.change_outfit(change.action(), Origin::Agent(Stamp { job }), request) {
+            log::warn!("agent link: {job}: outfit change not sent: {why}");
+            self.mcp.dressed(request, Dressed::NotSent);
+        }
+    }
+
+    /// The server's answer to an outfit change of [`App::send_agent`].
+    pub(super) fn agent_link_dressed(&mut self, request: uuid::Uuid, accepted: bool) {
+        self.mcp
+            .dressed(request, if accepted { Dressed::Written } else { Dressed::Refused });
+    }
+
+    fn send_agent_inventory(&mut self, job: JobId, request: uuid::Uuid, change: InventoryChange, token: GridToken) {
         let worn = crate::ui::appearance::items::worn_items(&self.world);
         let inv = &mut self.world.inventory;
         let mutation = if change.things() as u32 > token.things() {
@@ -342,6 +388,9 @@ impl App {
                 disclosed: mode != Demo::Discloses,
             };
             crate::world::inventory::demo::seed(&mut self.world.inventory, self.world.agent_id);
+            if let Demo::Wears { .. } = mode {
+                crate::demo::worn::dress(&mut self.world);
+            }
         }
         if self.frame_count > 300
             && !matches!(mode, Demo::Listens | Demo::Discloses)
@@ -367,8 +416,19 @@ impl App {
     }
 
     /// The user's clicks, in the runs nobody looks at: the first request is
-    /// approved after a while on screen; then, for `move-auto`, Undo.
+    /// approved after a while on screen; then, for `move-auto`, Undo. For
+    /// `wear-auto`, both requests are approved, then the last one is undone.
     fn demo_agent_link_clicks(&mut self, mode: Demo) {
+        if let Demo::Wears { auto: true } = mode {
+            if self.frame_count >= 900 && self.frame_count % 600 == 300 {
+                if let Some(job) = self.mcp.prompt().map(|(job, _)| job) {
+                    self.agent_link_action(Action::Answer(job, true));
+                } else if self.frame_count == 3300 {
+                    self.agent_link_action(Action::Undo);
+                }
+            }
+            return;
+        }
         let (Demo::Moves { auto: true } | Demo::Small { auto: true }) = mode else {
             return;
         };
@@ -402,6 +462,27 @@ fn script(mode: Demo) -> Script {
                     ("inventory_move", to)
                 }
                 3 => ("inventory_folder", json!({ "folder": id(&result["result"]["folder"], "folder") })),
+                _ => return None,
+            })
+        }),
+        Demo::Wears { .. } => Box::new(move |last| {
+            step += 1;
+            Some(match step {
+                1 => ("attach_points", json!({})),
+                2 => ("outfit_current", json!({})),
+                3 => {
+                    // what is on the back goes where the hair is
+                    let on = |row: &&Value, point: &str| row["point"]["name"]["untrusted"] == point;
+                    let rows = last["result"]["worn"].as_array().cloned().unwrap_or_default();
+                    let back = rows.iter().find(|row| on(row, "Spine"))?;
+                    let hair = rows.iter().find(|row| on(row, "Skull"))?;
+                    ids = vec![id(&back["id"], "item")];
+                    let wear = json!({ "ids": ids, "replace": true, "point": hair["point"]["id"] });
+                    ("outfit_wear", wear)
+                }
+                4 => ("outfit_current", json!({})),
+                5 => ("outfit_take_off", json!({ "ids": ids })),
+                6 => ("outfit_current", json!({})),
                 _ => return None,
             })
         }),

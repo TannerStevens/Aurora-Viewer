@@ -64,7 +64,7 @@ const PLAIN: Rule = Rule {
 };
 
 /// One row for each flag.
-const RULES: [Rule; 7] = [
+const RULES: [Rule; 8] = [
     Rule {
         flag: Flag::ExposesThirdParty,
         world_read: true,
@@ -89,6 +89,15 @@ const RULES: [Rule; 7] = [
         flag: Flag::VisibleToOthers,
         attended: true,
         approval: Some(Kind::Plan),
+        ..PLAIN
+    },
+    Rule {
+        flag: Flag::ChangesOwnAvatar,
+        attended: true,
+        // a list, not a preview: what goes on and what comes off is named.
+        // Never unasked: `may_run_unasked` takes a change of the inventory
+        // and nothing more
+        approval: Some(Kind::Batch),
         ..PLAIN
     },
     Rule {
@@ -245,7 +254,13 @@ mod tests {
     fn nothing_changes_while_the_user_is_away() {
         for attended in [Attended::Away, Attended::Unknown] {
             let facts = Facts { attended, ..FINE };
-            for flag in [Flag::ChangesLocal, Flag::ReachesGrid, Flag::VisibleToOthers, Flag::Irreversible] {
+            for flag in [
+                Flag::ChangesLocal,
+                Flag::ReachesGrid,
+                Flag::VisibleToOthers,
+                Flag::ChangesOwnAvatar,
+                Flag::Irreversible,
+            ] {
                 assert_eq!(evaluate(&tool(&[flag]), &granted(), &facts), Err(Refusal::Away), "{flag:?}");
             }
             assert!(evaluate(&tool(&[]), &granted(), &facts).is_ok(), "reading goes on");
@@ -260,6 +275,7 @@ mod tests {
         assert_eq!(approval(&[Flag::ExposesThirdParty]), None);
         assert_eq!(approval(&[Flag::ReachesGrid]), Some(Kind::Batch));
         assert_eq!(approval(&[Flag::ChangesLocal]), Some(Kind::Batch));
+        assert_eq!(approval(&[Flag::ChangesOwnAvatar, Flag::ReachesGrid]), Some(Kind::Batch));
         assert_eq!(approval(&[Flag::VisibleToOthers, Flag::ReachesGrid]), Some(Kind::Plan));
         assert_eq!(approval(&[Flag::ChangesLocal, Flag::VisibleToOthers]), Some(Kind::Plan));
     }

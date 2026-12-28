@@ -162,6 +162,7 @@ fn prompt(quoted: &str, characters: usize) -> Prompt {
         query: Vec::new(),
         samples: vec!["Red Dress".into()],
         ids: None,
+        also: Vec::new(),
     }
 }
 

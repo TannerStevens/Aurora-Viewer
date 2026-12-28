@@ -106,7 +106,7 @@ impl Refusal {
             Refusal::BadArguments(what) | Refusal::Tool(what) => what,
             Refusal::RateLimited => "Too many requests: wait a moment.",
             Refusal::RlvaHeld => "The user is under an RLVa restriction: no tool runs while it holds.",
-            Refusal::RunsScripts => "Nothing that runs scripts is allowed.",
+            Refusal::RunsScripts => "No tool that writes, compiles, resets or starts scripts is allowed.",
             Refusal::CostsMoney => "Nothing that costs money is allowed.",
             Refusal::ScopeNotGranted => "The user has not granted this group of tools.",
             Refusal::WorldReadOff => "The user has not turned on reading the world for this session.",

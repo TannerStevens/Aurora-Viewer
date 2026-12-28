@@ -13,10 +13,12 @@
 
 mod audit_log;
 mod inventory;
+mod outfit;
 mod presence;
 mod relay;
 
 pub use inventory::edit::{Change as InventoryChange, mutation as inventory_mutation};
+pub use outfit::Change as OutfitChange;
 pub use presence::attended;
 pub use relay::relay;
 
@@ -67,6 +69,27 @@ pub enum AgentCmd {
         /// Taken from the core's send rate, for this change only.
         token: GridToken,
     },
+    /// Put on or take off things of the user's own.
+    Outfit {
+        job: JobId,
+        /// What became of it comes back under this id ([`Dressed`]).
+        request: Uuid,
+        change: OutfitChange,
+        /// One action, however many things it changes.
+        token: GridToken,
+    },
+}
+
+/// What became of an [`AgentCmd::Outfit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dressed {
+    /// The outfit is written. The objects still come on and off, each in its
+    /// time.
+    Written,
+    /// The server refused it, or its answer was lost: part may be done.
+    Refused,
+    /// Nothing left the viewer.
+    NotSent,
 }
 
 /// What a tool sees of the viewer, and where it puts what it wants sent.
@@ -74,7 +97,7 @@ pub struct Context<'a> {
     pub world: &'a mut World,
     /// The folders the user locked.
     pub protected: &'a HashSet<Uuid>,
-    /// A change of the user's own is on its way: it goes first.
+    /// A change of the inventory or the outfit is on its way: it goes first.
     pub busy: bool,
     sends: &'a mut Vec<AgentCmd>,
 }
@@ -115,6 +138,8 @@ pub trait Provider {
     /// The answer to an [`AgentCmd::Inventory`], which the inventory has
     /// already. `made`: the folder it made.
     fn edited(&mut self, _request: Uuid, _accepted: bool, _made: Option<Uuid>) {}
+    /// What became of an [`AgentCmd::Outfit`].
+    fn dressed(&mut self, _request: Uuid, _outcome: Dressed) {}
 }
 
 /// The providers, and which one holds what for a job.
@@ -158,7 +183,10 @@ impl Providers {
 }
 
 fn all_providers() -> Vec<Box<dyn Provider>> {
-    vec![Box::new(inventory::InventoryProvider::default())]
+    vec![
+        Box::new(inventory::InventoryProvider::default()),
+        Box::new(outfit::OutfitProvider::default()),
+    ]
 }
 
 /// What the last frame said of the user and their settings.
@@ -444,7 +472,7 @@ pub struct Frame<'a> {
     pub attended: Attended,
     /// The folders the user locked.
     pub protected: &'a HashSet<Uuid>,
-    /// A change of the user's own inventory waits for the server.
+    /// A change of the user's inventory or outfit waits for the server.
     pub busy: bool,
     pub now: Now,
 }
@@ -656,6 +684,13 @@ impl Mcp {
             provider.edited(request, accepted, made);
         }
         self.sent.remove(&request).unwrap_or_default()
+    }
+
+    /// What became of an outfit change sent.
+    pub fn dressed(&mut self, request: Uuid, outcome: Dressed) {
+        for provider in self.link.iter_mut().flat_map(|link| &mut link.providers.list) {
+            provider.dressed(request, outcome);
+        }
     }
 
     pub fn listening(&self) -> bool {

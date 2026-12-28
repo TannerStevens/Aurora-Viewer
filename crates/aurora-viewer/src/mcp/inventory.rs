@@ -229,7 +229,7 @@ fn bad<T>(why: &'static str) -> Read<T> {
 }
 
 /// A boolean argument that may be left out.
-fn flag(args: &Value, name: &str) -> Read<Option<bool>> {
+pub(super) fn flag(args: &Value, name: &str) -> Read<Option<bool>> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),
@@ -237,7 +237,7 @@ fn flag(args: &Value, name: &str) -> Read<Option<bool>> {
     }
 }
 
-fn number(args: &Value, name: &str, range: std::ops::RangeInclusive<i64>) -> Read<Option<i64>> {
+pub(super) fn number(args: &Value, name: &str, range: std::ops::RangeInclusive<i64>) -> Read<Option<i64>> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => match value.as_i64() {

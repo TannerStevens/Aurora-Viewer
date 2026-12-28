@@ -273,9 +273,45 @@ pub fn seed_sound(world: &mut crate::world::World, chime: Uuid) {
 
 /// The inventory item the object is worn from, in the current outfit.
 pub fn seed_inventory(world: &mut crate::world::World) {
+    crate::world::appearance::seed_demo(&mut world.inventory, world.agent_id);
+    seed_backpack(world);
+}
+
+/// The whole demo outfit on our avatar, the backpack included, for an
+/// inventory that is seeded already (AURORA_DEMO_AGENT_LINK=wear).
+pub fn dress(world: &mut crate::world::World) {
+    seed_backpack(world);
+    let inv = &world.inventory;
+    let links = crate::world::appearance::cof(inv).map(|cof| crate::world::appearance::folder_links(inv, cof));
+    let objects = links
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|link| inv.items.get(&link.target))
+        .filter(|item| item.asset_type == 6 && item.id != item_id())
+        .map(|item| {
+            outfit_attachment(&aurora_net::AttachRequest {
+                item_id: item.id,
+                owner_id: item.owner,
+                point: 0,
+                add: true,
+                flags: item.flags,
+                group_mask: 0,
+                everyone_mask: 0,
+                next_owner_mask: 0,
+                name: item.name.clone(),
+                desc: String::new(),
+            })
+        })
+        .collect();
+    world.apply(NetEvent::ObjectUpdates { handle: HANDLE, objects });
+    for event in events() {
+        world.apply(event);
+    }
+}
+
+fn seed_backpack(world: &mut crate::world::World) {
     use crate::world::appearance::{self, Action};
     let inv = &mut world.inventory;
-    appearance::seed_demo(inv, world.agent_id);
     let Some(mut item) = inv.items.values().find(|item| item.asset_type == 6).cloned() else {
         return;
     };

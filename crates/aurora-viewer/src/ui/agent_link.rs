@@ -10,7 +10,7 @@
 use crate::theme::Palette;
 use crate::ui::widgets::{self, ActionKind, Floater};
 use aurora_i18n::tr;
-use aurora_mcp::approval::{Line, Prompt, Shown};
+use aurora_mcp::approval::{Also, Consequence, Line, Prompt, Shown};
 use aurora_mcp::audit::{Answer, End, Event, Record};
 use aurora_mcp::budget::SOFT_CAP;
 use aurora_mcp::job::JobId;
@@ -75,7 +75,7 @@ impl From<&Record> for Row {
             Event::Undone { left: 0, .. } => ("arrow-back-up", tr!("agent-link-log-put-back").to_owned(), false),
             Event::Undone { left, .. } => (
                 "arrow-back-up",
-                tr!("agent-link-log-put-back-partly", count = i64::from(*left)),
+                tr!("agent-link-log-put-back-except", count = i64::from(*left)),
                 false,
             ),
             Event::Ended(why) => {
@@ -257,7 +257,7 @@ fn connected(ui: &mut egui::Ui, p: &Palette, session: &SessionView<'_>, out: &mu
     ui.add(egui::Label::new(RichText::new(tr!("agent-link-calls-itself", client = session.client)).color(p.ink)).wrap());
     ui.add_space(2.0);
     note(ui, p, tr!("agent-link-session-only"));
-    let small = tr!("agent-link-small-changes-hint", cap = i64::from(SOFT_CAP));
+    let small = tr!("agent-link-small-changes-scope", cap = i64::from(SOFT_CAP));
     for (choice, on, label, hint) in [
         (
             Choice::FriendsAndPlaces,
@@ -347,6 +347,12 @@ fn request(
             all_of(ui, p, ids, names);
         });
     }
+    for (what, title) in [
+        (Also::ComesOff, tr!("agent-link-comes-off")),
+        (Also::Moves, tr!("agent-link-moves")),
+    ] {
+        effects(ui, p, prompt.also.iter().filter(|also| also.what == what), title);
+    }
     if prompt.irreversible {
         ui.add(egui::Label::new(RichText::new(tr!("agent-link-change-irreversible")).color(p.danger)).wrap());
     }
@@ -381,6 +387,20 @@ fn all_of(ui: &mut egui::Ui, p: &Palette, ids: &[Uuid], names: &dyn Fn(Uuid) -> 
         });
 }
 
+/// What else the change does, all of it, in sight without a click: the
+/// assistant did not name it, and the user must not miss it. The window
+/// scrolls when it is long.
+fn effects<'a>(ui: &mut egui::Ui, p: &Palette, list: impl Iterator<Item = &'a Consequence>, title: &str) {
+    let mut list = list.peekable();
+    if list.peek().is_none() {
+        return;
+    }
+    ui.add(egui::Label::new(RichText::new(title).strong().color(p.ink)).wrap());
+    for also in list {
+        ui.add(egui::Label::new(RichText::new(&also.name).size(12.0).color(p.ink)).wrap());
+    }
+}
+
 /// What a line of a request says, by the tools' own words.
 fn label_of(label: &'static str) -> &'static str {
     match label {
@@ -404,6 +424,9 @@ fn label_of(label: &'static str) -> &'static str {
         "trash" => tr!("agent-link-line-trash"),
         "library" => tr!("agent-link-line-library"),
         "folder" => tr!("agent-link-line-folder"),
+        "attach_to" => tr!("agent-link-line-attach-to"),
+        "left_already_worn" => tr!("agent-link-line-left-worn"),
+        "left_not_worn" => tr!("agent-link-line-left-not-worn"),
         // of a group of tools another part of the viewer added
         other => other,
     }
@@ -415,6 +438,9 @@ fn value_of(value: &'static str) -> &'static str {
         "move_items" => tr!("agent-link-value-move-items"),
         "move_folders" => tr!("agent-link-value-move-folders"),
         "create_folder" => tr!("agent-link-value-create-folder"),
+        "wear" => tr!("agent-link-value-wear"),
+        "wear_replacing" => tr!("agent-link-value-wear-replacing"),
+        "take_off" => tr!("agent-link-value-take-off"),
         "undo" => tr!("agent-link-value-undo"),
         "not_loaded" => tr!("agent-link-value-not-loaded"),
         "yes" => tr!("common-yes"),
@@ -454,7 +480,7 @@ fn changes(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, out: &mut Option<Act
         let text = if waits {
             tr!("agent-link-running-waits", done = i64::from(done), total = i64::from(total))
         } else {
-            tr!("agent-link-running", done = i64::from(done), total = i64::from(total))
+            tr!("agent-link-changing", done = i64::from(done), total = i64::from(total))
         };
         let width = ui.available_width();
         widgets::progress(ui, p, "agent_link_running", done as f32 / total as f32, width, &text, None);
@@ -464,7 +490,7 @@ fn changes(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, out: &mut Option<Act
             if widgets::action_button(ui, p, "arrow-back-up", tr!("agent-link-undo"), ActionKind::Flat, BUTTON).clicked() {
                 *out = Some(Action::Undo);
             }
-            note(ui, p, &tr!("agent-link-undo-hint", count = i64::from(things)));
+            note(ui, p, &tr!("agent-link-undo-scope", count = i64::from(things)));
         });
     }
 }
@@ -573,8 +599,8 @@ pub fn disclosure(ctx: &egui::Context, p: &Palette) -> Option<bool> {
         for text in [
             tr!("agent-link-disclosure-what"),
             tr!("agent-link-disclosure-provider"),
-            tr!("agent-link-disclosure-changes"),
-            tr!("agent-link-disclosure-cannot"),
+            tr!("agent-link-disclosure-can-change"),
+            tr!("agent-link-disclosure-never"),
             tr!("agent-link-disclosure-log"),
             tr!("agent-link-disclosure-scripted"),
         ] {

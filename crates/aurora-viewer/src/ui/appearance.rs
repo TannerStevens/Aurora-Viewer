@@ -123,7 +123,9 @@ pub struct AppearanceUi {
     /// The order of the outfits, kept in the settings (`app.rs`).
     pub sort: crate::world::outfit_folders::Sort,
     pub pending: Option<(Uuid, bool)>,
-    pub pending_actor: Uuid,
+    /// Who asked for the change that is pending: all it still sends is sent
+    /// in their name.
+    pub pending_origin: crate::app::Origin,
     pub saved_new: bool,
     pub attachments: Vec<aurora_net::AttachRequest>,
     /// Only objects already worn when this COF write began may be detached

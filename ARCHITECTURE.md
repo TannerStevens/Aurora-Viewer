@@ -1059,6 +1059,11 @@ an Animesh refused at the account limit leaves no link to retry at login (#1623)
 `sync_with_attachments` protects requested objects that arrive during COF readback
 from the intermediate detach list and preserves explicit attachment points/modes.
 
+`world/dressing.rs` holds what must be known before an outfit change: whether an
+item can be worn (the inventory window and Agent Link ask it), what a planned
+change puts on, takes off and moves, the account's attachment limit
+(`World::attachment_limit`) and the list of attachment points.
+
 `world/attachment_inventory.rs` fetches missing inventory records for ordinary
 attachments independently of open floaters, with bounded retries. Once login
 restoration and interactive outfit changes finish, it adds missing Current Outfit
@@ -3489,11 +3494,14 @@ for each part of the viewer that gives tools; `mcp/inventory.rs`: the first
 one, which searches with the inventory window's own `ui::inventory::smart`;
 `mcp/inventory/edit.rs`: moving things and making folders, judged by the
 window's own rules when planned and again when sent, with its own record for
-Undo; `mcp/presence.rs`: whether somebody is at the computer (Windows only);
+Undo; `mcp/outfit.rs`: what is worn and the attachment points, putting on and
+taking off, with its own record for Undo (`world/dressing.rs` works out what a
+change takes off or moves); `mcp/presence.rs`: whether somebody is at the computer (Windows only);
 `mcp/audit_log.rs`: the log, on a thread of its own; `mcp/relay.rs`:
 `--mcp-stdio`. `app/mcp.rs` runs it once a frame (`update_mcp`, one call a
 frame at most) and holds `send_agent`, the only way from a tool to the grid:
-a closed list of actions (`AgentCmd`: a change of the inventory). `Origin`
+a closed list of actions (`AgentCmd`: a change of the inventory or of the
+outfit, the latter through `App::change_outfit` like the user's own). `Origin`
 says who asked for a command (the user, a scripted object, the assistant); it
 never leaves the viewer. `ui/agent_link.rs` has the
 windows. A tool added elsewhere implements `Provider` and is listed in

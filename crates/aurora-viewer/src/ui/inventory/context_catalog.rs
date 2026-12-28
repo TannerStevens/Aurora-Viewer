@@ -1265,12 +1265,9 @@ fn item_attachments(
     let wear = ready
         && !facts.appearance_busy
         && selected.len() == ids.len()
-        && selected.iter().all(|id| {
-            !facts.worn.contains(id)
-                && !rules::library(inv, *id)
-                && !rules::in_type(inv, *id, 14)
-                && inv.items.get(id).is_some_and(|it| matches!(it.asset_type, 5 | 6 | 13))
-        });
+        && selected
+            .iter()
+            .all(|id| crate::world::dressing::wearable(inv, *id, &facts.worn).is_ok());
     // The entries clicked (links or items), one per original when the
     // selection is complete: a link is worn by its own folder's locks.
     let entries = if selected.len() == ids.len() { ids } else { selected };

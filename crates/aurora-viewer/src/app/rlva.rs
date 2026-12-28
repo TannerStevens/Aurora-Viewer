@@ -253,12 +253,12 @@ impl App {
         }
         self.create_landmark_ui.apply_rlva_privacy(self.world.rlva.has("showloc"));
         self.media.enforce_focus(&self.world);
-        if !self.rlva_switch.running() && !self.appearance_ui.pending_actor.is_nil() {
+        if !self.rlva_switch.running() && !self.appearance_ui.pending_origin.actor().is_nil() {
             if let Some((_, sync)) = self.appearance_ui.pending.as_mut() {
                 *sync = false;
             }
             self.appearance_ui.attachments.clear();
-            self.appearance_ui.pending_actor = Uuid::nil();
+            self.appearance_ui.pending_origin = super::Origin::User;
         }
         self.world.rlva_controllers_tick(Instant::now());
         let login_locked = self.world.rlva.has("tploc") || (self.world.agent.is_sitting() && self.world.rlva.has("unsit"));

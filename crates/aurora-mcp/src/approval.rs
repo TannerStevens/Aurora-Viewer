@@ -59,6 +59,24 @@ pub struct Line {
     pub value: Shown,
 }
 
+/// What happens to a thing the call did not name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Also {
+    /// It is worn, and comes off.
+    ComesOff,
+    /// It is worn, and goes to another place.
+    Moves,
+}
+
+/// One thing that changes along with those the call named: found by the
+/// viewer, never by the assistant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Consequence {
+    pub what: Also,
+    /// Its name, one of the user's own things.
+    pub name: String,
+}
+
 /// What a tool wants to do, as it understood it. Nothing has changed yet.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Proposal {
@@ -67,6 +85,8 @@ pub struct Proposal {
     /// Names of some of the things concerned: the user's own things only,
     /// never a text of the arguments.
     pub samples: Vec<String>,
+    /// What else changes, all of it: the request shows the whole list.
+    pub also: Vec<Consequence>,
     /// How many things are concerned; ignored when the call gave ids or a
     /// set: the core counts those itself.
     pub count: usize,
@@ -101,6 +121,9 @@ pub struct Prompt {
     /// The search the things come from, if they come from one.
     pub query: Vec<Line>,
     pub samples: Vec<String>,
+    /// What comes off or moves without being named by the call. Never cut
+    /// short: it is what the user could not have known.
+    pub also: Vec<Consequence>,
     /// The full list of what will change, one click away.
     pub ids: Option<Arc<[Uuid]>>,
 }
@@ -124,6 +147,14 @@ impl Prompt {
             lines: proposal.lines.into_iter().map(|line| guard(line, arguments)).collect(),
             query: selected.map(|(_, query)| query.iter().map(condition).collect()).unwrap_or_default(),
             samples: proposal.samples.iter().take(MAX_SAMPLES).map(|name| one_line(name, NAME)).collect(),
+            also: proposal
+                .also
+                .into_iter()
+                .map(|also| Consequence {
+                    name: one_line(&also.name, NAME),
+                    ..also
+                })
+                .collect(),
             ids,
         }
     }
@@ -275,6 +306,32 @@ mod tests {
         let prompt = Prompt::new("t", Kind::Batch, false, proposal, Some((&ids, &[])), &json!({}));
         assert_eq!((prompt.count, prompt.given), (150, Some(214)));
         assert_eq!(prompt.ids.map(|all| all.len()), Some(150));
+    }
+
+    #[test]
+    fn what_else_changes_is_shown_whole_and_on_one_line() {
+        let also = (0..30).map(|n| Consequence {
+            what: if n % 2 == 0 { Also::ComesOff } else { Also::Moves },
+            name: format!("hat\n{n}{}", "x".repeat(200)),
+        });
+        let proposal = Proposal {
+            also: also.collect(),
+            ..Proposal::default()
+        };
+        let ids: Arc<[Uuid]> = Arc::from([Uuid::from_u128(1)]);
+        let prompt = Prompt::new("t", Kind::Batch, false, proposal, Some((&ids, &[])), &json!({}));
+        assert_eq!(
+            (prompt.count, prompt.also.len()),
+            (1, 30),
+            "not limited to the ids, nor to the samples"
+        );
+        assert_eq!(prompt.also[1].what, Also::Moves);
+        assert!(
+            prompt
+                .also
+                .iter()
+                .all(|also| !also.name.contains('\n') && also.name.chars().count() <= NAME)
+        );
     }
 
     #[test]

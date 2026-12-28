@@ -17,20 +17,27 @@ pub enum Flag {
     ReachesGrid,
     /// Other residents see the result.
     VisibleToOthers,
+    /// Changes what the user's own avatar wears. Others see it, but nothing
+    /// is placed on any land: it asks for no right to build, and is asked for
+    /// every time.
+    ChangesOwnAvatar,
     /// Cannot be undone.
     Irreversible,
-    /// Would run scripts: always refused, declared so that it is said.
+    /// Is about scripts (writes, compiles, resets one or sets it running):
+    /// always refused, declared so that it is said. Wearing an object that
+    /// holds scripts is not that: nearly every object does.
     RunsScripts,
     /// Would cost money: always refused, declared so that it is said.
     CostsMoney,
 }
 
 impl Flag {
-    pub const ALL: [Flag; 7] = [
+    pub const ALL: [Flag; 8] = [
         Flag::ExposesThirdParty,
         Flag::ChangesLocal,
         Flag::ReachesGrid,
         Flag::VisibleToOthers,
+        Flag::ChangesOwnAvatar,
         Flag::Irreversible,
         Flag::RunsScripts,
         Flag::CostsMoney,
@@ -60,7 +67,12 @@ impl Flags {
 
     /// Whether the tool changes something, here or in the world.
     pub const fn writes(self) -> bool {
-        self.has(Flag::ChangesLocal) || self.has(Flag::ReachesGrid) || self.has(Flag::VisibleToOthers)
+        self.has(Flag::ChangesLocal) || self.has(Flag::ReachesGrid) || self.has(Flag::VisibleToOthers) || self.has(Flag::ChangesOwnAvatar)
+    }
+
+    /// Whether other residents see the result: what is counted for the day.
+    pub const fn seen(self) -> bool {
+        self.has(Flag::VisibleToOthers) || self.has(Flag::ChangesOwnAvatar)
     }
 }
 
@@ -147,6 +159,8 @@ pub enum SpecError {
     CoreArgument,
     /// Others see it, yet it does not say it reaches the grid.
     VisibleWithoutGrid,
+    /// Changes the avatar, yet it does not say it reaches the grid.
+    AvatarWithoutGrid,
     /// Irreversible, yet it changes nothing.
     IrreversibleRead,
     /// Shows other residents' data without a land rule to bound it.
@@ -188,6 +202,9 @@ impl ToolSpec {
         let has = |flag| self.flags.has(flag);
         if has(Flag::VisibleToOthers) && !has(Flag::ReachesGrid) {
             return Err(SpecError::VisibleWithoutGrid);
+        }
+        if has(Flag::ChangesOwnAvatar) && !has(Flag::ReachesGrid) {
+            return Err(SpecError::AvatarWithoutGrid);
         }
         if has(Flag::Irreversible) && !self.flags.writes() {
             return Err(SpecError::IrreversibleRead);
@@ -303,6 +320,11 @@ mod tests {
         assert!(Flags::of(&[Flag::ReachesGrid]).writes(), "never told to the client as a question");
         assert!(Flags::of(&[Flag::ChangesLocal]).writes());
         assert!(Flags::of(&[Flag::VisibleToOthers]).writes());
+        assert!(Flags::of(&[Flag::ChangesOwnAvatar]).writes());
+        for flag in Flag::ALL {
+            let seen = matches!(flag, Flag::VisibleToOthers | Flag::ChangesOwnAvatar);
+            assert_eq!(Flags::of(&[flag]).seen(), seen, "{flag:?}");
+        }
     }
 
     #[test]
@@ -316,6 +338,8 @@ mod tests {
         );
         assert_eq!(tool(&[VisibleToOthers, ReachesGrid], CLIP).check(), Err(SpecError::ClippedWrite));
         assert_eq!(tool(&[VisibleToOthers, ReachesGrid], ALL).check(), Ok(()));
+        assert_eq!(tool(&[ChangesOwnAvatar], &[]).check(), Err(SpecError::AvatarWithoutGrid));
+        assert_eq!(tool(&[ChangesOwnAvatar, ReachesGrid], &[]).check(), Ok(()), "no land is asked for");
         assert_eq!(tool(&[Irreversible], &[]).check(), Err(SpecError::IrreversibleRead));
         assert_eq!(tool(&[ExposesThirdParty], &[]).check(), Err(SpecError::ThirdPartyWithoutLand));
         assert_eq!(tool(&[ExposesThirdParty], CLIP).check(), Ok(()));

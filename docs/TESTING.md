@@ -2457,7 +2457,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_SCRIPTS=<mode>` | Editing and saving scripts offline |
 | `AURORA_DEMO_SCRIPT_RECOVERY=1\|recover\|edit` | Copies of unsaved scripts and their recovery at login |
 | `AURORA_DEMO_EDITOR_SYNC=1\|<port>` | External script editor sync with a local demo editor |
-| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|small` | Agent Link: a local demo assistant connects and reads or tidies the demo inventory |
+| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|wear\|small` | Agent Link: a local demo assistant connects, reads or tidies the demo inventory, or changes the outfit |
 | `AURORA_DEMO_AGENT_PRESENT=1\|0` | Agent Link in the demo: somebody is (1) or is not (0) at the computer, whatever is true |
 | `AURORA_AGENT_LINK=1\|0` | Agent Link on or off for this launch, the setting untouched |
 | `AURORA_AGENT_LINK_PORT=<port>` | Agent Link on this port of 127.0.0.1 (1024 or above) instead of one the system picks |
@@ -3544,7 +3544,7 @@ line 6."; the demo compiler says `(5, 9)`, counted from 0). The log says `demo e
 the computer. A port already in use shows "Could not start external editor
 server on port …" instead.
 
-**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|small`**: Agent Link
+**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|small`**: Agent Link
 ([AGENT_LINK.md](AGENT_LINK.md)) in the demo, which never follows the
 user's own setting: the scenario turns the switch of Preferences › Privacy
 on in the demo's own settings at frame 280, and the link follows that switch
@@ -3569,8 +3569,20 @@ folder. Approve it, look at the inventory window (the folder "Tidied
 objects"), then press "Undo its changes": all goes back and the folder is in
 the Trash. `small`: it asks for a folder, then moves 4 things at a time into
 it. With "Small inventory changes without asking" turned on, the moves run
-until 25 things have changed, then it asks again. `move-auto` and
-`small-auto` click in the user's place, for captures: the connection accepted
+until 25 things have changed, then it asks again.
+
+`wear`: the avatar wears the demo outfit and a two-prim backpack on the spine.
+The assistant reads the attachment points and the outfit, then asks to put the
+backpack where the mesh hair is, replacing it: the request says that the hair
+comes off and that the backpack moves. Approve it: the backpack jumps to the
+head. It then asks to take the backpack off. "Undo its changes" puts back the
+last approved change: before the second request is answered, the backpack goes
+to the spine again and the hair comes back (it is invisible in the demo: look
+for it in Appearance); after it, the backpack comes back on the head.
+`wear-auto` approves both requests (frames 900 to 2700) and undoes the last
+one at frame 3300.
+
+`move-auto` and `small-auto` click in the user's place, for captures: the connection accepted
 after frame 420, the first request approved at frame 900 and, for
 `move-auto`, Undo at frame 1400. A run without anybody at the computer also
 needs `AURORA_DEMO_AGENT_PRESENT=1`: a change waits when nobody used the

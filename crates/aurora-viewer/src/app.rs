@@ -302,6 +302,7 @@ mod lod_repair_bar;
 mod parcel_music;
 mod photo_gaze;
 pub(crate) use gpu_stall::withdraw_all as withdraw_gpu_notices;
+pub(crate) use mcp::Origin;
 mod autotune;
 mod avatar_align;
 mod debug_settings;
@@ -3966,6 +3967,20 @@ impl App {
                         message: "You can't attach multiple objects to one spot.".into(),
                     });
                 }
+                // one that is worn already moves: there is never a second
+                // object of the same item
+                let moved: Vec<u32> = items
+                    .iter()
+                    .filter_map(|item| self.world.worn_attachment(&item.item_id))
+                    .filter_map(|idx| self.world.objects.get(idx))
+                    .map(|o| o.key.local_id)
+                    .collect();
+                if !moved.is_empty() {
+                    self.world.apply(NetEvent::ObjectsKilled {
+                        handle: self.world.main_region.unwrap_or_default(),
+                        local_ids: moved,
+                    });
+                }
                 self.world.apply(NetEvent::ObjectUpdates {
                     handle: self.world.main_region.unwrap_or_default(),
                     objects: items
@@ -5122,12 +5137,17 @@ impl App {
         if let NetEvent::OutfitUpdated { request, result } = ev {
             if self.appearance_ui.pending.is_some_and(|(id, _)| id == request) {
                 let sync = self.appearance_ui.pending.take().is_some_and(|(_, sync)| sync);
-                let actor = std::mem::take(&mut self.appearance_ui.pending_actor);
+                let origin = std::mem::take(&mut self.appearance_ui.pending_origin);
+                let accepted = result.is_ok();
                 match result {
                     Ok(contents) => {
                         self.world.inventory.apply(contents);
-                        self.appearance_ui.message.clear();
-                        self.appearance_ui.save_as = None;
+                        // an assistant's change leaves the user's window as
+                        // it is, the name they are typing included
+                        if !origin.is_agent() {
+                            self.appearance_ui.message.clear();
+                            self.appearance_ui.save_as = None;
+                        }
                         if self.appearance_ui.saved_new {
                             self.appearance_ui.open(1, false);
                             self.appearance_ui.saved_new = false;
@@ -5142,17 +5162,24 @@ impl App {
                                 std::mem::take(&mut self.appearance_ui.attachments),
                             );
                             for cmd in commands {
-                                self.send_from(cmd, actor);
+                                self.send_as(cmd, origin);
                             }
                             self.world.outfit.wear_when_known(unknown, self.world.agent_id, Instant::now());
                         }
                     }
                     Err(reason) => {
                         self.appearance_ui.attachments.clear();
-                        self.inventory_ui.message.clone_from(&reason);
-                        self.appearance_ui.message = reason;
+                        if origin.is_agent() {
+                            log::warn!("agent link: outfit change refused: {reason}");
+                        } else {
+                            self.inventory_ui.message.clone_from(&reason);
+                            self.appearance_ui.message = reason;
+                        }
                         self.appearance_ui.refresh(&mut self.world.inventory);
                     }
+                }
+                if origin.is_agent() {
+                    self.agent_link_dressed(request, accepted);
                 }
             }
             return;

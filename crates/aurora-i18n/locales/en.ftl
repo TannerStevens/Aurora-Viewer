@@ -18479,7 +18479,7 @@ import-li-levels-head = Where the download weight comes from
 # Agent Link: the user's own AI assistant
 agent-link-title = AI assistant
 agent-link-enable = Let my AI assistant connect
-agent-link-enable-about = Your own AI assistant on this computer can ask to search, read and tidy your inventory. You accept each connection in the viewer, and each change unless you choose otherwise. Off, nothing can connect.
+agent-link-enable-scope = Your own AI assistant on this computer can ask to search, read and tidy your inventory, and to change what you wear. You accept each connection in the viewer, and each change unless you choose otherwise. Off, nothing can connect.
 agent-link-asks = An AI assistant asks to connect
 agent-link-asks-hint = Answer in the AI assistant window.
 agent-link-calls-itself = It calls itself “{ $client }”.
@@ -18539,12 +18539,12 @@ agent-link-log-off = The link was closed
 agent-link-disclosure-title = Before you connect an AI assistant
 agent-link-disclosure-what = Your own AI assistant, a program on this computer, can ask the viewer to search your inventory and describe your items: names, descriptions, folders, dates, rights. You accept each connection, and you can end it at any time.
 agent-link-disclosure-provider = What it reads leaves this computer: it goes to the company behind the assistant you chose, under that company’s terms, not Aurora’s.
-agent-link-disclosure-cannot = It cannot chat, send messages, move your avatar, spend money, delete anything, or change what others see. It never reads your chats or your friends list. Calling cards and landmarks stay out unless you turn them on for a connection.
+agent-link-disclosure-never = It cannot chat, send messages, move your avatar, spend money, delete anything, or touch the world around you. It never reads your chats or your friends list. Calling cards and landmarks stay out unless you turn them on for a connection.
 agent-link-disclosure-log = Everything it asks and everything sent to it is kept in a log on this computer for 30 days. You can read it and delete it.
 agent-link-disclosure-scripted = An account run mainly by a program must be registered with Second Life as a scripted agent. This link is for an assistant that you direct yourself.
 agent-link-turn-on = Turn on
 agent-link-small-changes = Small inventory changes without asking
-agent-link-small-changes-hint = It can move your things without a request, up to { $cap } since you last approved a change, and only while you are at the computer. More than that, or a new folder, always asks.
+agent-link-small-changes-scope = It can move your things without a request, up to { $cap } since you last approved a change, and only while you are at the computer. More than that, a new folder, or a change of outfit always asks.
 agent-link-small-changes-left = { $count ->
     [one] { $count } more thing can change before it asks
    *[other] { $count } more things can change before it asks
@@ -18578,14 +18578,23 @@ agent-link-value-undo = Undo its last change
 agent-link-value-not-loaded = Not all loaded yet
 agent-link-value-included = Included
 agent-link-value-only = Only these
-agent-link-running = Changing your inventory: { $done } of { $total }
+agent-link-changing = Making the change: { $done } of { $total }
 agent-link-running-waits = Waiting: { $done } of { $total } done
 agent-link-undo = Undo its changes
-agent-link-undo-hint = { $count ->
-    [one] Puts back { $count } thing, if it has not moved since.
-   *[other] Puts back up to { $count } things: those that have not moved since.
+agent-link-undo-scope = { $count ->
+    [one] Puts back { $count } thing, if you have not changed it since.
+   *[other] Puts back up to { $count } things: those you have not changed since.
     }
 agent-link-log-unasked = Changed without asking: { $tool }, { $count }
-agent-link-log-put-back-partly = A change was put back, except { $count } moved since
-agent-link-disclosure-changes = It can also move your inventory items and folders and make folders. You approve each change in the viewer, unless you let small ones run for a connection. You can undo what it did.
+agent-link-log-put-back-except = A change was put back, except { $count } left as they are
+agent-link-disclosure-can-change = It can also move your inventory items and folders, make folders, and put on or take off your clothes and attachments, which others see. You approve each change in the viewer, unless you let small inventory ones run for a connection: a change of outfit always asks. You can undo what it did.
+agent-link-comes-off = This comes off:
+agent-link-moves = This moves to another place:
+agent-link-temporary-attachment = Worn for an experience ({ $point }), cannot come back
+agent-link-line-attach-to = On:
+agent-link-line-left-worn = Left out, worn already:
+agent-link-line-left-not-worn = Left out, not worn:
+agent-link-value-wear = Wear, added to your outfit
+agent-link-value-wear-replacing = Wear, replacing what is there
+agent-link-value-take-off = Take off
 cli-mcp-stdio-terminal = --mcp-stdio is for an AI assistant: it starts this program as its MCP server. See docs/AGENT_LINK.md.

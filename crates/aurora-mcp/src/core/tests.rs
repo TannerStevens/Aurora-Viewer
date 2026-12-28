@@ -1,7 +1,7 @@
 //! The whole path of a call against a made-up viewer.
 
 use super::*;
-use crate::approval::{Line, Shown};
+use crate::approval::{Also, Consequence, Line, Shown};
 use crate::budget::ObjectRoom;
 use crate::job::MAX_KEPT;
 use crate::land::tests::{REGION, cells};
@@ -236,6 +236,10 @@ impl Test {
                 scope: Scope::INVENTORY,
                 ..tool("arrange", &[Flag::ReachesGrid], &[], &[EntityKind::Item])
             },
+            ToolSpec {
+                scope: Scope::INVENTORY,
+                ..tool("wear", &[Flag::ReachesGrid, Flag::ChangesOwnAvatar], &[], &[EntityKind::Item])
+            },
             tool("run_script", &[Flag::RunsScripts], &[], &[]),
             tool("pay", &[Flag::CostsMoney], &[], &[]),
         ] {
@@ -313,7 +317,7 @@ impl Test {
 fn nothing_runs_before_the_user_accepts_the_connection() {
     let mut t = Test::connected();
     assert!(
-        t.core.tools().as_array().is_some_and(|tools| tools.len() == 14),
+        t.core.tools().as_array().is_some_and(|tools| tools.len() == 15),
         "the list is no secret"
     );
     assert_eq!(t.call("plain", json!({})), Reply::AwaitingConnection);
@@ -864,7 +868,7 @@ fn no_tool_changes_anything_on_a_bare_call_without_the_choice() {
     let arguments = arranging(&mut t, 1);
     t.viewer.proposal.preview = true;
     let changes: Vec<&'static str> = t.core.tools.iter().filter(|(s, _)| s.flags.writes()).map(|(s, _)| s.name).collect();
-    assert!(changes.contains(&"arrange") && changes.contains(&"undo_last_batch"));
+    assert!(changes.contains(&"arrange") && changes.contains(&"wear") && changes.contains(&"undo_last_batch"));
     // something to undo, so that the undo is asked too
     let done = t.pending("arrange", arguments.clone());
     t.answer(done, true);
@@ -889,8 +893,9 @@ fn no_tool_changes_anything_on_a_bare_call_without_the_choice() {
     // and with it, only the inventory's own
     small_changes(&mut t);
     t.viewer.proposal.things = None;
-    for name in ["tag", "build", "undo_last_batch"] {
-        let job = t.pending(name, if name == "tag" { Test::one_item() } else { json!({}) });
+    for name in ["tag", "wear", "build", "undo_last_batch"] {
+        let given = matches!(name, "tag" | "wear");
+        let job = t.pending(name, if given { Test::one_item() } else { json!({}) });
         assert_eq!(*t.state(job), State::Asking, "{name}");
         t.answer(job, false);
     }
@@ -985,6 +990,49 @@ fn no_small_change_while_the_user_is_away() {
         assert_eq!(t.refused("arrange", arguments), Refusal::Away);
     }
     assert!(t.viewer.told().is_empty());
+}
+
+/// Asks to wear `count` items, as one action.
+fn wearing(t: &mut Test, count: u32) -> JobId {
+    let arguments = arranging(t, count);
+    t.viewer.proposal.grid_actions = 1;
+    t.viewer.proposal.also = vec![Consequence {
+        what: Also::ComesOff,
+        name: "Old hat".into(),
+    }];
+    t.viewer.applied.push_back(Applied::Later(TEN_MINUTES));
+    t.pending("wear", arguments)
+}
+
+#[test]
+fn an_outfit_is_asked_every_time_and_counts_as_one_action() {
+    let mut t = Test::new();
+    small_changes(&mut t);
+    let job = wearing(&mut t, 12);
+    assert_eq!(*t.state(job), State::Asking, "the choice for small changes is not for it");
+    let (_, prompt) = t.core.prompts().next().expect("a request");
+    assert_eq!((prompt.kind, prompt.count, prompt.also.len()), (Kind::Batch, 12, 1));
+    t.answer(job, true);
+    for _ in 0..3 {
+        t.poll(1000);
+    }
+    assert_eq!(t.viewer.tokens, 1, "however many things go on");
+    assert_eq!(t.core.daily().actions, 1, "others see it: counted for the day");
+}
+
+#[test]
+fn an_outfit_does_not_change_while_the_user_is_away_or_restricted() {
+    for (attended, rlva_held, why) in [
+        (Attended::Away, false, Refusal::Away),
+        (Attended::Unknown, false, Refusal::Away),
+        (Attended::Present, true, Refusal::RlvaHeld),
+    ] {
+        let mut t = Test::new();
+        t.viewer.facts.attended = attended;
+        t.viewer.facts.rlva_held = rlva_held;
+        assert_eq!(t.refused("wear", Test::one_item()), why);
+        assert!(t.viewer.told().is_empty());
+    }
 }
 
 #[test]
