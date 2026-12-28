@@ -14,7 +14,7 @@
 //! inventory loads folder by folder, and absence is not deletion. Only what
 //! this viewer deleted for good loses its tags (`follow::purged`).
 
-use super::Inventory;
+use super::{Inventory, actions as rules};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -105,6 +105,37 @@ pub enum Refused {
     TooLong,
 }
 
+/// A step of the undo ([`Tags::step`]), for who made it to take back that one
+/// alone ([`Tags::undo_step`]). Never given twice in the run, not even to the
+/// tags of another account.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StepId(u64);
+
+impl StepId {
+    fn next() -> Self {
+        static STEP: AtomicU64 = AtomicU64::new(1);
+        StepId(STEP.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// What [`Tags::undo_step`] did: nothing at all but for `Undone`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub enum StepUndo {
+    Undone,
+    /// Steps were made since: they go first.
+    NotNewest,
+    /// Undone already, or too old to be kept.
+    Gone,
+    Refused(Refused),
+}
+
+struct Step {
+    id: StepId,
+    /// The changes that take it back.
+    inverse: Vec<Change>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Loading,
@@ -117,8 +148,8 @@ pub struct Tags {
     store: Option<store::Store>,
     state: State,
     revision: u64,
-    /// Each step's inverse, the newest last.
-    undo: VecDeque<Vec<Change>>,
+    /// The newest last.
+    undo: VecDeque<Step>,
     renames: Vec<(TagPath, TagPath)>,
 }
 
@@ -300,44 +331,49 @@ impl Tags {
         }
     }
 
-    /// Makes `change`, whole or not at all, as one step to undo.
-    pub fn apply(&mut self, change: Change) -> Result<(), Refused> {
+    /// Makes `change`, whole or not at all, as one step to undo: its id, as
+    /// [`Tags::step`] gives it.
+    pub fn apply(&mut self, change: Change) -> Result<Option<StepId>, Refused> {
         self.step(vec![change], true)
     }
 
     /// Makes `changes` in order, all of them or none, as one step to undo;
     /// without `journal` it is none (what the viewer does on its own, which
     /// the user's undo would not expect). Changes that change nothing (a tag
-    /// the items have already) are accepted, and are no step.
-    pub fn step(&mut self, changes: Vec<Change>, journal: bool) -> Result<(), Refused> {
+    /// the items have already) are accepted, and are no step. The id of the
+    /// step, when one was made.
+    pub fn step(&mut self, changes: Vec<Change>, journal: bool) -> Result<Option<StepId>, Refused> {
         self.editable()?;
         let inverse = self.make(changes, false)?;
-        if journal && !inverse.is_empty() {
-            self.undo.push_back(inverse);
-            while self.undo.len() > UNDO {
-                self.undo.pop_front();
-            }
+        if !journal || inverse.is_empty() {
+            return Ok(None);
         }
-        Ok(())
+        let id = StepId::next();
+        self.undo.push_back(Step { id, inverse });
+        while self.undo.len() > UNDO {
+            self.undo.pop_front();
+        }
+        Ok(Some(id))
     }
 
     /// Puts all that is tagged `from` or under it on `to` and what is under
     /// it, and deletes `from`: one step to undo. What named `from` elsewhere
     /// follows it ([`Tags::take_renames`]), and an undo does not bring that
-    /// back.
-    pub fn merge(&mut self, from: &TagPath, to: &TagPath) -> Result<(), Refused> {
+    /// back. The id of the step; none when they are the same tag.
+    pub fn merge(&mut self, from: &TagPath, to: &TagPath) -> Result<Option<StepId>, Refused> {
         self.editable()?;
         let changes = self.index.merged(from, to)?;
         if changes.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
-        self.step(changes, true)?;
+        let step = self.step(changes, true)?;
         self.renames.push((from.clone(), to.clone()));
-        Ok(())
+        Ok(step)
     }
 
     /// Takes every tag off `items`, which are no more, and out of the steps
-    /// kept: an undo does not tag them again. No step itself.
+    /// kept: an undo does not tag them again. No step itself. A step left with
+    /// nothing to give back stays one: its undo takes it and changes nothing.
     pub fn forget(&mut self, items: &[Uuid]) {
         let mut tagged: BTreeMap<TagPath, Vec<Uuid>> = BTreeMap::new();
         for item in items {
@@ -351,7 +387,7 @@ impl Tags {
             return;
         }
         let gone: HashSet<&Uuid> = items.iter().collect();
-        for change in self.undo.iter_mut().flatten() {
+        for change in self.undo.iter_mut().flat_map(|step| &mut step.inverse) {
             if let Change::Assign { items, .. } = change {
                 items.retain(|(item, _)| !gone.contains(item));
             }
@@ -423,11 +459,39 @@ impl Tags {
         }
         let Some(step) = self.undo.pop_back() else { return false };
         // cannot be refused: the tags are as the step left them
-        if let Err(refused) = self.make(step, true) {
+        if let Err(refused) = self.make(step.inverse, true) {
             log::warn!("inventory tags: undo refused ({refused:?})");
             return false;
         }
         true
+    }
+
+    /// Takes back the step `id` alone, and only while it is the newest: the
+    /// ones after it, which may be someone else's, are left as they are, and
+    /// so is it, as its inverse expects the tags as it left them.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn undo_step(&mut self, id: StepId) -> StepUndo {
+        if let Err(refused) = self.editable() {
+            return StepUndo::Refused(refused);
+        }
+        if !self.has_step(id) {
+            return StepUndo::Gone;
+        }
+        let Some(step) = self.undo.pop_back_if(|step| step.id == id) else {
+            return StepUndo::NotNewest;
+        };
+        if let Err(refused) = self.make(step.inverse.clone(), true) {
+            log::warn!("inventory tags: undo of a step refused ({refused:?})");
+            self.undo.push_back(step);
+            return StepUndo::Refused(refused);
+        }
+        StepUndo::Undone
+    }
+
+    /// The step can still be undone, once those made since are.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn has_step(&self, id: StepId) -> bool {
+        self.undo.iter().any(|step| step.id == id)
     }
 
     pub fn can_undo(&self) -> bool {
@@ -461,6 +525,15 @@ pub fn subject(inv: &Inventory, id: Uuid) -> Option<Uuid> {
         }
     }
     None
+}
+
+/// The item whose tags the entry `id` shows and edits: its [`subject`], none
+/// for a folder, nor for what is in the Trash, the entry or the item it
+/// points at. The one rule for what can be tagged, for the window and for
+/// anything else that edits tags.
+pub fn taggable(inv: &Inventory, id: Uuid) -> Option<Uuid> {
+    let subject = subject(inv, id)?;
+    (!rules::in_type(inv, id, 14) && !rules::in_type(inv, subject, 14)).then_some(subject)
 }
 
 /// What [`Change::Assign`] takes for the entry `id`: its subject, and what

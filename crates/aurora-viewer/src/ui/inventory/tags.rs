@@ -14,7 +14,7 @@ use crate::ui::scroll_area::ScrollArea;
 use crate::ui::widgets::{self, ActionKind, Floater, TagPill};
 use crate::world::inventory::tags::lost::{Found, Lost, lost};
 use crate::world::inventory::tags::{
-    Change, MAX_PATH, MAX_SEGMENT, MAX_SEGMENTS, PathError, Refused, Snapshot, TagPath, Tags, snapshot, subject,
+    Change, MAX_PATH, MAX_SEGMENT, MAX_SEGMENTS, PathError, Refused, Snapshot, TagPath, Tags, snapshot, taggable,
 };
 use egui::Sense;
 use std::collections::BTreeMap;
@@ -30,13 +30,6 @@ const ROW: f32 = 24.0;
 const LOST_ROWS: f32 = 5.0;
 /// The lines of pills of the details and the properties.
 const LINES: usize = 2;
-
-/// The item whose tags the entry `id` shows and edits: none for a folder, nor
-/// for what is in the Trash.
-pub(super) fn taggable(inv: &Inventory, id: Uuid) -> Option<Uuid> {
-    let subject = subject(inv, id)?;
-    (!rules::in_type(inv, id, 14) && !rules::in_type(inv, subject, 14)).then_some(subject)
-}
 
 /// Browses `tag` in this window: the items tagged it or under it, in place
 /// of the search typed, the advanced search or an item's links. The types,
@@ -421,8 +414,8 @@ impl Editor {
         };
         let renames = matches!(change, Change::Rename { .. });
         match inv.tags.apply(change) {
-            Ok(()) if renames => self.rename = None,
-            Ok(()) => {
+            Ok(_) if renames => self.rename = None,
+            Ok(_) => {
                 self.delete = None;
                 self.merge = None;
                 if typed {

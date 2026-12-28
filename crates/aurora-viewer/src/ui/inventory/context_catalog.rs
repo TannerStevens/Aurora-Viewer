@@ -895,7 +895,9 @@ fn build_mode(
         }
         // the lists other windows host (the Marketplace listings, the
         // texture picker) are for choosing an item, not for filing it
-        if prefs.tags_enabled && (all || !super::hosted_panel(st.ui_id) && ids.iter().any(|id| super::tags::taggable(inv, *id).is_some())) {
+        if prefs.tags_enabled
+            && (all || !super::hosted_panel(st.ui_id) && ids.iter().any(|id| crate::world::inventory::tags::taggable(inv, *id).is_some()))
+        {
             c.add(
                 "tags",
                 TEXT,
