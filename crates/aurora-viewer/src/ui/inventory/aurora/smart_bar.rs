@@ -7,10 +7,11 @@
 //! here: the operators are named, and `smart::pattern` turns them into one.
 
 use super::super::smart::{Field, Group, Node, Op, Rule};
-use super::super::smart_store;
 use super::super::view::Age;
 use super::super::*;
+use super::super::{smart_store, tag_complete};
 use crate::ui::{menu, widgets};
+use crate::world::inventory::tags::{TagPath, Tags};
 use egui::{Pos2, Rect, Sense, Vec2};
 
 /// The bar's height, that of the toolbar's fields.
@@ -20,7 +21,9 @@ const CHIP: f32 = 24.0;
 /// The room kept for typing a new rule next to the chips.
 const INPUT_MIN: f32 = 90.0;
 /// The suggestions offered for what was typed, at most.
-const SHOWN: usize = 8;
+const SHOWN: usize = 10;
+/// The tags among them that complete what was typed, at most.
+const TAGS_SHOWN: usize = 2;
 /// The width of the small icon buttons at the end of the bar.
 const ICON_W: f32 = 24.0;
 /// The gap between the bar's parts.
@@ -53,12 +56,16 @@ fn field_name(field: Field) -> &'static str {
         Field::Link => aurora_i18n::tr!("inventory-smart-field-link"),
         Field::Coalesced => aurora_i18n::tr!("inventory-smart-field-coalesced"),
         Field::Date => aurora_i18n::tr!("inventory-smart-field-date"),
+        Field::Tag => aurora_i18n::tr!("inventory-smart-field-tag"),
+        Field::Tagged => aurora_i18n::tr!("inventory-smart-field-tagged"),
     }
 }
 
 /// The localized name of an operator.
-fn op_name(op: Op) -> &'static str {
+fn op_name(field: Field, op: Op) -> &'static str {
     match op {
+        // a tag is not a word of a text
+        Op::Is if field == Field::Tag => aurora_i18n::tr!("inventory-smart-op-tag-under"),
         Op::Contains => aurora_i18n::tr!("inventory-smart-op-contains"),
         Op::Is => aurora_i18n::tr!("inventory-smart-op-is"),
         Op::StartsWith => aurora_i18n::tr!("inventory-smart-op-starts-with"),
@@ -72,17 +79,18 @@ fn op_name(op: Op) -> &'static str {
 /// A chip's text: `Name contains "x"`, a bare `Name ends in a number`, the
 /// fixed phrase of a yes/no field, the age of a Date rule; "not: …" around
 /// it for a negated rule.
-fn rule_label(rule: &Rule) -> String {
+fn rule_label(rule: &Rule, tags: &Tags) -> String {
+    let op = op_name(rule.field, rule.effective_op());
     let text = match rule.field {
-        f if f.is_text() && rule.op.needs_value() => {
-            aurora_i18n::tr!(
-                "inventory-smart-chip",
-                field = field_name(f),
-                op = op_name(rule.op),
-                value = rule.text.as_str()
-            )
+        f if f.is_text() && rule.effective_op().needs_value() => {
+            let value = match f {
+                Field::Tag => tag_complete::shown_value(rule, tags),
+                _ => rule.text.clone(),
+            };
+            aurora_i18n::tr!("inventory-smart-chip", field = field_name(f), op = op, value = value.as_str())
         }
-        f if f.is_text() => aurora_i18n::tr!("inventory-smart-chip-bare", field = field_name(f), op = op_name(rule.op)),
+        f if f.is_text() => aurora_i18n::tr!("inventory-smart-chip-bare", field = field_name(f), op = op),
+        Field::Tagged => aurora_i18n::tr!("inventory-smart-tagged").to_owned(),
         Field::Worn => aurora_i18n::tr!("inventory-smart-worn").to_owned(),
         Field::Link => aurora_i18n::tr!("inventory-smart-link").to_owned(),
         Field::Coalesced => aurora_i18n::tr!("inventory-smart-coalesced").to_owned(),
@@ -130,16 +138,18 @@ fn group_label(group: &Group) -> String {
     }
 }
 
-fn node_label(node: &Node) -> String {
+fn node_label(node: &Node, tags: &Tags) -> String {
     match node {
-        Node::Rule(rule) => rule_label(rule),
+        Node::Rule(rule) => rule_label(rule, tags),
         Node::Group(group) => group_label(group),
     }
 }
 
 /// The readings of what was typed, best first: a UUID is an id; a `*` or a
-/// `?` is a pattern for the name; then the usual ways to look for a word.
-fn suggestions(text: &str) -> Vec<Rule> {
+/// `?` is a pattern for the name (and for the tags it matches); then the
+/// usual ways to look for a word. A tag spelled whole comes first, those the
+/// text only begins after "Name contains".
+fn suggestions(text: &str, tags: &Tags) -> Vec<Rule> {
     let text = text.trim();
     if text.is_empty() {
         return Vec::new();
@@ -160,8 +170,36 @@ fn suggestions(text: &str) -> Vec<Rule> {
         Rule::text(Field::Name, Op::Is, text),
         Rule::text(Field::Folder, Op::Contains, text),
     ]);
+    tag_suggestions(text, tags, &mut list);
     list.truncate(SHOWN);
     list
+}
+
+/// The readings of `text` as a tag, put in their places in `list`.
+fn tag_suggestions(text: &str, tags: &Tags, list: &mut Vec<Rule>) {
+    let after_name = |list: &[Rule]| {
+        list.iter()
+            .position(|rule| rule.field == Field::Name && rule.op == Op::Contains)
+            .map_or(list.len(), |at| at + 1)
+    };
+    if text.contains(['*', '?']) {
+        if !tags.glob(text).is_empty() {
+            list.insert(after_name(list), Rule::text(Field::Tag, Op::Pattern, text));
+        }
+        return;
+    }
+    let exact = TagPath::parse(text).ok().and_then(|path| tags.find(&path));
+    let others = tags
+        .complete(text, TAGS_SHOWN + 1)
+        .into_iter()
+        .filter(|tag| Some(*tag) != exact)
+        .take(TAGS_SHOWN - usize::from(exact.is_some()));
+    let rule = |tag| Rule::text(Field::Tag, Op::Is, tags.path(tag).as_str());
+    let at = after_name(list);
+    list.splice(at..at, others.map(rule));
+    if let Some(tag) = exact {
+        list.insert(0, rule(tag));
+    }
 }
 
 /// What a chip's menu or cross asked for.
@@ -186,11 +224,11 @@ fn icon_button(ui: &mut egui::Ui, p: &Palette, rect: Rect, id: egui::Id, icon: &
 }
 
 /// The menu of a rule's chip: how it compares, its value, Not, Remove.
-fn rule_menu(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) -> bool {
+fn rule_menu(ui: &mut egui::Ui, p: &Palette, tags: &Tags, rule: &mut Rule) -> bool {
     let mut remove = false;
     if rule.field.is_text() {
-        for op in Op::ALL {
-            if menu::check(ui, p, "search-filled", op_name(op), rule.op == op, true) {
+        for &op in rule.field.ops() {
+            if menu::check(ui, p, "search-filled", op_name(rule.field, op), rule.effective_op() == op, true) {
                 rule.op = op;
                 // an op without a value hides the field: no hidden text may still match
                 if !op.needs_value() {
@@ -200,13 +238,26 @@ fn rule_menu(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) -> bool {
         }
         if rule.op.needs_value() {
             menu::separator(ui, p);
-            ui.add(
-                egui::TextEdit::singleline(&mut rule.text)
-                    .desired_width(180.0)
-                    .hint_text(field_name(rule.field)),
-            );
+            if rule.field == Field::Tag {
+                let size = Vec2::new(180.0, ui.spacing().interact_size.y);
+                let hint = field_name(rule.field);
+                tag_complete::value_field(ui, p, tags, &mut rule.text, size, hint, tag_complete::List::Inline);
+                if super::super::smart::tag_unknown(rule, tags) {
+                    menu::info(ui, p, "alert-triangle-filled", &tag_complete::shown_value(rule, tags));
+                }
+            } else {
+                ui.add(
+                    egui::TextEdit::singleline(&mut rule.text)
+                        .desired_width(180.0)
+                        .hint_text(field_name(rule.field)),
+                );
+            }
             if rule.op == Op::Pattern {
-                menu::info(ui, p, "info-circle", aurora_i18n::tr!("inventory-smart-pattern-tip"));
+                let tip = match rule.field {
+                    Field::Tag => aurora_i18n::tr!("inventory-smart-tag-pattern-tip"),
+                    _ => aurora_i18n::tr!("inventory-smart-pattern-tip"),
+                };
+                menu::info(ui, p, "info-circle", tip);
             }
         }
         menu::separator(ui, p);
@@ -265,7 +316,7 @@ fn chip(ui: &mut egui::Ui, p: &Palette, id: egui::Id, pos: Pos2, galley: std::sy
 
 /// The suggestion list under the field; the row clicked, if any. Like the
 /// chat's (`chat/suggest.rs`): an area of menu rows under the field.
-fn list_area(ui: &egui::Ui, p: &Palette, id: egui::Id, field: Rect, rules: &[Rule], picked: usize) -> Option<usize> {
+fn list_area(ui: &egui::Ui, p: &Palette, tags: &Tags, id: egui::Id, field: Rect, rules: &[Rule], picked: usize) -> Option<usize> {
     let mut clicked = None;
     egui::Area::new(id)
         .fade_in(false)
@@ -277,7 +328,7 @@ fn list_area(ui: &egui::Ui, p: &Palette, id: egui::Id, field: Rect, rules: &[Rul
                 ui.set_min_width(240.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (i, rule) in rules.iter().enumerate() {
-                    if menu::suggestion_row(ui, p, "search-filled", &rule_label(rule), "", picked == i).clicked() {
+                    if menu::suggestion_row(ui, p, "search-filled", &rule_label(rule, tags), "", picked == i).clicked() {
                         clicked = Some(i);
                     }
                 }
@@ -287,7 +338,7 @@ fn list_area(ui: &egui::Ui, p: &Palette, id: egui::Id, field: Rect, rules: &[Rul
 }
 
 /// The bar, `width` wide, in place of the search field.
-pub(super) fn show(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, width: f32) {
+pub(super) fn show(ui: &mut egui::Ui, p: &Palette, tags: &Tags, st: &mut InventoryUi, width: f32) {
     let id = ui.scope_id().with("inventory_smart_bar");
     let mut draft: Draft = ui.ctx().data_mut(|d| d.get_temp(id)).unwrap_or_default();
     let active = st.active_smart;
@@ -386,7 +437,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, width: 
     let mut hidden: Vec<(usize, String)> = Vec::new();
     let labels: Vec<String> = st
         .smart_query()
-        .map(|q| q.root.nodes.iter().map(node_label).collect())
+        .map(|q| q.root.nodes.iter().map(|node| node_label(node, tags)).collect())
         .unwrap_or_default();
     let more_w = ui
         .painter()
@@ -417,7 +468,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, width: 
         {
             let remove = menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| match node {
                 Node::Rule(rule) => {
-                    if rule_menu(ui, p, rule) {
+                    if rule_menu(ui, p, tags, rule) {
                         edit = Some(Edit::Remove(i));
                         ui.close();
                     }
@@ -466,7 +517,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, width: 
     );
     let input_id = id.with("input");
     let focused = ui.memory(|m| m.has_focus(input_id));
-    let rules = if focused { suggestions(&draft.text) } else { Vec::new() };
+    let rules = if focused { suggestions(&draft.text, tags) } else { Vec::new() };
     let mut take = None;
     if !rules.is_empty() {
         // keys before the field takes them: it would lose its focus on Enter
@@ -507,7 +558,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, width: 
         draft.picked = 0;
     }
     if !rules.is_empty()
-        && let Some(i) = list_area(ui, p, id.with("list"), rect, &rules, draft.picked.min(rules.len() - 1))
+        && let Some(i) = list_area(ui, p, tags, id.with("list"), rect, &rules, draft.picked.min(rules.len() - 1))
     {
         take = Some(i);
     }
@@ -621,5 +672,35 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, width: 
     }
     if leave {
         st.leave_advanced();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::inventory::tags::Change;
+
+    #[test]
+    fn suggestions_offer_the_tags_the_text_names_or_begins() {
+        let mut tags = Tags::memory();
+        for path in ["hat", "hat.felt", "hat.straw", "old.hat"] {
+            let tag = TagPath::parse(path).unwrap();
+            tags.apply(Change::Create { tag }).unwrap();
+        }
+        let tagged = |text: &str| -> Vec<(usize, Op, String)> {
+            suggestions(text, &tags)
+                .into_iter()
+                .enumerate()
+                .filter(|(_, rule)| rule.field == Field::Tag)
+                .map(|(at, rule)| (at, rule.op, rule.text))
+                .collect()
+        };
+        // the whole tag first, then one completion after "Name contains"
+        assert_eq!(tagged("Hat"), [(0, Op::Is, "hat".to_owned()), (2, Op::Is, "hat.felt".to_owned())]);
+        assert_eq!(tagged("ha"), [(1, Op::Is, "hat".to_owned()), (2, Op::Is, "hat.felt".to_owned())]);
+        assert_eq!(tagged("hat.*"), [(2, Op::Pattern, "hat.*".to_owned())]);
+        assert!(tagged("boot*").is_empty());
+        assert!(tagged("boot").is_empty());
+        assert_eq!(suggestions("ha", &tags).len(), 9, "no other reading is pushed out");
     }
 }

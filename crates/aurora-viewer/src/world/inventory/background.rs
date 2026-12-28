@@ -68,7 +68,7 @@ const FAILED_ROUNDS: u32 = 6;
 /// not asked every 30 s for the session.
 const UNREAD_ROUNDS: u32 = 6;
 /// LLFolderType::FT_MARKETPLACE_LISTINGS, loaded by its own window.
-const MARKETPLACE_LISTINGS: i32 = 53;
+pub(super) const MARKETPLACE_LISTINGS: i32 = 53;
 /// Queue entries looked at per frame (bulkFetch stops after 6 ms).
 const STEPS_PER_FRAME: usize = 512;
 /// Reads the HTTP layer's own retries (ais.rs) left failed are asked again

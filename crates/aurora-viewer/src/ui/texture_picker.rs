@@ -895,7 +895,7 @@ impl TexturePicker {
                 && self.source != 1
                 && let Some(item) = self.selected_item
             {
-                self.tree.state.reveal(&world.inventory, item, 0);
+                self.tree.state.reveal(&self.tree.view, &world.inventory, item, 0);
                 self.tree.state.prepare(&self.tree.view, root, 0, true);
             }
             ui.add_space(6.0);

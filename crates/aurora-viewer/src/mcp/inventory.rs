@@ -478,8 +478,8 @@ impl<'a> Look<'a> {
 
     fn search(&self, search: &Search, time: i64) -> Read<Answered> {
         let (scope, incomplete) = self.scope(search)?;
-        // no rule on creators, nor on the last logout
-        let matcher = Matcher::new(&search.query, &HashMap::new(), 0, time);
+        // no rule on creators, nor on the last logout; none on tags yet either
+        let matcher = Matcher::new(&search.query, &HashMap::new(), 0, time, &self.inv.tags);
         let folder_names: HashMap<Uuid, String> = if search.query.uses(Field::Folder) {
             let named = |id: &Uuid| self.inv.folders.get(id).map(|f| (*id, f.info.name.to_lowercase()));
             scope.iter().filter_map(named).collect()

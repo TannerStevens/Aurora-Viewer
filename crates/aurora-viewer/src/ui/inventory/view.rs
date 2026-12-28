@@ -30,6 +30,7 @@
 use super::smart::{Field as SmartField, Matcher, Subject, Texts};
 use super::{Facts, Inventory, folder_name, rules};
 use crate::natural_order::cmp_folded;
+use crate::world::inventory::tags::{self, TagId, TagPath};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -76,6 +77,7 @@ fn my_suitcase_sorts_with_the_system_folders() {
         &prefs,
         &Filters::default(),
         0,
+        None,
         None,
         &Facts::default(),
         Uuid::from_u128(9),
@@ -159,6 +161,7 @@ fn received_filing_view_pins_marketplace_and_scopes_sender_search_without_server
                     &prefs,
                     &Filters::default(),
                     super::RECEIVED_TAB,
+                    None,
                     None,
                     &Facts::default(),
                     agent,
@@ -443,6 +446,11 @@ impl Filters {
         filters
     }
 
+    /// Rewrites the tag rules after the tag `from` became `to`.
+    pub(crate) fn rename_tag(&mut self, from: &TagPath, to: &TagPath) -> bool {
+        self.smart.as_mut().is_some_and(|query| query.rename_tag(from, to))
+    }
+
     /// Something filters the main inventory tab's list.
     pub fn active(&self) -> bool {
         self.active_in(0)
@@ -527,6 +535,13 @@ pub struct InventoryPreferences {
     /// Folder icon colors (`folder_colors.rs`): this viewer only, on by default.
     pub folder_colors_enabled: bool,
     pub folder_colors: std::collections::BTreeMap<Uuid, [u8; 3]>,
+    /// The user's tags (`tags.rs`): the menu's "Tags…" and the pills of the
+    /// details and the properties. Off hides them; the tags are kept.
+    pub tags_enabled: bool,
+    /// The copies a paste or a drop makes have the tags of their original.
+    pub tags_copy: bool,
+    /// Asks whether an item taken back gets the tags it had.
+    pub tags_restore_prompt: bool,
     /// The folders pinned to the explorer's column (Quick access), in their
     /// order. Aurora's.
     pub pinned: Vec<Uuid>,
@@ -590,6 +605,9 @@ impl Default for InventoryPreferences {
             dual_panel: false,
             folder_colors_enabled: true,
             folder_colors: Default::default(),
+            tags_enabled: true,
+            tags_copy: true,
+            tags_restore_prompt: true,
             pinned: Vec::new(),
             view_per_folder: false,
             folder_views: Default::default(),
@@ -894,6 +912,16 @@ impl InventoryPreferences {
         }
     }
 
+    /// Rewrites the tag rules of the saved filters after a tag was renamed,
+    /// without marking a tab's filters as saved; true when one changed.
+    pub(crate) fn rename_tag(&mut self, from: &TagPath, to: &TagPath) -> bool {
+        let mut changed = false;
+        for filters in std::iter::once(&mut self.filter_defaults).chain(&mut self.tab_filter_defaults) {
+            changed |= filters.rename_tag(from, to);
+        }
+        changed
+    }
+
     pub(super) fn filters_for(&self, tab: usize) -> &Filters {
         if tab == 0 {
             &self.filter_defaults
@@ -1008,6 +1036,10 @@ struct Query {
     tab: usize,
     flat_favorites: bool,
     target: Option<Uuid>,
+    /// The tag browsed (`InventoryUi::tag_view`).
+    tag: Option<TagPath>,
+    /// Every result under its tags (`Clusters::All`).
+    grouped: bool,
     agent: Uuid,
     cutoff: i64,
     worn: HashSet<Uuid>,
@@ -1015,6 +1047,9 @@ struct Query {
     /// is searched: " (worn on left hand)", " (active)"…
     worn_tags: HashMap<Uuid, String>,
     names: HashMap<Uuid, String>,
+    /// The tags' revision when the rules ask about them, else 0 (no revision
+    /// is 0).
+    tags_revision: u64,
 }
 
 /// What the sorts by creator and by worn read beside the inventory: the
@@ -1118,6 +1153,8 @@ pub struct ViewCache {
     /// With Always show folders, the folders that hold a matching item: the
     /// others it lists start closed (`TreeState::prepare`).
     holding: Option<IdSet>,
+    /// The results by tag, while one is browsed.
+    pub clusters: Option<Clustered>,
 }
 
 impl ViewCache {
@@ -1743,11 +1780,17 @@ impl ViewCache {
         filters: &Filters,
         tab: usize,
         target: Option<Uuid>,
+        clusters: Option<Clusters<'_>>,
         facts: &Facts,
         agent: Uuid,
         time: i64,
     ) {
         self.prepare(inv, prefs.sort_for(tab));
+        let grouped = clusters == Some(Clusters::All);
+        let tag = match clusters {
+            Some(Clusters::Of(tag)) => Some(tag),
+            _ => None,
+        };
         let age = if tab == 2 && filters.age == Age::Any {
             Age::SinceLogout
         } else {
@@ -1793,7 +1836,9 @@ impl ViewCache {
         } else {
             HashMap::new()
         };
+        let uses_tags = smart.is_some_and(|q| q.uses_tags());
         let query = Query {
+            tags_revision: if uses_tags || clusters.is_some() { inv.tags.revision() } else { 0 },
             root,
             text,
             field: prefs.search_field,
@@ -1804,6 +1849,8 @@ impl ViewCache {
             tab,
             flat_favorites: tab == 4 && !prefs.favorites_show_parent_folders,
             target,
+            tag: tag.cloned(),
+            grouped,
             agent,
             cutoff,
             worn,
@@ -1813,6 +1860,11 @@ impl ViewCache {
         if self.query.as_ref() == Some(&query) {
             return;
         }
+        // The tags at or under the one browsed; none for one that is gone.
+        let browsed: Option<HashSet<TagId>> = tag.map(|path| {
+            let tag = inv.tags.find(path);
+            tag.map(|tag| inv.tags.subtree(tag).into_iter().collect()).unwrap_or_default()
+        });
         // The scope by folder, once (`rules::under` for each entry walked its
         // ancestors again); an item is where its folder is.
         let received = tab == super::RECEIVED_TAB;
@@ -1853,7 +1905,7 @@ impl ViewCache {
         // (LLInventoryFilter::setHoursAgo resets the date range).
         let recent = recent_cutoff(prefs, time);
         let recent_limit = tab == 2 && !smart.is_some_and(|q| q.uses(SmartField::Date));
-        let matcher = smart.map(|q| Matcher::new(q, &query.names, recent, time));
+        let matcher = smart.map(|q| Matcher::new(q, &query.names, recent, time, &inv.tags));
         // The rules replace the quick filters, but the Worn tab keeps its
         // links filter (by default leaving them out, `Filters::for_tab`), so
         // an empty query or a name rule does not list the links again; a
@@ -1895,7 +1947,8 @@ impl ViewCache {
                     return false;
                 }
                 if e.folder {
-                    if query.target.is_some() {
+                    // (a folder has no tags to list it under)
+                    if query.target.is_some() || browsed.is_some() || query.grouped {
                         return false;
                     }
                     // A folder filter must not reintroduce ordinary parents
@@ -1923,6 +1976,7 @@ impl ViewCache {
                             linked: false,
                             coalesced: false,
                             date: e.date,
+                            tag_subject: None,
                         });
                     }
                     return !filters.active()
@@ -1936,6 +1990,12 @@ impl ViewCache {
                 let Some(it) = inv.items.get(&e.id) else {
                     return false;
                 };
+                if let Some(browsed) = &browsed {
+                    let subject = tags::subject(inv, e.id);
+                    if !subject.is_some_and(|item| inv.tags.of(item).iter().any(|tag| browsed.contains(tag))) {
+                        return false;
+                    }
+                }
                 let linked = matches!(it.asset_type, 24 | 25);
                 if let Some(matcher) = &matcher {
                     if query.target.is_some_and(|target| !linked || it.asset_id != target) {
@@ -1959,7 +2019,11 @@ impl ViewCache {
                         desc: &e.desc,
                         parent_name: folder_names.get(&e.parent).copied().unwrap_or(""),
                     };
-                    return matcher.matches(&Subject::item(inv, it, texts, &query.worn, e.date));
+                    let subject = Subject {
+                        tag_subject: uses_tags.then(|| tags::subject(inv, e.id)).flatten(),
+                        ..Subject::item(inv, it, texts, &query.worn, e.date)
+                    };
+                    return matcher.matches(&subject);
                 }
                 if (filters.links == Links::Only && !linked) || (filters.links == Links::Exclude && linked) {
                     return false;
@@ -2030,6 +2094,19 @@ impl ViewCache {
             })
             .map(|e| e.id)
             .collect();
+        if clusters.is_some() {
+            // The items under their tags, not under their folders.
+            self.clusters = Some(match (tag, &browsed) {
+                (Some(path), Some(browsed)) => Clustered::new(inv, path, browsed, &self.results),
+                _ => Clustered::all(inv, &self.results),
+            });
+            self.holding = None;
+            self.result_children.clear();
+            self.revision = self.revision.wrapping_add(1);
+            self.query = Some(query);
+            return;
+        }
+        self.clusters = None;
         // Keep the Marketplace container even when it is empty or filtered.
         // These are presentation parents only; server membership stays intact.
         let inbox = received.then(|| rules::system(inv, 50)).flatten();
@@ -2127,15 +2204,181 @@ impl ViewCache {
     }
 
     /// Whether the result tree lists `id`: under its parent, or at the top
-    /// (`root`, where Favorites' flat list and Received Items put theirs).
+    /// (`root`, where Favorites' flat list and Received Items put theirs),
+    /// or under a tag browsed.
+    pub fn is_folder(&self, id: Uuid) -> bool {
+        self.folders.contains(&id)
+    }
+
     pub fn lists(&self, inv: &Inventory, root: Uuid, id: Uuid) -> bool {
+        if self.clusters.is_some() {
+            return self.results.contains(&id);
+        }
         let under = |parent: Uuid| self.result_children.get(&parent).is_some_and(|children| children.contains(&id));
         rules::parent(inv, id).is_some_and(under) || under(root)
     }
 }
 
+/// Lists the results under their tags instead of their folders.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Clusters<'a> {
+    /// The items tagged so or under it: the tag browsed.
+    Of(&'a TagPath),
+    /// All the results, under every tag they have.
+    All,
+}
+
+/// A tag under the one browsed, with the results it holds.
+pub struct Cluster {
+    /// None for the results without a tag (`Clustered::all`).
+    pub path: Option<TagPath>,
+    pub depth: usize,
+    /// The results tagged exactly so, in the list's order.
+    items: Vec<Uuid>,
+    /// The tags under it that hold results, by name.
+    children: Vec<u32>,
+    /// The results it and the tags under it hold, each once.
+    pub count: usize,
+}
+
+impl Cluster {
+    /// Its header: the last segment of the tag.
+    pub fn label(&self) -> &str {
+        match &self.path {
+            Some(path) => path.leaf(),
+            None => aurora_i18n::tr!("inventory-tags-untagged"),
+        }
+    }
+
+    /// What tells it from the others from one frame to the next.
+    pub fn key(&self) -> &str {
+        self.path.as_ref().map_or("", TagPath::as_str)
+    }
+}
+
+/// The results of a tag browsed: a cluster for each tag under it, tags
+/// inside tags, those with no result left out. An item is in the cluster of
+/// every tag it has. Aurora's own, no Legacy Viewer source.
+pub struct Clustered {
+    /// None: every tag, then the results without one.
+    tag: Option<TagPath>,
+    /// A tag before the ones under it.
+    list: Vec<Cluster>,
+    top: Vec<u32>,
+    /// The results tagged with the browsed tag itself.
+    own: Vec<Uuid>,
+}
+
+impl Clustered {
+    fn all(inv: &Inventory, results: &[Uuid]) -> Self {
+        let mut items: HashMap<TagId, Vec<Uuid>> = HashMap::new();
+        let mut untagged = Vec::new();
+        for id in results {
+            let tags = tags::subject(inv, *id).map_or(&[][..], |subject| inv.tags.of(subject));
+            if tags.is_empty() {
+                untagged.push(*id);
+            }
+            for tag in tags {
+                items.entry(*tag).or_default().push(*id);
+            }
+        }
+        let mut clustered = Clustered {
+            tag: None,
+            list: Vec::new(),
+            top: Vec::new(),
+            own: Vec::new(),
+        };
+        for root in inv.tags.roots() {
+            if let Some((index, _)) = clustered.add(inv, *root, 0, &mut items) {
+                clustered.top.push(index);
+            }
+        }
+        if !untagged.is_empty() {
+            clustered.top.push(clustered.list.len() as u32);
+            clustered.list.push(Cluster {
+                path: None,
+                depth: 0,
+                count: untagged.len(),
+                items: untagged,
+                children: Vec::new(),
+            });
+        }
+        clustered
+    }
+
+    fn new(inv: &Inventory, tag: &TagPath, browsed: &HashSet<TagId>, results: &[Uuid]) -> Self {
+        let mut items: HashMap<TagId, Vec<Uuid>> = HashMap::new();
+        for id in results {
+            let Some(subject) = tags::subject(inv, *id) else { continue };
+            for tag in inv.tags.of(subject).iter().filter(|tag| browsed.contains(tag)) {
+                items.entry(*tag).or_default().push(*id);
+            }
+        }
+        let mut clustered = Clustered {
+            tag: Some(tag.clone()),
+            list: Vec::new(),
+            top: Vec::new(),
+            own: Vec::new(),
+        };
+        if let Some(root) = inv.tags.find(tag) {
+            clustered.own = items.remove(&root).unwrap_or_default();
+            for child in inv.tags.children(root) {
+                if let Some((index, _)) = clustered.add(inv, *child, 0, &mut items) {
+                    clustered.top.push(index);
+                }
+            }
+        }
+        clustered
+    }
+
+    /// `tag`'s cluster, as deep as a path has segments (`MAX_SEGMENTS`), and
+    /// the results in it; None when it has none.
+    fn add(&mut self, inv: &Inventory, tag: TagId, depth: usize, items: &mut HashMap<TagId, Vec<Uuid>>) -> Option<(u32, HashSet<Uuid>)> {
+        let index = self.list.len();
+        self.list.push(Cluster {
+            path: Some(inv.tags.path(tag).clone()),
+            depth,
+            items: items.remove(&tag).unwrap_or_default(),
+            children: Vec::new(),
+            count: 0,
+        });
+        let mut held: HashSet<Uuid> = self.list[index].items.iter().copied().collect();
+        for child in inv.tags.children(tag) {
+            if let Some((child, below)) = self.add(inv, *child, depth + 1, items) {
+                self.list[index].children.push(child);
+                held.extend(below);
+            }
+        }
+        if held.is_empty() {
+            // (nothing was kept after it)
+            self.list.truncate(index);
+            return None;
+        }
+        self.list[index].count = held.len();
+        Some((index as u32, held))
+    }
+
+    pub fn get(&self, index: u32) -> Option<&Cluster> {
+        self.list.get(index as usize)
+    }
+}
+
+/// What a row of the result tree stands for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowKind {
+    /// A folder or an item: the row the keys, the selection's range and the
+    /// renaming follow.
+    #[default]
+    Entry,
+    /// A tag's header (`Clustered::get`); the row has no id.
+    Cluster(u32),
+    /// An item listed above already, under another of its tags.
+    Proxy(u32),
+}
+
 #[derive(Clone, Copy)]
 pub struct TreeRow {
+    pub kind: RowKind,
     pub id: Uuid,
     pub depth: usize,
     pub folder: bool,
@@ -2165,10 +2408,214 @@ pub struct TreeState {
     /// closed because no matching item was below them.
     seen: [HashSet<Uuid>; 5],
     hollow_closed: [HashSet<Uuid>; 5],
+    /// The tags whose cluster is closed, on every tab.
+    closed_tags: HashSet<TagPath>,
+    /// Those that are open when all the results are under their tags: there
+    /// they start closed, for the user to open the one looked for. None is
+    /// the results without a tag.
+    opened: HashSet<Option<TagPath>>,
+    /// What `prepare` listed last (`refresh`).
+    listed: (Uuid, usize, bool),
     pub rows: Vec<TreeRow>,
+    /// The ids of the `RowKind::Entry` rows. In a tag browsed it has fewer
+    /// entries than `rows`: a row's place is `row_of`, never a place here.
     pub order: Vec<Uuid>,
 }
 impl TreeState {
+    /// The row of a folder or an item, the first of an item listed under
+    /// several tags.
+    pub fn row_of(&self, id: Uuid) -> Option<usize> {
+        self.rows.iter().position(|row| row.id == id && row.kind == RowKind::Entry)
+    }
+
+    /// The row `row` is listed under.
+    pub fn parent_row(&self, row: usize) -> Option<usize> {
+        let depth = self.rows.get(row)?.depth;
+        self.rows[..row].iter().rposition(|above| above.depth < depth)
+    }
+
+    /// The entry next to `row` (before it unless `down`) under the same row.
+    pub fn sibling(&self, row: usize, down: bool) -> Option<Uuid> {
+        let depth = self.rows.get(row)?.depth;
+        let beside = |rows: &mut dyn Iterator<Item = &TreeRow>| {
+            rows.take_while(|other| other.depth >= depth)
+                .find(|other| other.depth == depth && other.kind == RowKind::Entry)
+                .map(|other| other.id)
+        };
+        if down {
+            beside(&mut self.rows[row + 1..].iter())
+        } else {
+            beside(&mut self.rows[..row].iter().rev())
+        }
+    }
+
+    /// The entry a page of `page` rows from `id`'s: the farthest within the
+    /// page, or the next one past rows that are none (headers, an item's
+    /// other rows). Itself at the end of the list.
+    pub fn page(&self, id: Uuid, page: usize, down: bool) -> Option<Uuid> {
+        let row = self.row_of(id)?;
+        let entry = |row: &&TreeRow| row.kind == RowKind::Entry;
+        let found = if down {
+            let (within, past) = self.rows[row + 1..].split_at(page.min(self.rows.len() - row - 1));
+            within.iter().rfind(entry).or_else(|| past.iter().find(entry))
+        } else {
+            let (past, within) = self.rows[..row].split_at(row.saturating_sub(page));
+            within.iter().find(entry).or_else(|| past.iter().rfind(entry))
+        };
+        Some(found.map_or(id, |row| row.id))
+    }
+
+    /// The rows of `clusters`: a tag's clusters, then its items. An item's
+    /// first row in sight is its entry, so that closing the cluster it is in
+    /// makes an entry of the next one.
+    fn place(&mut self, clusters: &Clustered) {
+        enum Step {
+            Tag(u32),
+            Items(Option<u32>),
+        }
+        let mut todo = vec![Step::Items(None)];
+        todo.extend(clusters.top.iter().rev().map(|tag| Step::Tag(*tag)));
+        let mut placed = HashSet::new();
+        while let Some(step) = todo.pop() {
+            match step {
+                Step::Tag(index) => {
+                    let Some(cluster) = clusters.get(index) else { continue };
+                    let open = self.shows(clusters, cluster);
+                    self.rows.push(TreeRow {
+                        kind: RowKind::Cluster(index),
+                        id: Uuid::nil(),
+                        depth: cluster.depth,
+                        folder: false,
+                        open,
+                        branches: true,
+                    });
+                    if open {
+                        todo.push(Step::Items(Some(index)));
+                        todo.extend(cluster.children.iter().rev().map(|tag| Step::Tag(*tag)));
+                    }
+                }
+                Step::Items(index) => {
+                    let cluster = index.and_then(|index| clusters.get(index));
+                    let (items, depth) = cluster.map_or((&clusters.own, 0), |cluster| (&cluster.items, cluster.depth + 1));
+                    for id in items {
+                        let first = placed.insert(*id);
+                        if first {
+                            self.order.push(*id);
+                        }
+                        self.rows.push(TreeRow {
+                            // (the browsed tag's own items come last)
+                            kind: if first {
+                                RowKind::Entry
+                            } else {
+                                RowKind::Proxy(index.unwrap_or(u32::MAX))
+                            },
+                            id: *id,
+                            depth,
+                            folder: false,
+                            open: false,
+                            branches: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lists the rows again after a change of what is open, for what
+    /// `prepare` listed last.
+    pub fn refresh(&mut self, view: &ViewCache) {
+        let (root, tab, show_root) = self.listed;
+        self.prepare(view, root, tab, show_root);
+    }
+
+    /// Whether `cluster`, of `clusters`, is open.
+    fn shows(&self, clusters: &Clustered, cluster: &Cluster) -> bool {
+        match &cluster.path {
+            Some(path) if clusters.tag.is_some() => !self.closed_tags.contains(path),
+            path => self.opened.contains(path),
+        }
+    }
+
+    fn set_shown(&mut self, clusters: &Clustered, path: Option<&TagPath>, open: bool) {
+        match path {
+            Some(path) if clusters.tag.is_some() => {
+                if open {
+                    self.closed_tags.remove(path);
+                } else {
+                    self.closed_tags.insert(path.clone());
+                }
+            }
+            path => {
+                if open {
+                    self.opened.insert(path.cloned());
+                } else {
+                    self.opened.remove(&path.cloned());
+                }
+            }
+        }
+        self.key = None;
+    }
+
+    /// The demo's open tag, when all the results are under their tags.
+    pub fn open_group(&mut self, tag: &TagPath) {
+        self.opened.insert(Some(tag.clone()));
+        self.key = None;
+    }
+
+    pub fn toggle_cluster(&mut self, clusters: &Clustered, index: u32) {
+        if let Some(cluster) = clusters.get(index) {
+            self.set_shown(clusters, cluster.path.as_ref(), !self.shows(clusters, cluster));
+        }
+    }
+
+    /// The closed clusters follow a renamed tag.
+    pub fn rename_tag(&mut self, from: &TagPath, to: &TagPath) {
+        self.closed_tags = std::mem::take(&mut self.closed_tags)
+            .into_iter()
+            .map(|path| path.renamed(from, to).unwrap_or(path))
+            .collect();
+        self.opened = std::mem::take(&mut self.opened)
+            .into_iter()
+            .map(|path| path.map(|path| path.renamed(from, to).unwrap_or(path)))
+            .collect();
+        self.key = None;
+    }
+
+    /// Opens the clusters of `id`'s first place, unless a place of it is in
+    /// sight.
+    fn reveal_tagged(&mut self, clusters: &Clustered, id: Uuid) {
+        if clusters.own.contains(&id) {
+            return;
+        }
+        // the clusters around a place: a tag comes before what is under it,
+        // so the last one above it at each depth
+        let around = |at: usize| {
+            let mut around = vec![at];
+            let mut depth = clusters.list[at].depth;
+            for index in (0..at).rev() {
+                if clusters.list[index].depth < depth {
+                    depth = clusters.list[index].depth;
+                    around.push(index);
+                }
+            }
+            around
+        };
+        let mut first = None;
+        for at in 0..clusters.list.len() {
+            if !clusters.list[at].items.contains(&id) {
+                continue;
+            }
+            let around = around(at);
+            if around.iter().all(|index| self.shows(clusters, &clusters.list[*index])) {
+                return;
+            }
+            first.get_or_insert(around);
+        }
+        for index in first.into_iter().flatten() {
+            self.set_shown(clusters, clusters.list[index].path.as_ref(), true);
+        }
+    }
+
     pub fn collapse_folders(&mut self, folders: impl IntoIterator<Item = Uuid>, tab: usize) {
         self.closed[tab.min(4)].extend(folders);
         self.key = None;
@@ -2200,8 +2647,14 @@ impl TreeState {
             return false;
         }
         self.stamp = rebuild_stamp();
+        self.listed = (root, tab, show_root);
         self.rows.clear();
         self.order.clear();
+        if let Some(clusters) = &view.clusters {
+            self.place(clusters);
+            self.key = Some(key);
+            return true;
+        }
         let mut todo = vec![(root, 0)];
         let mut seen = HashSet::new();
         while let Some((id, depth)) = todo.pop() {
@@ -2229,6 +2682,7 @@ impl TreeState {
             let open = branches && !self.closed[tab].contains(&id);
             if id != root || show_root {
                 self.rows.push(TreeRow {
+                    kind: RowKind::Entry,
                     id,
                     depth,
                     folder,
@@ -2263,7 +2717,9 @@ impl TreeState {
 
     /// Whether the folder's row is listed with a caret.
     pub fn folds(&self, id: Uuid) -> bool {
-        self.rows.iter().any(|row| row.id == id && row.branches)
+        self.rows
+            .iter()
+            .any(|row| row.id == id && row.kind == RowKind::Entry && row.branches)
     }
 
     pub fn set_open(&mut self, id: Uuid, tab: usize, open: bool) {
@@ -2280,7 +2736,11 @@ impl TreeState {
         self.key = None;
     }
 
-    pub fn reveal(&mut self, inv: &Inventory, id: Uuid, tab: usize) {
+    pub fn reveal(&mut self, view: &ViewCache, inv: &Inventory, id: Uuid, tab: usize) {
+        if let Some(clusters) = &view.clusters {
+            self.reveal_tagged(clusters, id);
+            return;
+        }
         let closed = &mut self.closed[tab.min(4)];
         let mut parent = rules::parent(inv, id);
         let mut seen = HashSet::new();
@@ -2298,6 +2758,13 @@ impl TreeState {
     }
 
     pub fn set_all(&mut self, view: &ViewCache, root: Uuid, tab: usize, open: bool) {
+        if let Some(clusters) = &view.clusters {
+            for cluster in &clusters.list {
+                self.set_shown(clusters, cluster.path.as_ref(), open);
+            }
+            self.key = None;
+            return;
+        }
         // Expand all or Collapse all is the user's choice for every folder.
         self.hollow_closed[tab.min(4)].clear();
         let closed = &mut self.closed[tab.min(4)];
@@ -2512,6 +2979,7 @@ mod tests {
                 &Filters::default(),
                 0,
                 None,
+                None,
                 &facts,
                 facts.agent,
                 1000,
@@ -2528,7 +2996,19 @@ mod tests {
             ..Default::default()
         };
         let mut view = ViewCache::default();
-        view.search(inv, inv.root, text, &prefs, &Filters::default(), 0, None, facts, facts.agent, 1000);
+        view.search(
+            inv,
+            inv.root,
+            text,
+            &prefs,
+            &Filters::default(),
+            0,
+            None,
+            None,
+            facts,
+            facts.agent,
+            1000,
+        );
         view.results
     }
 
@@ -2733,7 +3213,7 @@ mod tests {
     }
     fn search(inv: &Inventory, facts: &Facts, prefs: &InventoryPreferences, filters: &Filters, tab: usize) -> Vec<Uuid> {
         let mut cache = ViewCache::default();
-        cache.search(inv, inv.root, "", prefs, filters, tab, None, facts, facts.agent, 1000);
+        cache.search(inv, inv.root, "", prefs, filters, tab, None, None, facts, facts.agent, 1000);
         cache.results
     }
 
@@ -2974,7 +3454,7 @@ mod tests {
             let mut cache = ViewCache::default();
             let mut tree = TreeState::default();
             let run = |cache: &mut ViewCache, prefs: &InventoryPreferences| {
-                cache.search(&inv, inv.root, "", prefs, &filters, 4, None, &facts, facts.agent, 1000);
+                cache.search(&inv, inv.root, "", prefs, &filters, 4, None, None, &facts, facts.agent, 1000);
             };
             run(&mut cache, &prefs);
             let top: HashSet<_> = cache.result_children[&inv.root].iter().copied().collect();
@@ -3013,6 +3493,7 @@ mod tests {
                 &Filters::default(),
                 0,
                 None,
+                None,
                 &facts,
                 facts.agent,
                 1000,
@@ -3042,6 +3523,7 @@ mod tests {
                 &InventoryPreferences::default(),
                 &filters,
                 4,
+                None,
                 None,
                 &facts,
                 facts.agent,
@@ -3616,7 +4098,7 @@ mod tests {
             ..Default::default()
         };
         let mut view = ViewCache::default();
-        view.search(&inv, inv.root, "", &prefs, &filters, 0, None, &facts, facts.agent, 1000);
+        view.search(&inv, inv.root, "", &prefs, &filters, 0, None, None, &facts, facts.agent, 1000);
         let mut tree = TreeState::default();
         tree.prepare(&view, inv.root, 0, true);
         assert_eq!(view.results, [id(20)]);
@@ -3628,7 +4110,7 @@ mod tests {
         tree.toggle(id(2), 0);
         tree.prepare(&view, inv.root, 0, true);
         assert_eq!(tree.order, [id(1), id(2), id(7)]);
-        tree.reveal(&inv, id(20), 0);
+        tree.reveal(&view, &inv, id(20), 0);
         tree.prepare(&view, inv.root, 0, true);
         assert!(tree.order.contains(&id(20)));
         tree.prepare(&view, id(2), 0, false);
@@ -3644,29 +4126,89 @@ mod tests {
         };
         let mut view = ViewCache::default();
         let mut tree = TreeState::default();
-        view.search(&inv, inv.root, "", &prefs, &Filters::default(), 2, None, &facts, facts.agent, 1000);
+        view.search(
+            &inv,
+            inv.root,
+            "",
+            &prefs,
+            &Filters::default(),
+            2,
+            None,
+            None,
+            &facts,
+            facts.agent,
+            1000,
+        );
         tree.prepare(&view, inv.root, 2, true);
         assert_eq!(tree.order, [id(1), id(2), id(11)]);
         tree.toggle(id(2), 2);
         tree.prepare(&view, inv.root, 2, true);
         assert_eq!(tree.order, [id(1), id(2)]);
         inv.generation += 1;
-        view.search(&inv, inv.root, "", &prefs, &Filters::default(), 2, None, &facts, facts.agent, 1000);
+        view.search(
+            &inv,
+            inv.root,
+            "",
+            &prefs,
+            &Filters::default(),
+            2,
+            None,
+            None,
+            &facts,
+            facts.agent,
+            1000,
+        );
         tree.prepare(&view, inv.root, 2, true);
         assert_eq!(tree.order, [id(1), id(2)], "a Recent refresh keeps the user's collapse");
         facts.worn.insert(id(10));
-        view.search(&inv, inv.root, "", &prefs, &Filters::default(), 3, None, &facts, facts.agent, 1000);
+        view.search(
+            &inv,
+            inv.root,
+            "",
+            &prefs,
+            &Filters::default(),
+            3,
+            None,
+            None,
+            &facts,
+            facts.agent,
+            1000,
+        );
         tree.prepare(&view, inv.root, 3, true);
         assert_eq!(tree.order, [id(1), id(2), id(10)]);
         assert!(!tree.rows.last().unwrap().folder);
 
         inv.items.get_mut(&id(11)).expect("favorite item").favorite = true;
         inv.generation += 1;
-        view.search(&inv, inv.root, "", &prefs, &Filters::default(), 4, None, &facts, facts.agent, 1000);
+        view.search(
+            &inv,
+            inv.root,
+            "",
+            &prefs,
+            &Filters::default(),
+            4,
+            None,
+            None,
+            &facts,
+            facts.agent,
+            1000,
+        );
         tree.prepare(&view, inv.root, 4, true);
         assert_eq!(tree.order, [id(11)], "Favorites hides the parents by default");
         prefs.favorites_show_parent_folders = true;
-        view.search(&inv, inv.root, "", &prefs, &Filters::default(), 4, None, &facts, facts.agent, 1000);
+        view.search(
+            &inv,
+            inv.root,
+            "",
+            &prefs,
+            &Filters::default(),
+            4,
+            None,
+            None,
+            &facts,
+            facts.agent,
+            1000,
+        );
         tree.prepare(&view, inv.root, 4, true);
         assert_eq!(
             tree.order,
@@ -3677,7 +4219,19 @@ mod tests {
         tree.prepare(&view, inv.root, 4, true);
         assert_eq!(tree.order, [id(1), id(2)]);
         inv.generation += 1;
-        view.search(&inv, inv.root, "", &prefs, &Filters::default(), 4, None, &facts, facts.agent, 1000);
+        view.search(
+            &inv,
+            inv.root,
+            "",
+            &prefs,
+            &Filters::default(),
+            4,
+            None,
+            None,
+            &facts,
+            facts.agent,
+            1000,
+        );
         tree.prepare(&view, inv.root, 4, true);
         assert_eq!(tree.order, [id(1), id(2)], "a Favorites refresh keeps the user's collapse");
     }
@@ -3699,7 +4253,7 @@ mod tests {
         let mut view = ViewCache::default();
         let mut tree = TreeState::default();
         let open = |tree: &TreeState, n: u128| tree.rows.iter().find(|row| row.id == id(n)).map(|row| row.open);
-        view.search(&inv, inv.root, "", &prefs, &filters, 2, None, &facts, facts.agent, 1000);
+        view.search(&inv, inv.root, "", &prefs, &filters, 2, None, None, &facts, facts.agent, 1000);
         tree.prepare(&view, inv.root, 2, true);
         assert_eq!(open(&tree, 2), Some(true), "the folder of the recent item");
         assert!(tree.order.contains(&id(11)));
@@ -3708,7 +4262,7 @@ mod tests {
 
         // a recent item lands in it: it opens; its own empty folder stays closed
         inv.add_items(vec![item(13, id(4), "New gift", 900)]);
-        view.search(&inv, inv.root, "", &prefs, &filters, 2, None, &facts, facts.agent, 1000);
+        view.search(&inv, inv.root, "", &prefs, &filters, 2, None, None, &facts, facts.agent, 1000);
         tree.prepare(&view, inv.root, 2, true);
         assert_eq!(open(&tree, 4), Some(true));
         assert!(tree.order.contains(&id(13)));
@@ -3717,7 +4271,7 @@ mod tests {
         // what the user closes stays closed through a refresh
         tree.toggle(id(2), 2);
         inv.generation += 1;
-        view.search(&inv, inv.root, "", &prefs, &filters, 2, None, &facts, facts.agent, 1000);
+        view.search(&inv, inv.root, "", &prefs, &filters, 2, None, None, &facts, facts.agent, 1000);
         tree.prepare(&view, inv.root, 2, true);
         assert_eq!(open(&tree, 2), Some(false));
         // Expand all opens everything but Inner: nothing is under it, so it
@@ -3730,7 +4284,19 @@ mod tests {
         // without the option, nothing changes: only the folders of the matches
         let mut view = ViewCache::default();
         let mut tree = TreeState::default();
-        view.search(&inv, inv.root, "", &prefs, &Filters::default(), 2, None, &facts, facts.agent, 1000);
+        view.search(
+            &inv,
+            inv.root,
+            "",
+            &prefs,
+            &Filters::default(),
+            2,
+            None,
+            None,
+            &facts,
+            facts.agent,
+            1000,
+        );
         tree.prepare(&view, inv.root, 2, true);
         assert!(tree.rows.iter().all(|row| !row.folder || row.open));
         assert_eq!(open(&tree, 7), None);
@@ -3765,6 +4331,7 @@ mod tests {
             &filters,
             0,
             None,
+            None,
             &facts,
             facts.agent,
             1000,
@@ -3796,6 +4363,7 @@ mod tests {
             &Filters::default(),
             0,
             None,
+            None,
             &facts,
             facts.agent,
             1000,
@@ -3809,6 +4377,7 @@ mod tests {
             &prefs,
             &Filters::default(),
             0,
+            None,
             None,
             &facts,
             facts.agent,
@@ -3824,6 +4393,7 @@ mod tests {
             &Filters::default(),
             0,
             None,
+            None,
             &facts,
             facts.agent,
             1000,
@@ -3838,6 +4408,7 @@ mod tests {
                 &prefs,
                 &Filters::default(),
                 0,
+                None,
                 None,
                 &facts,
                 facts.agent,
@@ -3872,6 +4443,7 @@ mod tests {
             &InventoryPreferences::default(),
             &Filters::default(),
             0,
+            None,
             None,
             &facts,
             facts.agent,
@@ -3986,7 +4558,19 @@ mod tests {
 
     fn recent_tree_order(inv: &Inventory, facts: &Facts, prefs: &InventoryPreferences) -> Vec<Uuid> {
         let mut view = ViewCache::default();
-        view.search(inv, inv.root, "", prefs, &Filters::default(), 2, None, facts, facts.agent, 1000);
+        view.search(
+            inv,
+            inv.root,
+            "",
+            prefs,
+            &Filters::default(),
+            2,
+            None,
+            None,
+            facts,
+            facts.agent,
+            1000,
+        );
         let mut tree = TreeState::default();
         tree.prepare(&view, inv.root, 2, true);
         tree.order
@@ -4079,7 +4663,19 @@ mod tests {
         };
         let mut cache = ViewCache::default();
         let run = |cache: &mut ViewCache, prefs: &InventoryPreferences, tab| {
-            cache.search(&inv, inv.root, "", prefs, &Filters::default(), tab, None, &facts, facts.agent, 1000);
+            cache.search(
+                &inv,
+                inv.root,
+                "",
+                prefs,
+                &Filters::default(),
+                tab,
+                None,
+                None,
+                &facts,
+                facts.agent,
+                1000,
+            );
             cache
                 .results
                 .iter()
@@ -4114,7 +4710,19 @@ mod tests {
         let mut prefs = InventoryPreferences::default();
         let mut cache = ViewCache::default();
         let run = |cache: &mut ViewCache, prefs: &InventoryPreferences, tab| {
-            cache.search(&inv, root, "", prefs, &Filters::default(), tab, None, &facts, facts.agent, 1000);
+            cache.search(
+                &inv,
+                root,
+                "",
+                prefs,
+                &Filters::default(),
+                tab,
+                None,
+                None,
+                &facts,
+                facts.agent,
+                1000,
+            );
             cache
                 .results
                 .iter()
@@ -4157,6 +4765,7 @@ mod tests {
                 &Filters::default(),
                 super::super::RECEIVED_TAB,
                 None,
+                None,
                 &facts,
                 facts.agent,
                 now(),
@@ -4196,6 +4805,7 @@ mod tests {
                 &prefs,
                 &Filters::default(),
                 0,
+                None,
                 None,
                 &facts,
                 facts.agent,
@@ -4258,7 +4868,7 @@ mod tests {
         let prefs = InventoryPreferences::default();
         let mut cache = ViewCache::default();
         let mut run = |filters: &Filters, facts: &Facts| {
-            cache.search(&inv, inv.root, "", &prefs, filters, 0, None, facts, facts.agent, 1000);
+            cache.search(&inv, inv.root, "", &prefs, filters, 0, None, None, facts, facts.agent, 1000);
             cache.results.clone()
         };
         let by_alice = smart(vec![Node::Rule(Rule::text(Field::Creator, Op::Contains, "alice"))], false);
@@ -4267,6 +4877,30 @@ mod tests {
         assert!(run(&by_alice, &facts).contains(&id(10)), "a name arriving refreshes the results");
         let by_bob = smart(vec![Node::Rule(Rule::text(Field::Creator, Op::Contains, "bob"))], false);
         assert!(run(&by_bob, &facts).is_empty(), "a changed rule refreshes the results");
+    }
+
+    #[test]
+    fn advanced_search_refreshes_when_the_tags_change() {
+        use super::super::smart::SmartQuery;
+        use crate::world::inventory::tags::{Change, snapshot};
+        let (mut inv, facts) = fixture();
+        let prefs = InventoryPreferences::default();
+        let tag = TagPath::parse("clothing.hat").unwrap();
+        let filters = Filters {
+            smart: Some(SmartQuery::tagged_under(&TagPath::parse("clothing").unwrap())),
+            ..Filters::default()
+        };
+        let mut cache = ViewCache::default();
+        let mut run = |inv: &Inventory| {
+            cache.search(inv, inv.root, "", &prefs, &filters, 0, None, None, &facts, facts.agent, 1000);
+            cache.results.clone()
+        };
+        assert!(run(&inv).is_empty());
+        let items = vec![snapshot(&inv, id(10)).unwrap()];
+        inv.tags.apply(Change::Assign { items, tag }).unwrap();
+        assert!(run(&inv).contains(&id(10)), "a tag put on an item refreshes the results");
+        assert!(inv.tags.undo());
+        assert!(run(&inv).is_empty());
     }
 
     /// The order, the folders' lists and dates, and a search, as a cache
@@ -4309,6 +4943,7 @@ mod tests {
                 &Filters::default(),
                 tab,
                 None,
+                None,
                 facts,
                 facts.agent,
                 1000,
@@ -4320,6 +4955,7 @@ mod tests {
                 &prefs,
                 &Filters::default(),
                 tab,
+                None,
                 None,
                 facts,
                 facts.agent,

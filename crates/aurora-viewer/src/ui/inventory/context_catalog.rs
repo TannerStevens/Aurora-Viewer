@@ -50,6 +50,8 @@ pub(super) enum Command {
     Image(Uuid),
     Protect(Vec<Uuid>),
     FolderColor(Vec<Uuid>),
+    /// The tags of the items of a selection (`tags.rs`).
+    Tags(Vec<Uuid>),
     Reload(Uuid),
     /// "Show in a new window": the folder's tree alone.
     ShowWindow(Uuid),
@@ -891,6 +893,18 @@ fn build_mode(
                 Command::FolderColor(folders),
             );
         }
+        // the lists other windows host (the Marketplace listings, the
+        // texture picker) are for choosing an item, not for filing it
+        if prefs.tags_enabled && (all || !super::hosted_panel(st.ui_id) && ids.iter().any(|id| super::tags::taggable(inv, *id).is_some())) {
+            c.add(
+                "tags",
+                TEXT,
+                "tags-filled",
+                aurora_i18n::tr!("inventory-tags-menu"),
+                true,
+                Command::Tags(ids.clone()),
+            );
+        }
     }
     let organize = c.group(
         "organize",
@@ -1509,6 +1523,7 @@ pub(super) fn execute(
             }
         }
         Command::FolderColor(ids) => st.folder_color = Some(super::folder_colors::Picker::new(prefs, ids)),
+        Command::Tags(ids) => super::tags::open(st, &ids),
         Command::Reload(id) => {
             st.message.clear();
             actions.push(InvAction::Preview(id, Some(clipboard::focus_id(st))));
@@ -2183,6 +2198,37 @@ mod tests {
         };
         assert!(matches!(command("show-window"), Some(Command::ShowWindow(id)) if *id == folder));
         assert!(matches!(command("open-window"), Some(Command::OpenWindow(id)) if *id == folder));
+    }
+    #[test]
+    fn tags_are_offered_for_items_alone_and_never_in_a_hosted_list_or_the_trash() {
+        let mut inv = inventory();
+        let offered = |inv: &Inventory, id: u128, st: &InventoryUi, prefs: &InventoryPreferences| {
+            build(inv, Uuid::from_u128(id), st, prefs, &facts())
+                .entries
+                .iter()
+                .any(|e| e.id == "tags" && e.enabled)
+        };
+        let (st, on) = (InventoryUi::default(), InventoryPreferences::default());
+        assert!(offered(&inv, 8100, &st, &on));
+        assert!(offered(&inv, 8113, &st, &on), "a link tags its item");
+        assert!(!offered(&inv, 8000, &st, &on), "a folder");
+        let off = InventoryPreferences {
+            tags_enabled: false,
+            ..Default::default()
+        };
+        assert!(!offered(&inv, 8100, &st, &off));
+        for host in [super::super::picker_menu::PICKER, super::super::listings::PANEL] {
+            let hosted = InventoryUi {
+                ui_id: host,
+                ..Default::default()
+            };
+            assert!(!offered(&inv, 8100, &hosted, &on));
+        }
+        let trash = rules::system(&inv, 14).unwrap();
+        inv.items.get_mut(&Uuid::from_u128(8100)).unwrap().parent = trash;
+        assert!(!offered(&inv, 8100, &st, &on), "in the Trash");
+        inv.items.get_mut(&Uuid::from_u128(8100)).unwrap().parent = Uuid::from_u128(8002);
+        assert!(!offered(&inv, 8100, &st, &on), "in the Marketplace listings");
     }
     #[test]
     fn trash_has_exactly_its_five_commands_and_the_separator_precedes_reload() {

@@ -1633,6 +1633,8 @@ pub struct App {
     demo_script_sources: std::collections::HashMap<aurora_net::scripts::ScriptTarget, String>,
     demo_script_experiences: std::collections::HashMap<aurora_net::scripts::ScriptTarget, uuid::Uuid>,
     inventory_images: inventory_thumbnail::ImageJobs,
+    /// The export or import of the inventory's tags under way.
+    tags_file: ui::inventory::TagsFile,
     /// The outfit's auto portrait or square photo mode under way.
     outfit_portrait: Option<outfit_portrait::Session>,
     /// The outfits' batch portraits, from their window's opening.
@@ -3052,6 +3054,7 @@ impl App {
             demo_script_sources: Default::default(),
             demo_script_experiences: Default::default(),
             inventory_images: Default::default(),
+            tags_file: Default::default(),
             outfit_portrait: None,
             outfit_batch: None,
             appearance_ui,
@@ -3207,6 +3210,12 @@ impl App {
         }
         if let NetCommand::Build(aurora_net::build::BuildCmd::Transform { handle, updates }) = &cmd {
             self.world.objects.note_sent_transforms(*handle, updates, Instant::now());
+        }
+        if self.world.ask_tags_back
+            && let NetCommand::Build(command) = &cmd
+        {
+            let taken = self.build.taken(&self.world, command);
+            self.world.note_taken(taken, Instant::now());
         }
         self.world.rlva_note_sent(&mut cmd, actor, Instant::now());
         self.world.rlva_filter_lure(&mut cmd);
@@ -3666,18 +3675,25 @@ impl App {
                 return;
             }
             if let NetCommand::FinishInventoryCopies { request, reply } = &cmd {
-                let items = reply
+                let copies: Vec<_> = reply
                     .copies
                     .iter()
                     .filter_map(|c| {
                         self.world.inventory.items.get(&c.item).cloned().map(|mut it| {
                             it.id = uuid::Uuid::new_v4();
                             it.parent = c.parent;
-                            it
+                            (c.item, it)
                         })
                     })
                     .collect();
-                self.world.inventory.add_items(items);
+                for (source, item) in &copies {
+                    self.on_app_event(NetEvent::InventoryCopyPaired {
+                        request: *request,
+                        source: *source,
+                        item: item.clone(),
+                    });
+                }
+                self.world.inventory.add_items(copies.into_iter().map(|(_, item)| item).collect());
                 let change = aurora_net::inventory::operations::Mutation {
                     refresh: reply.refresh.clone(),
                     ..Default::default()
@@ -4917,6 +4933,10 @@ impl App {
             self.inventory_ui.message = reason;
             return;
         }
+        if let NetEvent::InventoryCopyPaired { request, source, item } = ev {
+            crate::world::inventory::tags::follow::copied(&mut self.world.inventory, request, source, &item);
+            return;
+        }
         if let NetEvent::InventoryProgress { request, progress } = ev {
             self.inventory_ui.update_mutation_progress(request, progress);
             return;
@@ -5468,6 +5488,14 @@ impl App {
                     self.world.inventory.trash_origins = crate::world::inventory::trash_origins::TrashOrigins::load(
                         crate::settings::account_dir(&l.agent_id).join(crate::world::inventory::trash_origins::FILE),
                     );
+                }
+                // the user's tags on the inventory's items; the demo keeps
+                // them in memory
+                if !self.demo {
+                    self.world.inventory.tags = crate::world::inventory::tags::Tags::open(
+                        crate::settings::account_dir(&l.agent_id).join(crate::world::inventory::tags::FILE),
+                    );
+                    self.world.inventory.tag_follow = Default::default();
                 }
                 // the environments saved for parcels, on the grid of the
                 // login; the demo keeps them in memory
@@ -12867,6 +12895,7 @@ impl App {
         self.world.inventory_offers.auto_accept_chat = self.settings.auto_accept_inventory_chat;
         self.world.inventory_offers.auto_accept_notify = self.settings.auto_accept_inventory_notify;
         self.world.inventory_offers.show_accepted = self.settings.show_accepted_in_inventory;
+        self.world.ask_tags_back = self.settings.inventory.tags_enabled && self.settings.inventory.tags_restore_prompt;
         self.world.payments.open_received = self.settings.payment_received_opens;
         self.world.payments.open_sent = self.settings.payment_sent_opens;
         let ((direct, toast), rows) = match self.demo_money_notices {
@@ -12897,6 +12926,9 @@ impl App {
         }
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
+        self.world.inventory.tags.poll();
+        crate::world::inventory::tags::follow::apply(&mut self.world.inventory);
+        self.tags_file.poll(&mut self.world);
         self.net_profile.events_left(self.net.events.len());
         let corrections = self.world.agent.take_corrections();
         if corrections.count > 0 {
@@ -15799,6 +15831,36 @@ impl App {
                 .extend(ui::inventory::delete_demo_events(&ctx, self.frame_count, &self.inventory_ui));
             ui::inventory::aurora_demo(&ctx, self.frame_count);
             ui::inventory::folder_colors_demo_frame(&ctx, &mut self.inventory_ui, &self.settings.inventory, self.frame_count);
+            if self.frame_count == 600
+                && let Some(taken) = crate::world::inventory::demo::taken_back(&self.world.inventory)
+            {
+                self.world.apply(taken);
+            }
+            if self.frame_count == 600 {
+                for command in crate::world::inventory::demo::from_contents(&self.world) {
+                    self.send(NetCommand::Build(command));
+                }
+            }
+            if crate::world::inventory::demo::takes()
+                && let Some(command) = crate::world::inventory::demo::take_step(&self.world, self.frame_count)
+            {
+                // (a no-copy item leaves the inventory as it is rezzed)
+                let rezzed = match &command {
+                    aurora_net::build::BuildCmd::RezInventory(rez) => Some(rez.item.id),
+                    _ => None,
+                };
+                self.send(NetCommand::Build(command));
+                if let Some(item) = rezzed {
+                    self.world.inventory.consume_item(item);
+                }
+            }
+            ui::inventory::tags_demo_frame(
+                &ctx,
+                &self.world.inventory,
+                &mut self.inventory_ui,
+                &self.settings.inventory,
+                self.frame_count,
+            );
             ui::inventory::bulk_permissions_demo(self.frame_count, &mut self.inventory_ui);
             // AURORA_DEMO_CACHE_MOVE=<folder>: that folder chosen as the
             // cache's at frame 600, as the folder dialog would (#3239): the
@@ -23991,6 +24053,8 @@ impl App {
                     }
                 }
                 self.panels.inventory = open;
+                // before the preferences are compared and saved below
+                self.follow_tag_renames();
                 ui::inventory::default_permissions::show(
                     &ctx,
                     &p,
@@ -24464,6 +24528,7 @@ impl App {
                         continue;
                     }
                     self.update_notice_answer(id, &r);
+                    self.tags_back_answer(id, &r);
                     if matches!(r, crate::world::notifications::Response::Open)
                         && let Some(object) = self.world.notifications.list.iter().find_map(|n| match n.data {
                             crate::world::notifications::Data::Delivery { object } if n.id == id => Some(object),
@@ -25015,7 +25080,12 @@ impl App {
                             self.settings.save();
                         }
                         PlacesAction::StopConfirmingTeleports => self.stop_confirming_teleports(),
-                        PlacesAction::Edit(change) => self.apply_inventory_action(ui::inventory::InvAction::Edit(change)),
+                        PlacesAction::Edit(change) => {
+                            // (the star's copy in the Favorites is not a paste)
+                            self.world.inventory.tag_follow.paused = true;
+                            self.apply_inventory_action(ui::inventory::InvAction::Edit(change));
+                            self.world.inventory.tag_follow.paused = false;
+                        }
                         PlacesAction::CreateLegacyFolder(change) => self.edit_places_folder(change),
                         PlacesAction::Notice(reason) => {
                             self.places_ui.legacy_folder_notice(reason.clone());
@@ -27979,6 +28049,17 @@ impl ApplicationHandler for App {
                         | "aurora-explorer-undo"
                         | "aurora-explorer-tabs"
                         | "aurora-explorer-split"
+                        | "tags"
+                        | "aurora-tags"
+                        | "tag-view"
+                        | "aurora-tag-view"
+                        | "aurora-tag-view-medium"
+                        | "tags-grouped"
+                        | "aurora-tags-grouped"
+                        | "aurora-tags-lost"
+                        | "aurora-tags-takeback"
+                        | "aurora-tags-contents"
+                        | "aurora-tags-take"
                 );
                 if configured_view {
                     // the demo's settings outlive a run: each scenario
@@ -27994,6 +28075,21 @@ impl ApplicationHandler for App {
                     );
                     self.settings.inventory = ui::inventory::InventoryPreferences::default();
                     self.inventory_ui.show_original(&self.world.inventory, self.world.inventory.root);
+                    if matches!(view.as_str(), "tags" | "aurora-tags") {
+                        crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
+                        ui::inventory::tags_demo(&mut self.inventory_ui);
+                    }
+                    if view.contains("tag-view") || view.contains("tags-grouped") {
+                        crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
+                    }
+                    if matches!(
+                        view.as_str(),
+                        "aurora-tags-lost" | "aurora-tags-takeback" | "aurora-tags-contents" | "aurora-tags-take"
+                    ) {
+                        crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
+                        crate::world::inventory::demo::seed_lost_tag(&mut self.world.inventory);
+                        ui::inventory::tags_demo(&mut self.inventory_ui);
+                    }
                     if view == "lost" {
                         crate::world::inventory::demo::seed_lost(&mut self.world.inventory, self.world.agent_id);
                         self.panels.inventory = true;

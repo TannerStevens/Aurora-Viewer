@@ -190,6 +190,7 @@ impl Default for Profile {
                             "asset-uuid",
                             "protect-folder",
                             "folder-color",
+                            "tags",
                             "organize",
                             "listing",
                             "separator:image",
@@ -254,6 +255,7 @@ impl Profile {
             "new-outfit",
             "find-similar",
             "folder-color",
+            "tags",
         ] {
             let known = self.layout.placements.contains_key(id)
                 || self.layout.removed.contains(id)
@@ -329,6 +331,10 @@ impl Preferences {
                 ("recover-folder", "restore", TEXT),
                 ("copy-name", "image", "children:organize"),
                 ("find-similar", "find-links", "children:organize"),
+                // (an arrangement from before the folder colors: after the
+                // entry they follow)
+                ("folder-color", "protect-folder", TEXT),
+                ("tags", "folder-color", TEXT),
             ] {
                 let known = profile.layout.placements.contains_key(id)
                     || profile.layout.removed.contains(id)
@@ -1046,6 +1052,25 @@ mod tests {
             .insert("play-sound-world".into(), HIDDEN.into());
         prefs.unify();
         assert_eq!(prefs.profiles[SHARED].layout.placements["play-sound-world"], HIDDEN);
+    }
+
+    #[test]
+    fn saved_menus_gain_the_tags_once_after_the_folder_color() {
+        let current = Profile::default();
+        // from before the tags, and from before the folder colors too
+        for missing in [&["tags"][..], &["tags", "folder-color"]] {
+            let mut profile = current.clone();
+            let order = profile.layout.orders.get_mut(TEXT).expect("text order");
+            order.retain(|id| !missing.contains(&id.as_str()));
+            assert!(!profile.customized(), "an older default menu is not a user customization");
+            let mut prefs = Preferences {
+                profiles: [(SHARED.into(), profile)].into(),
+            };
+            prefs.unify();
+            assert_eq!(prefs.profiles[SHARED], current);
+            prefs.unify();
+            assert_eq!(prefs.profiles[SHARED], current, "once");
+        }
     }
 
     #[test]

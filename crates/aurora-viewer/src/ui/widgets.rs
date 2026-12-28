@@ -93,9 +93,9 @@ pub use copy_on_click::{copied_feedback, copy_on_click, show_copied};
 pub(crate) use drag_autoscroll::{drag_autoscroll, text_drag_autoscroll, text_edit, text_edit_output};
 pub(crate) use modal_keys::{default_button, enter_pressed};
 pub use pills::{
-    chip_row, clearable_search_box, clearable_search_box_with_id, dot_pill, dot_pill_width, filter_field, filter_pill, filter_pill_at,
-    filter_pill_width, pill_tab, pill_tab_wide, reveal_search_selection, search_box, search_cleared, search_list_item,
-    search_scroll_to_column, search_scroll_to_row, search_text_edit, search_text_edit_with_margin, select_on_focus,
+    TAG_PILL, TagPill, chip_row, clearable_search_box, clearable_search_box_with_id, dot_pill, dot_pill_width, filter_field, filter_pill,
+    filter_pill_at, filter_pill_width, pill_tab, pill_tab_wide, reveal_search_selection, search_box, search_cleared, search_list_item,
+    search_scroll_to_column, search_scroll_to_row, search_text_edit, search_text_edit_with_margin, select_on_focus, tag_pill,
 };
 pub use text_field::text_field;
 pub use tracks::{
@@ -4223,38 +4223,62 @@ fn check_row(ui: &mut egui::Ui, p: &Palette, on: &mut bool, label: egui::WidgetT
     if ui.is_rect_visible(rect) {
         let hot = resp.hovered() || resp.has_focus();
         let square = mark_square(ui, rect);
-        let painter = ui.painter();
-        painter.rect_filled(square, ui.visuals().window_corner_radius, mark_fill(p, checked || mixed, hot));
-        if !(checked || mixed) {
-            // an empty box stays visible on a panel of nearly its own color
-            painter.rect_stroke(
-                square,
-                ui.visuals().window_corner_radius,
-                Stroke::new(1.0, p.muted_dim),
-                egui::StrokeKind::Inside,
-            );
-        }
-        let mark = Stroke::new(1.6, p.on_accent);
-        if mixed {
-            painter.hline(square.shrink(3.5).x_range(), square.center().y, mark);
-        } else if checked {
-            match super::icons::global("check") {
-                Some(icon) => {
-                    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                    painter.image(icon.id(), square.shrink(1.0), uv, p.on_accent);
-                }
-                // no icon theme: the tick is drawn
-                None => {
-                    let c = square.center();
-                    let tick = [c + Vec2::new(-3.5, 0.0), c + Vec2::new(-1.0, 2.5), c + Vec2::new(3.5, -2.5)];
-                    painter.line_segment([tick[0], tick[1]], mark);
-                    painter.line_segment([tick[1], tick[2]], mark);
-                }
-            }
-        }
+        let check = match (mixed, checked) {
+            (true, _) => Check::Mixed,
+            (false, true) => Check::On,
+            (false, false) => Check::Off,
+        };
+        paint_check(ui, p, square, check, hot);
         mark_label(ui, p, rect, square, galley);
     }
     resp
+}
+
+/// What [`paint_check`] shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    Off,
+    On,
+    Mixed,
+    /// Off, but as good as on by something else: an empty box with a quiet
+    /// tick.
+    Covered,
+}
+
+/// The square of [`checkbox`] and [`checkbox_mixed`], painted only: for a row
+/// that takes the click itself.
+pub fn paint_check(ui: &egui::Ui, p: &Palette, square: egui::Rect, check: Check, hot: bool) {
+    let painter = ui.painter();
+    let filled = matches!(check, Check::On | Check::Mixed);
+    painter.rect_filled(square, ui.visuals().window_corner_radius, mark_fill(p, filled, hot));
+    if !filled {
+        // an empty box stays visible on a panel of nearly its own color
+        painter.rect_stroke(
+            square,
+            ui.visuals().window_corner_radius,
+            Stroke::new(1.0, p.muted_dim),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = if filled { p.on_accent } else { p.muted };
+    let mark = Stroke::new(1.6, color);
+    if check == Check::Mixed {
+        painter.hline(square.shrink(3.5).x_range(), square.center().y, mark);
+    } else if check != Check::Off {
+        match super::icons::global("check") {
+            Some(icon) => {
+                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                painter.image(icon.id(), square.shrink(1.0), uv, color);
+            }
+            // no icon theme: the tick is drawn
+            None => {
+                let c = square.center();
+                let tick = [c + Vec2::new(-3.5, 0.0), c + Vec2::new(-1.0, 2.5), c + Vec2::new(3.5, -2.5)];
+                painter.line_segment([tick[0], tick[1]], mark);
+                painter.line_segment([tick[1], tick[2]], mark);
+            }
+        }
+    }
 }
 
 /// Radio button of the interface, with the contract of `ui.radio`: the

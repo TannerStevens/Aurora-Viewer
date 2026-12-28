@@ -66,10 +66,21 @@ fn details_button(ui: &mut egui::Ui, p: &Palette, prefs: &mut InventoryPreferenc
     }
 }
 
+/// "Group results by tag": the search results under their tags. It only acts
+/// on a list of results, so it keeps its state but cannot be changed in a
+/// folder; a tag browsed is such a list already.
+fn by_tag_row(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
+    let on = st.by_tag || st.tag_view.is_some();
+    if menu::check(ui, p, "tag-filled", aurora_i18n::tr!("inventory-group-by-tag"), on, st.groupable()) {
+        st.flip_by_tag();
+    }
+}
+
 /// The explorer's views, the Legacy Viewer's "List view", "Gallery view"
 /// and "Combination view" of its single folder mode
 /// (menu_inventory_view_default.xml), and the tiles' sizes.
-fn view_button(ui: &mut egui::Ui, p: &Palette, prefs: &mut InventoryPreferences, folder: Uuid) {
+fn view_button(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, prefs: &mut InventoryPreferences) {
+    let folder = st.browse;
     use super::super::groups::GroupBy;
     use super::super::view::ExplorerView;
     let views = [
@@ -96,7 +107,13 @@ fn view_button(ui: &mut egui::Ui, p: &Palette, prefs: &mut InventoryPreferences,
         .iter()
         .find(|(view, ..)| *view == current)
         .map_or("list-filled", |(_, icon, _)| icon);
-    let button = tool_button(ui, p, icon, aurora_i18n::tr!("inventory-view-menu"), current != ExplorerView::List);
+    let button = tool_button(
+        ui,
+        p,
+        icon,
+        aurora_i18n::tr!("inventory-view-menu"),
+        current != ExplorerView::List || st.grouped(),
+    );
     menu::dropdown(&button, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
         for (view, icon, label) in views {
             if menu::check(ui, p, icon, label, current == view, true) {
@@ -111,6 +128,8 @@ fn view_button(ui: &mut egui::Ui, p: &Palette, prefs: &mut InventoryPreferences,
             aurora_i18n::tr!("inventory-view-per-folder"),
             &mut prefs.view_per_folder,
         );
+        menu::separator(ui, p);
+        by_tag_row(ui, p, st);
         menu::separator(ui, p);
         // the Details list's groups (Explorer's Group by)
         menu::section(ui, p, aurora_i18n::tr!("inventory-group-by"));
@@ -232,7 +251,7 @@ fn search(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi,
         aurora_i18n::tr!("inventory-search-advanced-tip")
     };
     if st.advanced {
-        smart_bar::show(ui, p, st, width);
+        smart_bar::show(ui, p, &inv.tags, st, width);
     } else {
         quick_search(ui, p, inv, st, prefs, width, layout);
     }
@@ -345,6 +364,11 @@ fn sort_menu(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, prefs: &mut I
         ) {
             st.expand_all = Some(true);
         }
+        menu::separator(ui, p);
+    }
+    // (the wider layouts have it in their "View" menu)
+    if layout == Layout::Compact {
+        by_tag_row(ui, p, st);
         menu::separator(ui, p);
     }
     menu::submenu(ui, p, "search", aurora_i18n::tr!("inventory-search-in"), true, |ui| {
@@ -561,7 +585,7 @@ pub(super) fn explorer_row(
             }
             details_button(ui, p, prefs, layout);
             rights::button(ui, p, &mut prefs.rights, BAR);
-            view_button(ui, p, prefs, st.browse);
+            view_button(ui, p, st, prefs);
             let columns = tool_button(ui, p, "layout-columns", aurora_i18n::tr!("inventory-columns"), false);
             menu::dropdown(&columns, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                 super::columns::options(ui, p, &mut prefs.explorer, &mut prefs.rights, &st.column_fit, layout);
@@ -589,7 +613,7 @@ pub(super) fn explorer_row(
             }
             details_button(ui, p, prefs, layout);
             rights::button(ui, p, &mut prefs.rights, BAR);
-            view_button(ui, p, prefs, st.browse);
+            view_button(ui, p, st, prefs);
             let columns = tool_button(ui, p, "layout-columns", aurora_i18n::tr!("inventory-columns"), false);
             menu::dropdown(&columns, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                 super::columns::options(ui, p, &mut prefs.explorer, &mut prefs.rights, &st.column_fit, layout);
@@ -639,16 +663,28 @@ pub(super) fn breadcrumb_row(
         Vec2::new(ui.available_width(), 26.0),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            let count = (st.tab == 0)
+            let tag = st.tag_view.as_ref().filter(|_| st.tab == 0).map(|tag| tag.as_str().to_owned());
+            let count = (st.tab == 0 && tag.is_none())
                 .then(|| inv.folders.get(&st.browse))
                 .flatten()
                 .filter(|f| f.state == FetchState::Fetched)
-                .map(|f| f.items.len() + f.children.len());
+                .map(|f| f.items.len() + f.children.len())
+                .or(tag.is_some().then_some(st.view.results.len()));
             let count_w = 110.0;
             ui.allocate_ui_with_layout(
                 Vec2::new((ui.available_width() - count_w).max(40.0), 26.0),
                 egui::Layout::left_to_right(egui::Align::Center),
-                |ui| super::breadcrumb::show(ui, p, inv, st, prefs, facts, actions),
+                |ui| match &tag {
+                    // the tag browsed, where the folder's path is
+                    Some(tag) => {
+                        let text = aurora_i18n::tr!("inventory-chip-tag", tag = tag.as_str());
+                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                        if chip(ui, p, &text, &[], aurora_i18n::tr!("inventory-tags-leave")) {
+                            st.tag_view = None;
+                        }
+                    }
+                    None => super::breadcrumb::show(ui, p, inv, st, prefs, facts, actions),
+                },
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(count) = count {
@@ -708,6 +744,13 @@ fn type_symbols(types_mask: u32) -> Vec<i32> {
 pub(super) fn chip_list(st: &InventoryUi) -> Vec<Chip> {
     let f = &st.filters;
     let mut chips = Vec::new();
+    if let Some(tag) = &st.tag_view {
+        chips.push(Chip {
+            text: aurora_i18n::tr!("inventory-chip-tag", tag = tag.as_str()),
+            types: Vec::new(),
+            remove: |st| st.tag_view = None,
+        });
+    }
     if st.links_filter.is_some() {
         chips.push(Chip {
             text: aurora_i18n::tr!("inventory-chip-links-of").to_owned(),
@@ -805,7 +848,7 @@ pub(super) fn chip_list(st: &InventoryUi) -> Vec<Chip> {
 }
 
 /// A chip: its text, and a cross that takes the filter off.
-fn chip(ui: &mut egui::Ui, p: &Palette, text: &str, types: &[i32]) -> bool {
+fn chip(ui: &mut egui::Ui, p: &Palette, text: &str, types: &[i32], tip: &str) -> bool {
     const GLYPH: f32 = 13.0;
     let galley = ui
         .painter()
@@ -833,7 +876,6 @@ fn chip(ui: &mut egui::Ui, p: &Palette, text: &str, types: &[i32]) -> bool {
     if hot {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let tip = aurora_i18n::tr!("inventory-chip-remove");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     response.on_hover_text(tip).clicked()
 }
@@ -889,7 +931,13 @@ pub(super) fn chips(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, prefs:
                 |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                     for chip_entry in chip_list(st) {
-                        if chip(ui, p, &chip_entry.text, &chip_entry.types) {
+                        if chip(
+                            ui,
+                            p,
+                            &chip_entry.text,
+                            &chip_entry.types,
+                            aurora_i18n::tr!("inventory-chip-remove"),
+                        ) {
                             removed = Some(chip_entry.remove);
                         }
                     }
@@ -975,7 +1023,7 @@ pub(super) fn status_bar(ui: &mut egui::Ui, p: &Palette, st: &InventoryUi, explo
             tree::status_text(ui, &text, color).on_hover_text(text);
         }
         None => {
-            let listed = if explore { st.flat.order.len() } else { st.result_tree.order.len() };
+            let listed = if explore { st.flat.order.len() } else { st.listed_count() };
             let text = aurora_i18n::tr!(
                 "inventory-status-counts",
                 count = listed,
@@ -1175,6 +1223,21 @@ mod tests {
             ..Filters::default()
         };
         assert!(chip_list(&st).iter().all(|chip| chip.types.is_empty()));
+    }
+
+    #[test]
+    fn the_tag_browsed_has_its_chip_before_the_other_filters() {
+        let tag = crate::world::inventory::tags::TagPath::parse("clothing.shirt").unwrap();
+        let mut st = InventoryUi {
+            tag_view: Some(tag),
+            ..Default::default()
+        };
+        st.filters.coalesced = true;
+        let chips = chip_list(&st);
+        assert_eq!(chips.len(), 2);
+        assert!(chips[0].text.contains("clothing.shirt"));
+        (chips[0].remove)(&mut st);
+        assert!(st.tag_view.is_none() && st.filters.coalesced, "the other filters stay");
     }
 
     #[test]

@@ -31,6 +31,7 @@ pub(super) fn show(
     icons: &Icons,
     inv: &Inventory,
     st: &mut InventoryUi,
+    prefs: &InventoryPreferences,
     facts: &Facts,
     images: &HashMap<Uuid, egui::TextureHandle>,
     id: Uuid,
@@ -57,6 +58,7 @@ pub(super) fn show(
         Some(icons),
         PropertyPanel {
             inventory: Some(inv),
+            tags: Some(prefs),
             item: it,
             edit,
             can_edit,
@@ -71,6 +73,11 @@ pub(super) fn show(
     );
     if response.thumbnail {
         st.thumbnail.open(id);
+    }
+    match response.tags {
+        Some(tags::Asked::Search(tag)) => tags::browse_from(inv, st, prefs, tag, actions),
+        Some(tags::Asked::Edit) => tags::open_item(st, id),
+        None => {}
     }
     if let Some(resident) = response.profile {
         actions.push(InvAction::Profile(resident));
@@ -136,6 +143,9 @@ fn resident_label<'a>(role: Role, id: Uuid, names: &'a HashMap<Uuid, String>, st
 /// supplies access and saves through the appropriate inventory protocol.
 pub(crate) struct PropertyPanel<'a> {
     pub inventory: Option<&'a Inventory>,
+    /// Shows the item's tags, by these preferences; only an item of the
+    /// agent's inventory has some.
+    pub tags: Option<&'a InventoryPreferences>,
     pub item: &'a aurora_net::inventory::InvItem,
     pub edit: &'a mut PropertyEdit,
     pub can_edit: bool,
@@ -157,11 +167,13 @@ pub(crate) struct PropertyResponse {
     pub edit: Option<PropertyEdit>,
     pub thumbnail: bool,
     pub profile: Option<Uuid>,
+    pub tags: Option<tags::Asked>,
 }
 
 pub(crate) fn panel(ui: &mut egui::Ui, p: &Palette, icons: Option<&Icons>, data: PropertyPanel<'_>) -> PropertyResponse {
     let PropertyPanel {
         inventory,
+        tags: tag_prefs,
         item: it,
         edit,
         can_edit,
@@ -297,6 +309,9 @@ pub(crate) fn panel(ui: &mut egui::Ui, p: &Palette, icons: Option<&Icons>, data:
             if edit.desc != it.desc {
                 response.edit.get_or_insert_with(|| PropertyEdit::from(it)).desc = edit.desc.clone();
             }
+        }
+        if let (Some(inv), Some(prefs)) = (inventory, tag_prefs) {
+            response.tags = tags::row(ui, p, inv, prefs, it.id);
         }
         ui.label(RichText::new(aurora_i18n::tr!("ui-inventory-properties-experience")).color(p.muted));
         crate::ui::widgets::divider(ui, p);
@@ -496,6 +511,7 @@ mod tests {
                         &Icons::default(),
                         inv,
                         st,
+                        &InventoryPreferences::default(),
                         &Facts::default(),
                         &HashMap::new(),
                         Uuid::from_u128(8102),

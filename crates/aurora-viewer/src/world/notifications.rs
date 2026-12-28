@@ -332,6 +332,12 @@ pub enum Data {
     Delivery {
         object: Uuid,
     },
+    /// `item` came back without its tags, which `lost`, no longer in the
+    /// inventory, still has (`tags_back.rs`). Aurora's own.
+    TagsBack {
+        item: Uuid,
+        lost: Uuid,
+    },
     /// A message to the whole region from `from` (GodMessage,
     /// `region_messages.rs`), received in `region`.
     RegionMessage {
@@ -580,7 +586,8 @@ impl Notification {
             | Data::RegionMessage { .. }
             | Data::CallingCard { .. }
             | Data::Permissions { .. }
-            | Data::Delivery { .. } => false,
+            | Data::Delivery { .. }
+            | Data::TagsBack { .. } => false,
             Data::Inventory { object, .. } => object.is_nil(),
             // closing the notice's toast declines its attachment
             // (LLToastGroupNotifyPanel::close, IOR_DECLINE)
@@ -1074,7 +1081,7 @@ impl Notifications {
             .listed()
             // llDialog and llTextBox are temporary in-world prompts, not
             // notifications the resident needs to search after answering them
-            .filter(|n| !script_prompt(&n.data))
+            .filter(|n| !unrecorded(&n.data))
             .map(|n| {
                 let mut e = n.history_entry(if n.interactive() { Outcome::Ignored } else { Outcome::Read });
                 e.named = self.named.contains(&n.id);
@@ -1125,7 +1132,7 @@ impl Notifications {
         }
         // a script prompt never enters `seen`, so take_departures would
         // never collect its outcome
-        if !script_prompt(&n.data) {
+        if !unrecorded(&n.data) {
             self.outcomes.insert(id, outcome);
         }
         let mut out = Vec::new();
@@ -1296,8 +1303,9 @@ pub fn clean_text_box_paste(text: &mut String) {
 /// A script's llDialog menu or llTextBox prompt: it waits in "To do" until
 /// answered, then leaves no trace in the history (#1745; a `ScriptDialog`,
 /// never in the notification well: indra/newview/skins/default/xui/en/notifications.xml).
-fn script_prompt(data: &Data) -> bool {
-    matches!(data, Data::Dialog { .. } | Data::TextBox { .. })
+/// So does the question of an item's tags, which name what is the user's own.
+fn unrecorded(data: &Data) -> bool {
+    matches!(data, Data::Dialog { .. } | Data::TextBox { .. } | Data::TagsBack { .. })
 }
 
 /// What an answer did, for the history.

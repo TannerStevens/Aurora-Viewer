@@ -265,6 +265,71 @@ fn demo_delivery_copies_a_copyable_item_and_removes_only_the_no_copy_original() 
     }
 }
 
+/// A tagged no-copy HUD dropped in an object's contents, then moved back: the
+/// demo delivers it in the folder's contents, under another id.
+#[test]
+fn an_item_moved_back_from_the_contents_is_offered_its_tags() {
+    use crate::world::inventory::tags::{Change, TagPath, snapshot};
+    use crate::world::notifications::Data;
+    use aurora_net::{NetEvent, build::BuildCmd, inventory::InvItem};
+    let (mut world, object, _) = fixture();
+    crate::world::inventory::demo::seed(&mut world.inventory, world.agent_id);
+    world.inventory.set_background_idle(true);
+    world.ask_tags_back = true;
+    let key = world.objects.get(world.objects.index_of_uuid(&object).unwrap()).unwrap().key;
+    let hud = InvItem {
+        id: Uuid::from_u128(99020),
+        parent: world.inventory.root,
+        name: "HUD".into(),
+        asset_type: 6,
+        inv_type: 6,
+        owner: world.agent_id,
+        creator: world.agent_id,
+        base_mask: perm::TRANSFER | perm::MODIFY,
+        owner_mask: perm::TRANSFER | perm::MODIFY,
+        ..Default::default()
+    };
+    world.apply(NetEvent::InventoryUpdated {
+        folders: Vec::new(),
+        items: vec![hud.clone()],
+        bulk: false,
+    });
+    let tag = TagPath::parse("hud.map").unwrap();
+    let items = snapshot(&world.inventory, hud.id).into_iter().collect();
+    world.inventory.tags.apply(Change::Assign { items, tag }).unwrap();
+    let mut sim = super::super::demo_sim::DemoSim::default();
+    let put = BuildCmd::UpdateTaskInventory {
+        handle: key.region,
+        local_id: key.local_id,
+        item: Box::new(from_inventory(object, &hud)),
+    };
+    // (the inventory's own is gone first, as the drop does)
+    world.inventory.consume_item(hud.id);
+    let back = BuildCmd::MoveTaskInventory {
+        handle: key.region,
+        local_id: key.local_id,
+        item_id: hud.id,
+        folder_id: world.inventory.root,
+    };
+    for command in [put, back] {
+        for event in sim.reply(&world, &command) {
+            world.apply(event);
+        }
+    }
+    let new = world.inventory.items.values().find(|item| item.name == "HUD").unwrap().id;
+    let asked: Vec<(Uuid, Uuid)> = world
+        .notifications
+        .list
+        .iter()
+        .filter_map(|n| match n.data {
+            Data::TagsBack { item, lost } => Some((item, lost)),
+            _ => None,
+        })
+        .collect();
+    assert!(new != hud.id);
+    assert_eq!(asked, [(new, hud.id)]);
+}
+
 #[test]
 fn contents_copy_copies_moves_or_refuses_the_whole_object() {
     let (world, object, item) = fixture();

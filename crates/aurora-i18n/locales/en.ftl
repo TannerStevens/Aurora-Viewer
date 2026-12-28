@@ -1551,6 +1551,8 @@ inventory-view-combination = Combination view
 inventory-view-compact = Compact view
 inventory-view-tiles = Tiles view
 inventory-view-per-folder = Remember each folder’s view
+inventory-group-by-tag = Group results by tag
+inventory-group-by-tag-short = By tag
 inventory-group-by = Group by
 inventory-group-none = None
 inventory-group-folders = Folders
@@ -1603,6 +1605,7 @@ inventory-chip-newer = Newer than { $hours } h
 inventory-chip-older = Older than { $hours } h
 inventory-chip-all-folders = Folders without results
 inventory-chip-add = Add a filter
+inventory-chip-tag = Tag: { $tag }
 inventory-chip-remove = Remove this filter
 inventory-search-quick = Quick search
 inventory-search-advanced = Advanced
@@ -1643,6 +1646,8 @@ inventory-smart-field-worn = Worn
 inventory-smart-field-link = Link
 inventory-smart-field-coalesced = Coalesced
 inventory-smart-field-date = Date
+inventory-smart-field-tag = Tag
+inventory-smart-field-tagged = Tagged
 inventory-smart-op-contains = contains
 inventory-smart-op-is = has the word
 inventory-smart-op-starts-with = starts with
@@ -1650,13 +1655,17 @@ inventory-smart-op-ends-with = ends with
 inventory-smart-op-pattern = matches
 inventory-smart-op-ends-in-number = ends in a number
 inventory-smart-op-has-version = has a version
+inventory-smart-op-tag-under = is or under
 inventory-smart-pattern-tip = Use * for any characters and ? for one.
+inventory-smart-tag-pattern-tip = Matches the whole tag path: clothing.* is everything under clothing.
 inventory-smart-chip = { $field } { $op } “{ $value }”
 inventory-smart-chip-bare = { $field } { $op }
 inventory-smart-chip-not = not: { $rule }
 inventory-smart-worn = Worn
 inventory-smart-link = Is a link
 inventory-smart-coalesced = Coalesced object
+inventory-smart-tagged = Has a tag
+inventory-smart-tag-unknown = { $tag } (unknown)
 inventory-smart-since-logout = Since last logout
 inventory-smart-age-newer = Newer than
 inventory-smart-age-older = Older than
@@ -16542,6 +16551,98 @@ inventory-folder-color-restore = Restore default
 inventory-folder-color-private = Only you see these colors.
 inventory-folder-color-many = { $count } folders
 inventory-folder-color-none = Select a folder to color it.
+inventory-tags = Tags
+inventory-tags-enable-help = Add “Tags…” to an item’s menu, to sort and find your items by tags of your own, and show an item’s tags in its details. The tags stay on this computer unless you export them: nobody else sees them.
+inventory-tags-copy = Copies keep the tags of their original
+inventory-tags-copy-help = When you copy and paste items in the inventory, the copies get the same tags.
+inventory-tags-menu = Tags…
+inventory-tags-select = Select an item to tag it.
+inventory-tags-items = { $count ->
+    [one] { $count } item
+   *[other] { $count } items
+}
+inventory-tags-none = No tags
+inventory-tags-partial = { $some } of { $all }
+inventory-tags-give-all = Give this tag to all the selected items
+inventory-tags-remove = Remove this tag
+inventory-tags-edit = Edit tags
+inventory-tags-search = Show the items with this tag
+inventory-tags-leave = Stop showing this tag
+inventory-tags-drop-none = Folders and items in the Trash take no tags.
+inventory-tags-add-hint = Add a tag, such as object.prim
+inventory-tags-create = Create “{ $tag }”
+inventory-tags-all = All tags
+inventory-tags-row-give = Click to give it to the selected items
+inventory-tags-row-take = Click to take it off the selected items
+inventory-tags-row-give-rest = { $count ->
+    [one] Click to give it to the selected item that has neither it nor a tag under it
+   *[other] Click to give it to the { $count } selected items that have neither it nor a tag under it
+}
+inventory-tags-row-take-some = { $count ->
+    [one] Click to take it off the selected item that has it
+   *[other] Click to take it off the { $count } selected items that have it
+}
+inventory-tags-row-nothing = Nothing to give: every selected item has a tag under it
+inventory-tags-row-covered = Covered by { $tag }
+inventory-tags-row-covered-more = { $count ->
+    [one] Covered by { $tag } and { $count } more
+   *[other] Covered by { $tag } and { $count } more
+}
+inventory-tags-delete-confirm = { $count ->
+    [one] Delete “{ $tag }”? { $count } item loses it.
+   *[other] Delete “{ $tag }”? { $count } items lose it.
+}
+inventory-tags-delete-branch = { $count ->
+    [0] Delete “{ $tag }” and all the tags under it?
+    [one] Delete “{ $tag }” and all the tags under it? { $count } item loses them.
+   *[other] Delete “{ $tag }” and all the tags under it? { $count } items lose them.
+}
+inventory-tags-merge-confirm = { $count ->
+    [0] “{ $into }” already exists. Merge “{ $tag }” into it?
+    [one] “{ $into }” already exists. Merge “{ $tag }” into it? { $count } item moves to it.
+   *[other] “{ $into }” already exists. Merge “{ $tag }” into it? { $count } items move to it.
+}
+inventory-tags-merge = Merge
+inventory-tags-lost = No longer in the inventory ({ $count })
+inventory-tags-back = Offer to restore the tags of items you take back
+inventory-tags-back-help = A no-copy item you rez leaves the inventory, and is a new one when you take it back. If its name is the one of a tagged item that left, a notification offers to give it the same tags.
+inventory-tags-back-title = Restore tags?
+inventory-tags-back-body = An item named “{ $name }” had tags when it left your inventory: { $tags }
+inventory-tags-back-restore = Restore tags
+inventory-tags-back-later = Not now
+inventory-tags-lost-help = These tagged items were deleted, given away or rezzed, or are in Marketplace listings not loaded yet. An item you take back is a new one: give it the tags here.
+inventory-tags-lost-find = Search for this name
+inventory-tags-lost-give = Give its tags to the selected items
+inventory-tags-lost-forget = Forget
+inventory-tags-lost-forget-all = Forget all
+inventory-tags-lost-forget-all-confirm = { $count ->
+    [one] Forget the tags of this item?
+   *[other] Forget the tags of these { $count } items?
+}
+inventory-tags-untagged = Untagged
+inventory-tags-private-export = Tags stay on this computer unless you export them. Nobody else sees them.
+inventory-tags-export = Export…
+inventory-tags-import = Import…
+inventory-tags-file-type = Aurora inventory tags
+inventory-tags-exported = Tags exported. The file lists the names of your tagged items.
+inventory-tags-imported = { $count ->
+    [one] Tags imported: { $count } item tagged, { $skipped } not in this inventory.
+   *[other] Tags imported: { $count } items tagged, { $skipped } not in this inventory.
+}
+inventory-tags-import-wait = Your inventory is not fully loaded: import your tags once it is.
+inventory-tags-import-invalid = This file does not hold inventory tags exported by Aurora.
+inventory-tags-import-newer = This file was exported by a newer version of Aurora.
+inventory-tags-file-failed = The tags file could not be read or written.
+inventory-tags-loading = Loading your tags…
+inventory-tags-read-only = Your tags can be seen but not changed: their file was saved by a newer version of Aurora, or cannot be written.
+inventory-tags-error-empty = A part of the tag is empty.
+inventory-tags-error-character = A tag cannot contain “{ $character }”.
+inventory-tags-error-long = Each part of a tag has { $max } characters at most.
+inventory-tags-error-path-long = A tag has { $max } characters at most, its dots included.
+inventory-tags-error-deep = A tag has { $max } levels at most.
+inventory-tags-error-taken = The tag “{ $tag }” already exists.
+inventory-tags-error-inside = A tag cannot move under itself.
+inventory-tags-error-gone = This tag no longer exists.
 
 area-search-group = Group
 area-search-last-owner = Previous owner

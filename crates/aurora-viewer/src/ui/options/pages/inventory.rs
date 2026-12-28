@@ -72,6 +72,24 @@ pub fn page(cx: &mut Cx) {
         );
         // the colors themselves, given from a folder's menu
         cx.track(&field!(inventory.folder_colors));
+        cx.toggle(
+            tr!("inventory-tags"),
+            tr!("inventory-tags-enable-help"),
+            &field!(inventory.tags_enabled),
+        );
+        let off = !cx.s.inventory.tags_enabled;
+        cx.subs(off, |cx| {
+            cx.toggle(
+                tr!("inventory-tags-copy"),
+                tr!("inventory-tags-copy-help"),
+                &field!(inventory.tags_copy),
+            );
+            cx.toggle(
+                tr!("inventory-tags-back"),
+                tr!("inventory-tags-back-help"),
+                &field!(inventory.tags_restore_prompt),
+            );
+        });
         cx.toggle(tr!("ui-inventory-controls-recent-tab"), "", &field!(inventory.show_recent));
         let off = !cx.s.inventory.show_recent;
         cx.subs(off, |cx| {

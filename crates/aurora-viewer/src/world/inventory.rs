@@ -34,6 +34,7 @@ pub(crate) mod outgoing;
 mod parents;
 pub mod preview;
 mod system;
+pub mod tags;
 pub mod trash_origins;
 pub mod undo;
 pub mod wearable;
@@ -127,6 +128,11 @@ pub struct Inventory {
     /// The folder each entry of the Trash came from (`trash_origins`),
     /// loaded for the account at login.
     pub trash_origins: trash_origins::TrashOrigins,
+    /// The user's own tags on the items (`tags`), loaded for the account at
+    /// login; of this run only without one.
+    pub tags: tags::Tags,
+    /// What becomes of the tags when an item gets another id (`tags::follow`).
+    pub tag_follow: tags::follow::Follow,
     /// The user names of the residents keyed calling cards name, once known
     /// (`name_calling_cards`): a card read again takes its name at once.
     pub(crate) card_names: HashMap<Uuid, String>,
@@ -409,6 +415,13 @@ impl Inventory {
         self.apply_snapshots(contents, false)
     }
 
+    /// Older than the contents confirmed here: [`Self::apply`] leaves it out.
+    pub(super) fn stale(&self, contents: &FolderContents) -> bool {
+        self.folders
+            .get(&contents.folder_id)
+            .is_some_and(|f| f.state == FetchState::Fetched && contents.version < f.info.version)
+    }
+
     pub(super) fn apply_snapshots(&mut self, contents: Vec<FolderContents>, acknowledge: bool) -> Vec<Uuid> {
         if acknowledge {
             self.accepted_snapshot_items.clear();
@@ -424,11 +437,7 @@ impl Inventory {
             // is canonical: AISUpdate::parseCategory resets the version to
             // unknown before it refetches), or a folder whose local version
             // ran ahead of the server's would be read again forever.
-            if self
-                .folders
-                .get(&c.folder_id)
-                .is_some_and(|f| f.state == FetchState::Fetched && c.version < f.info.version)
-            {
+            if self.stale(&c) {
                 stale.push(c.folder_id);
                 continue;
             }

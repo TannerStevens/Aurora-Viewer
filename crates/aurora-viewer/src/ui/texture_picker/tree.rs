@@ -67,7 +67,7 @@ impl Tree {
             ..Default::default()
         };
         self.view
-            .search(inv, root, query, &prefs, &filters, 0, None, &Facts::default(), agent, 0);
+            .search(inv, root, query, &prefs, &filters, 0, None, None, &Facts::default(), agent, 0);
         if self.known_generation != Some(inv.generation) {
             // The initial tree opens the selected texture's ancestors only.
             // Search has separate expansion state so clearing it restores

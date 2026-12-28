@@ -627,6 +627,9 @@ pub(super) fn window_icon(id: &str) -> &'static str {
     if id.starts_with("notecard") {
         return "file-text-filled";
     }
+    if id.starts_with("inventory_tags") {
+        return "tags-filled";
+    }
     if id.starts_with("inventory") {
         return "folder-filled";
     }

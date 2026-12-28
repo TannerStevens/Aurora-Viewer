@@ -99,6 +99,7 @@ const ACCOUNT_FILES: &[&str] = &[
     crate::world::hud_scale::FILE,
     crate::world::hud_lock::FILE,
     crate::world::hover_height::FILE,
+    crate::world::inventory::tags::FILE,
     crate::world::tphistory::TELEPORT_HISTORY_FILE,
     super::autoresponse_account::FILE,
 ];
@@ -645,6 +646,7 @@ mod tests {
             let dir = from.join("accounts").join(id.to_string());
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(crate::world::contact_sets::CONTACT_SETS_FILE), format!("sets of {id}")).unwrap();
+            std::fs::write(dir.join(crate::world::inventory::tags::FILE), format!("tags of {id}")).unwrap();
             // a transcript is not a preference
             std::fs::write(dir.join("notification_history.json"), "[]").unwrap();
         }
@@ -671,6 +673,10 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(first_dir.join(crate::world::contact_sets::CONTACT_SETS_FILE)).unwrap(),
             format!("sets of {first}")
+        );
+        assert_eq!(
+            std::fs::read_to_string(first_dir.join(crate::world::inventory::tags::FILE)).unwrap(),
+            format!("tags of {first}")
         );
         assert!(!first_dir.join("notification_history.json").exists());
         assert!(!to.join("accounts").join(second.to_string()).exists());

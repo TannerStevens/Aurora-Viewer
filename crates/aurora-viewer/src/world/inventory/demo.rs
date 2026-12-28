@@ -340,6 +340,163 @@ pub fn seed(inv: &mut Inventory, agent: Uuid) {
     inv.sort_all();
 }
 
+/// Tags on the items of `seed`, in memory: nested ones, several on an item,
+/// one shared by many, one without an item
+/// (`AURORA_DEMO_INVENTORY=tags|aurora-tags|tag-view|
+/// aurora-tag-view|aurora-tag-view-medium`).
+pub fn seed_tags(inv: &mut Inventory) {
+    use super::tags::{Change, TagPath, snapshot};
+    // (two in other scripts: a tag is the user's own word, in their language)
+    let tagged: [(&str, &[u128]); 11] = [
+        ("vêtements.été", &[8114]),
+        ("服.アクセサリー", &[8112]),
+        ("object.prim", &[8100, 8109]),
+        ("object.no-copy", &[8109]),
+        ("object.no-transfer", &[8110]),
+        ("clothing.shirt", &[8111]),
+        ("clothing.accessory.necklace", &[8112]),
+        ("animation", &[8101, 8106]),
+        ("build.script", &[8102]),
+        ("build.texture", &[8104, 8108]),
+        ("demo", &[8100, 8101, 8102, 8103, 8111]),
+    ];
+    for (tag, items) in tagged {
+        let Ok(tag) = TagPath::parse(tag) else { continue };
+        let items = items.iter().filter_map(|id| snapshot(inv, Uuid::from_u128(*id))).collect();
+        let _ = inv.tags.apply(Change::Assign { items, tag });
+    }
+    if let Ok(tag) = TagPath::parse("wishlist") {
+        let _ = inv.tags.apply(Change::Create { tag });
+    }
+}
+
+/// A tagged HUD that is no longer in the inventory, all of it read
+/// (`AURORA_DEMO_INVENTORY=aurora-tags-lost`), after [`seed_tags`].
+pub fn seed_lost_tag(inv: &mut Inventory) {
+    use super::tags::{Change, Snapshot, TagPath};
+    for folder in inv.folders.values_mut() {
+        folder.state = FetchState::Fetched;
+    }
+    inv.set_background_idle(true);
+    for tag in ["hud.map", "favorite"] {
+        let Ok(tag) = TagPath::parse(tag) else { continue };
+        let snapshot = Snapshot {
+            name: aurora_i18n::tr!("common-demo-hud").into(),
+            kind: 6,
+            ..Default::default()
+        };
+        let items = vec![(Uuid::from_u128(8199), snapshot)];
+        let _ = inv.tags.apply(Change::Assign { items, tag });
+    }
+}
+
+/// `AURORA_DEMO_INVENTORY=aurora-tags-takeback`, after [`seed_lost_tag`]: the
+/// HUD taken back, no copy and with another id, as the server would say.
+pub fn taken_back(inv: &Inventory) -> Option<NetEvent> {
+    if std::env::var("AURORA_DEMO_INVENTORY").ok()? != "aurora-tags-takeback" {
+        return None;
+    }
+    Some(NetEvent::InventoryUpdated {
+        folders: Vec::new(),
+        items: vec![other_hud(inv)?],
+        bulk: false,
+    })
+}
+
+/// `AURORA_DEMO_INVENTORY=aurora-tags-contents`, after [`seed_lost_tag`]: that
+/// HUD in the contents of the demo's cube, moved to the inventory.
+pub fn from_contents(world: &crate::world::World) -> Vec<aurora_net::build::BuildCmd> {
+    use aurora_net::build::BuildCmd;
+    if std::env::var("AURORA_DEMO_INVENTORY").as_deref() != Ok("aurora-tags-contents") {
+        return Vec::new();
+    }
+    let cube = world.objects.iter().find(|(_, object)| object.key.local_id == 118);
+    let (Some((_, cube)), Some(hud)) = (cube, other_hud(&world.inventory)) else {
+        return Vec::new();
+    };
+    let (handle, local_id) = (cube.key.region, cube.key.local_id);
+    vec![
+        BuildCmd::UpdateTaskInventory {
+            handle,
+            local_id,
+            item: Box::new(crate::build::task_inventory::from_inventory(cube.full_id, &hud)),
+        },
+        BuildCmd::MoveTaskInventory {
+            handle,
+            local_id,
+            item_id: hud.id,
+            folder_id: world.inventory.root,
+        },
+    ]
+}
+
+/// `AURORA_DEMO_INVENTORY=aurora-tags-take`, after [`seed_lost_tag`].
+pub fn takes() -> bool {
+    std::env::var("AURORA_DEMO_INVENTORY").as_deref() == Ok("aurora-tags-take")
+}
+
+/// The tagged no-copy object rezzed, at frame 600, then selected, renamed and
+/// taken, 10 frames apart: what the build tools send.
+pub fn take_step(world: &crate::world::World, frame: u64) -> Option<aurora_net::build::BuildCmd> {
+    use aurora_net::build::{BuildCmd, derez};
+    let name = aurora_i18n::tr!("world-inventory-demo-no-copy-object");
+    if !matches!(frame, 600 | 610 | 620 | 630) {
+        return None;
+    }
+    if frame == 600 {
+        let cube = world.objects.iter().find(|(_, object)| object.key.local_id == 118)?.1;
+        let item = world.inventory.items.get(&Uuid::from_u128(8109))?;
+        let point = cube.position + glam::Vec3::new(0.0, 0.0, 2.0);
+        return Some(BuildCmd::RezInventory(Box::new(aurora_net::inventory::rez::RezInventory {
+            handle: cube.key.region,
+            group: Uuid::nil(),
+            item: item.clone(),
+            ray_start: point,
+            ray_end: point,
+            target: Uuid::nil(),
+            selected: false,
+            remove: true,
+            source_folder: item.parent,
+            from_task: Uuid::nil(),
+            notecard: None,
+        })));
+    }
+    // (the demo writes its name over it)
+    let object = world.objects.iter().find(|(_, object)| object.text == name)?.1;
+    let (handle, local_ids) = (object.key.region, vec![object.key.local_id]);
+    match frame {
+        610 => Some(BuildCmd::Select { handle, local_ids }),
+        620 => Some(BuildCmd::SetName {
+            handle,
+            local_ids,
+            name: format!("{name} (2)"),
+        }),
+        630 => Some(BuildCmd::DeRez {
+            handle,
+            local_ids,
+            destination: derez::TAKE_INTO_AGENT_INVENTORY,
+            destination_id: Uuid::from_u128(8000),
+            group_id: Uuid::nil(),
+        }),
+        _ => None,
+    }
+}
+
+/// The HUD of [`seed_lost_tag`], no copy, as another item.
+fn other_hud(inv: &Inventory) -> Option<InvItem> {
+    let object = inv.items.get(&Uuid::from_u128(8100))?;
+    let rights = super::actions::FULL & !super::actions::COPY;
+    Some(InvItem {
+        id: Uuid::from_u128(8198),
+        name: aurora_i18n::tr!("common-demo-hud").into(),
+        asset_id: Uuid::nil(),
+        base_mask: rights,
+        owner_mask: rights,
+        favorite: false,
+        ..object.clone()
+    })
+}
+
 /// Enough top-level folders to scroll Aurora's expanded inventory sidebar.
 pub fn seed_sidebar(inv: &mut Inventory) {
     inv.created_folders(

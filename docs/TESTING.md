@@ -8818,7 +8818,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_PHYSICS_EDIT=1\|new\|drag` | Physics layer editor: a worn layer, "New physics", sliders moving |
 | `AURORA_DEMO_AVATAR_HEALTH=undeform\|refresh` | Me › Avatar health's Undeform avatar or Refresh attachments at frame 600 |
 | `AURORA_DEMO_RELOAD_AVATAR=other\|self` | "Reload avatar" of the right-click menu, on the other avatar or ours |
-| `AURORA_DEMO_INVENTORY=<mode>` | Synthetic inventory, animation playback previews, link type icons, system folder icons, a new account's missing system folders, lost inventory recovery, menus, layout notecards, filters, drag feedback, windows, keyboard, IME type-ahead, search selection and advanced search; `aurora…` modes show Aurora's window at each width |
+| `AURORA_DEMO_INVENTORY=<mode>` | Synthetic inventory, animation playback previews, link type icons, system folder icons, a new account's missing system folders, lost inventory recovery, menus, layout notecards, filters, drag feedback, windows, keyboard, IME type-ahead, search selection, advanced search, tags and the items of a tag; `aurora…` modes show Aurora's window at each width |
 | `AURORA_DEMO_INVENTORY_FAULT=<mode>` | The `big:…,fetch` demo's intended AIS failures: `transient[=<n>]`, `too-big`, `limit=<n>` |
 | `AURORA_DEMO_GESTURES=manager\|editor\|numpad\|chat-keys\|play\|replay\|once\|channel\|channel-replace\|completion\|completion-send\|list\|communicate\|communicate-open\|delete\|voicelevel` | Gesture manager, editor, numeric and focused-chat shortcuts, playback, back-to-back replays, commands to worn scripts and replacements on a channel, completion, the chat bar's list of gestures, menu access and the voice level gestures |
 | `AURORA_DEMO_IMPORTS=<mode>` | Import window and synthetic assets; `launcher` / `settings` open empty tabs; `icon-bar` opens the import floating block; `type-*` opens the import window on that type |
@@ -10015,6 +10015,103 @@ Viewer's upload window.
   in front). `aurora-folder-colors-follow`: the palette follows the selection;
   Clothing selected at 700, an item at 780: capture 750 (Clothing named, its
   pink outlined) and 830 ("Select a folder to color it.", palette greyed).
+- **`AURORA_DEMO_INVENTORY=tags|aurora-tags`**: tags on the demo's items
+  (kept in memory for the run) and the Tags window beside the Legacy or Aurora
+  inventory. At frame 600 the demo object is selected (`tags` opens its
+  properties too): capture 620 shows its two tags, "demo" and "object.prim",
+  in the window and in the details or the properties. At 700 the demo script
+  and shirt join the selection: capture 750 shows "demo" on the three and the
+  other tags dimmed, "1 of 3". Under All tags, "demo" is ticked and those
+  that some have show a dash. "build", "clothing" and "object", which none has
+  but whose subtags some have, show a quiet tick in an empty box: they are
+  covered, and their tooltip names by what. A click on a row gives the tag to
+  the items that have neither it nor a tag under it; when there is none left,
+  it takes it off those that have it, or does nothing when all are covered.
+  The tooltip says which, and the text being typed stays. A tag typed is given
+  to all, covered or not. Check that typing completes a tag, that Enter
+  never makes a new one unless its "Create" row was chosen with the arrow,
+  that Escape closes the list and not the window, a rename and a delete under
+  All tags with Undo, and that a click on a tag of the details shows its
+  items.
+- **`AURORA_DEMO_INVENTORY=tag-view|aurora-tag-view|aurora-tag-view-medium`**:
+  the items of a tag, in the Legacy or the Aurora inventory, wide or medium. At frame 600 the tag "object" is
+  browsed and the no-copy object selected, which has two of its tags. Capture
+  620: a header for each tag under "object" with its number of items, that
+  item under "no-copy" and again, dimmed, under "prim", both highlighted;
+  Aurora's column shows the tags with "object" open and highlighted, and the
+  chip "Tag: object" (where the folder's path is, at the medium width). Check that a header folds its items and that the
+  dimmed row then becomes the item's ordinary one, that Left does the same
+  from an item, that a rename started on the dimmed row is typed in the other
+  one, that the chip's cross (the search field's in the Legacy list and the
+  narrow windows) or a folder of the column leaves the tag, that nothing can
+  be dropped in the list, and that items dropped on a tag of the column take
+  it. In Aurora's inventory, Back, Forward and their right-click lists go
+  through the tags browsed as through the folders, and Up goes to the tag
+  above.
+- **`AURORA_DEMO_INVENTORY=tags-grouped|aurora-tags-grouped`**: a name search
+  with its results grouped by tag ("By tag" in the Legacy inventory, "Group
+  results by tag" in the View menu of Aurora's, or in the Sort menu of a
+  narrow one). At frame 600 the word the demo's items share is searched.
+  Capture 620: a header for each tag of the results with its number of items,
+  all closed but "demo", and "Untagged" last. Check that the button is lit,
+  that clearing the search shows the folders as ever with the button greyed,
+  that the next search comes up grouped, and that turning it on with an item
+  selected opens the tag of that item.
+- **`AURORA_DEMO_INVENTORY=aurora-tags-lost`**: a tagged HUD that is no
+  longer in the inventory. At frame 600 the demo shirt is selected, the Tags
+  window beside it. Capture 620: "No longer in the inventory (1)" open at the
+  bottom of the window, above the note and the two buttons, the HUD with its
+  two tags and its three buttons. It is closed in any other window, and not
+  there while the inventory is still loading. More than five scroll there, and
+  "All tags" closed leaves it in place. Check that the first searches
+  its name, that the second gives its two tags to the shirt and takes the
+  HUD off the list, that the last forgets it, each undone by Undo, and that
+  "Forget all" asks first, in sight. Export and import by the two buttons at the
+  bottom: the file has the items' names and ids, no asset id.
+- **`AURORA_DEMO_INVENTORY=aurora-tags-takeback|aurora-tags-contents`**:
+  that HUD, no copy, comes back at frame 600 as another item. Capture 660: the
+  notification "Restore tags?" with its name and its two tags, and the list of
+  the items no longer in the inventory closed at the bottom of the Tags window.
+  Check that "Restore tags" puts both on the HUD and takes the old one off the list, that Undo in the
+  Tags window takes that back, that "Not now" changes nothing, that neither
+  leaves an entry in the notifications' history, and that none is asked with
+  Preferences, "Offer to restore the tags of items you take back" off.
+  `aurora-tags-contents` asks the same of the HUD moved to the inventory from
+  the contents of the demo's cube, which arrives with its whole folder read
+  again. By hand: drop the HUD in an object's contents, then move it back.
+  Nothing is asked while a folder is being read.
+  On the grid the server does not say that an item was rezzed before. For an
+  object taken with this viewer, the item it was rezzed from (its ItemID) tells
+  which tags are its own, even renamed in the world or among several of the
+  same name: `take-trace: offered item=… lost=… by=source` in the log.
+  Otherwise (an object returned, a take sent before its properties came, an
+  object rezzed from an item of several objects) the question is a guess from
+  the name, the type and the creator: `by=name`. It is not asked for several
+  objects taken as one item, for an object returned while you were offline,
+  nor before the whole inventory is read; and it is
+  asked wrongly for a second purchase of the same no-copy product while the
+  first is rezzed.
+  In any mode with tags, a copy and paste of a tagged item gives the copy its
+  tags (Preferences, "Copies keep the tags of their original"), and renaming
+  a tag to another one offers to merge them.
+- **`AURORA_DEMO_INVENTORY=aurora-tags-take`**: the tagged "No-copy object" is
+  rezzed at frame 600 beside the demo's cube, renamed "No-copy object (2)" and
+  taken at 630. Capture 690: "Restore tags?" names it with "object.no-copy"
+  and "object.prim", the tags of the item it was rezzed from, and the item is
+  back in its folder, still no copy. The log says `take-trace: offered …
+  by=source`. By hand, in this mode: drop a no-copy object with tags on the
+  ground, select it, wait a second, take it.
+- **Take trace** (the grid only, no variable): whether an item that arrives
+  names the take it answers. The one take traced so far did not: its item came
+  185 ms later, with a new id and another transaction. In `aurora.log`, search
+  `take-trace:`. Take an object: `take-trace: sent take transaction=… objects=1` (`take-copy` for a
+  copy), then `take-trace: arrived <message> transaction=… callback=… item=…
+  echoes_take=true` when the simulator gave the transaction back, `false` when
+  not, whether or not a take brought the item. Items that arrive in answer to a
+  request of the viewer's (a copy, a new notecard) are not logged. `take-trace: selected object=… from_item=…
+  from_folder=… from_task=…` is what an object of yours says, once selected,
+  of the item it was rezzed from: compare it with the item before the rez and
+  the one after the take.
 - **`AURORA_DEMO_INVENTORY=bulk-multi|bulk-folder|bulk-permissions`**: selected items
   and folder context menus expose Bulk permissions; the last mode opens the
   shared type/permission controls directly. Apply/OK use synthetic inventory

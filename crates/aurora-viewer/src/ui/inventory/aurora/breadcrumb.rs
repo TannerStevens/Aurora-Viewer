@@ -229,6 +229,7 @@ pub(crate) fn edit(inv: &Inventory, st: &mut InventoryUi) {
 /// Goes into `folder` from the bar.
 fn enter(st: &mut InventoryUi, folder: Uuid) {
     st.search.clear();
+    st.tag_view = None;
     st.browse = folder;
     st.selection.clear();
     st.selected = None;

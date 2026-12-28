@@ -11,19 +11,24 @@
 
 //! The column at the left of Aurora's medium and wide window: the
 //! shortcuts (the Legacy Viewer's tabs: everything, recent, worn,
-//! favourites, received items), the tree of the folders alone, and the
-//! Trash at its foot. A folder clicked is the one the explorer lists; cargo
-//! dropped on one goes into it, held over one opens it, as in the tree.
+//! favourites, received items), the user's tags, the tree of the folders
+//! alone, and the Trash at its foot. A folder clicked is the one the explorer lists; cargo
+//! dropped on one goes into it, held over one opens it, as in the tree. A
+//! tag clicked is browsed (`tags::browse`); items dropped on one take it.
 
+use super::super::tags;
 use super::super::view::ViewCache;
 use super::super::*;
 use crate::ui::{menu, widgets};
+use crate::world::inventory::tags::{Change, TagPath, snapshot};
 use egui::{Pos2, Rect, Sense, Vec2};
 
 const ROW: f32 = super::rows::HEIGHT;
 const INDENT: f32 = 14.0;
 const CARET: f32 = 13.0;
 const ICON: f32 = 16.0;
+/// How much of the column the tags take at most: the folders keep the rest.
+const TAGS_SHARE: f32 = 0.4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Row {
@@ -46,13 +51,72 @@ pub struct Sidebar {
     pub(super) shown: Uuid,
     /// `persist` has read the layout, and the revision it last wrote.
     keep: super::super::rows::OpenKeep,
+    pub(super) tags: TagTree,
     #[cfg(test)]
     pub(super) drawn: std::collections::HashMap<Uuid, Rect>,
     #[cfg(test)]
     pub(super) scroll: Option<(f32, Rect)>,
 }
 
+/// The tags of the column, for this session: which are open, and the rows.
+#[derive(Default)]
+pub(super) struct TagTree {
+    /// The section itself is folded.
+    folded: bool,
+    open: HashSet<TagPath>,
+    /// The tags' revision the rows are of; None once what is open changed.
+    of: Option<u64>,
+    /// The rows shown; whether a row's branch is open is `open`'s.
+    rows: std::sync::Arc<Vec<tags::Node>>,
+}
+
+impl TagTree {
+    pub(super) fn set_open(&mut self, tag: &TagPath, open: bool) {
+        let changed = if open {
+            self.open.insert(tag.clone())
+        } else {
+            self.open.remove(tag)
+        };
+        if changed {
+            self.of = None;
+        }
+    }
+
+    fn prepare(&mut self, inv: &Inventory) -> std::sync::Arc<Vec<tags::Node>> {
+        let revision = inv.tags.revision();
+        if self.of != Some(revision) {
+            self.of = Some(revision);
+            let mut rows = tags::tree(&inv.tags);
+            // what is under a closed tag, which comes right after it
+            let mut closed: Option<usize> = None;
+            rows.retain(|node| {
+                if closed.is_some_and(|depth| node.depth > depth) {
+                    return false;
+                }
+                closed = (!self.open.contains(&node.path)).then_some(node.depth);
+                true
+            });
+            self.rows = rows.into();
+        }
+        self.rows.clone()
+    }
+}
+
 impl Sidebar {
+    /// Shows what is under `tag` (the demo).
+    pub(in super::super) fn open_tag(&mut self, tag: &TagPath) {
+        self.tags.set_open(tag, true);
+    }
+
+    /// The open tags follow a renamed one.
+    pub(in super::super) fn rename_tag(&mut self, from: &TagPath, to: &TagPath) {
+        self.tags.open = std::mem::take(&mut self.tags.open)
+            .into_iter()
+            .map(|path| path.renamed(from, to).unwrap_or(path))
+            .collect();
+        self.tags.of = None;
+    }
+
     /// Open the ancestors of `folder` when it is new; whether it is.
     fn follow(&mut self, inv: &Inventory, folder: Uuid, base: Uuid) -> bool {
         if self.shown == folder {
@@ -127,10 +191,11 @@ fn entry(
     selected: bool,
     left: f32,
 ) -> egui::Response {
-    entry_tinted(ui, p, icon, label, count, waiting, selected, left, None)
+    entry_tinted(ui, p, icon, label, count, waiting, selected, left, None, true)
 }
 
-/// An entry whose icon has the user's folder color, if given.
+/// An entry whose icon has the user's folder color, if given. Unless it is a
+/// `place`, an item held over it does not light it up.
 fn entry_tinted(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -141,9 +206,10 @@ fn entry_tinted(
     selected: bool,
     left: f32,
     color: Option<egui::Color32>,
+    place: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::click());
-    let hot = response.hovered() || response.dnd_hover_payload::<InvDrag>().is_some();
+    let hot = response.hovered() || (place && response.dnd_hover_payload::<InvDrag>().is_some());
     if selected || hot {
         let fill = if selected { p.violet.gamma_multiply(0.28) } else { p.raised };
         ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, fill);
@@ -201,12 +267,19 @@ fn folder_target(
     menu::context_menu(response, p, |ui| context::show(ui, p, inv, id, st, prefs, facts, actions));
 }
 
+/// Whether the list is `folder`'s: the column shows its row selected. Not
+/// while a tag is browsed, whose own row is.
+fn shows(st: &InventoryUi, folder: Uuid) -> bool {
+    st.tab == 0 && st.browse == folder && st.tag_view.is_none()
+}
+
 /// Show the explorer in `folder`: the user's own move, which a copied
 /// folder still waiting does not undo (`InventoryUi::view_changed`).
-fn browse(st: &mut InventoryUi, prefs: &InventoryPreferences, folder: Uuid) {
+pub(in crate::ui::inventory) fn browse(st: &mut InventoryUi, prefs: &InventoryPreferences, folder: Uuid) {
     st.view_changed();
     set_tab(st, prefs, 0);
     st.search.clear();
+    st.tag_view = None;
     st.browse = folder;
     // A pointer selection is already in sight, even if its row is partly clipped.
     st.side.shown = folder;
@@ -285,14 +358,14 @@ fn quick_access(
         let name = folder_name(inv, id);
         let icon = tree::folder_icon(folder.info.type_default, false);
         let color = folder_colors::tint(prefs, id);
-        let selected = st.tab == 0 && st.browse == id;
+        let selected = shows(st, id);
         // a pin is moved by dragging it. The handle is laid out under the
         // row, and senses clicks too: egui gives the row on top its clicks
         // (left and right) and the handle the drag; a drag-only widget on
         // top would take every press for a drag (egui's hit_test)
         let at = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), ROW));
         let handle = ui.interact(at, ui.scope_id().with(("aurora_pin_drag", id)), Sense::click_and_drag());
-        let response = entry_tinted(ui, p, icon, &name, None, 0, selected, 8.0, color);
+        let response = entry_tinted(ui, p, icon, &name, None, 0, selected, 8.0, color, true);
         #[cfg(test)]
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::unique(("aurora_pin", id)), response.rect));
@@ -415,6 +488,112 @@ fn smart_searches(
     }
 }
 
+/// The section's title, which folds it.
+fn tags_head(ui: &mut egui::Ui, p: &Palette, folded: &mut bool) {
+    let title = aurora_i18n::tr!("inventory-tags");
+    let rect = ui.scope(|ui| menu::section(ui, p, title)).response.rect;
+    let response = ui.interact(rect, ui.make_persistent_id("aurora_side_tags_head"), Sense::click());
+    let ink = if response.hovered() { p.ink } else { p.muted_dim };
+    let caret = Pos2::new(rect.right() - 8.0 - CARET / 2.0, rect.center().y + 1.0);
+    widgets::paint_glyph(ui.painter(), widgets::disclosure_caret(!*folded), caret, CARET, ink);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, !*folded, title));
+    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        *folded = !*folded;
+    }
+}
+
+/// Items carried over the row of `tag` take it once dropped: those that can,
+/// a link's item for the link. A folder or an item in the Trash takes none.
+fn tag_target(ui: &egui::Ui, p: &Palette, inv: &mut Inventory, st: &mut InventoryUi, tag: &TagPath, rect: Rect) {
+    if !inv.tags.ready() || inv.tags.read_only() || !ui.rect_contains_pointer(rect) {
+        return;
+    }
+    let Some(ids) = drag::carried_ids(ui.ctx()) else { return };
+    let some = ids.iter().any(|id| tags::taggable(inv, *id).is_some());
+    tree::drop_outline(ui, p, rect, some);
+    drag::feedback(ui.ctx(), if some { egui::CursorIcon::Copy } else { egui::CursorIcon::NoDrop });
+    if !ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
+        return;
+    }
+    egui::DragAndDrop::clear_payload(ui.ctx());
+    if !some {
+        st.message = aurora_i18n::tr!("inventory-tags-drop-none").into();
+        return;
+    }
+    let mut seen = HashSet::new();
+    let items = ids
+        .iter()
+        .filter(|id| tags::taggable(inv, **id).is_some_and(|item| seen.insert(item)))
+        .filter_map(|id| snapshot(inv, *id))
+        .collect();
+    let tag = tag.clone();
+    match inv.tags.apply(Change::Assign { items, tag: tag.clone() }) {
+        Ok(()) => st.message.clear(),
+        Err(refused) => st.message = tags::refusal(refused, &tag),
+    }
+}
+
+/// The user's tags, in an area of their own: a click browses one, its menu
+/// opens the editor.
+fn tag_tree(ui: &mut egui::Ui, p: &Palette, inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences) {
+    let rows = st.side.tags.prepare(inv);
+    let height = ui.max_rect().height() * TAGS_SHARE;
+    let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
+    let area = crate::ui::scroll_area::ScrollArea::vertical()
+        .id_salt("aurora_inventory_side_tags")
+        .max_height(height)
+        .auto_shrink([false, true]);
+    area.show_rows(ui, ROW, rows.len(), |ui, range| {
+        for node in &rows[range] {
+            let selected = st.tab == 0 && st.tag_view.as_ref() == Some(&node.path);
+            let indent = 4.0 + node.depth as f32 * INDENT;
+            let response = entry_tinted(
+                ui,
+                p,
+                "tags-filled",
+                node.path.leaf(),
+                Some(node.items),
+                0,
+                selected,
+                indent + CARET + 4.0,
+                None,
+                false,
+            );
+            #[cfg(test)]
+            ui.ctx().data_mut(|data| {
+                let path = node.path.as_str().to_owned();
+                data.insert_temp(egui::Id::unique(("aurora_side_tag", path)), response.rect)
+            });
+            let open = st.side.tags.open.contains(&node.path);
+            let mut toggled = false;
+            if node.branch {
+                let center = Pos2::new(response.rect.left() + indent + CARET / 2.0, response.rect.center().y);
+                let caret = ui.interact(
+                    Rect::from_center_size(center, Vec2::splat(CARET + 6.0)),
+                    ui.make_persistent_id(("aurora_side_tag_caret", node.path.as_str())),
+                    Sense::click(),
+                );
+                let ink = if caret.hovered() { p.ink } else { p.muted_dim };
+                widgets::paint_glyph(ui.painter(), widgets::disclosure_caret(open), center, CARET, ink);
+                toggled = caret.clicked() || response.double_clicked();
+            }
+            if response.clicked() {
+                tags::browse(inv, st, prefs, &node.path);
+            }
+            if toggled {
+                st.side.tags.set_open(&node.path, !open);
+            }
+            tag_target(ui, p, inv, st, &node.path, response.rect);
+            menu::context_menu(&response, p, |ui| {
+                if menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("inventory-tags-edit")) {
+                    tags::open(st, &[]);
+                }
+            });
+        }
+    });
+    ui.spacing_mut().item_spacing.y = spacing;
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show(
     ui: &mut egui::Ui,
@@ -440,7 +619,7 @@ pub(super) fn show(
     let scoped = base != inv.root;
     if scoped {
         // A folder window: its folder, where "All inventory" would be.
-        let response = entry(ui, p, "folder-filled", &folder_name(inv, base), None, 0, st.browse == base, 8.0);
+        let response = entry(ui, p, "folder-filled", &folder_name(inv, base), None, 0, shows(st, base), 8.0);
         if response.clicked() {
             browse(st, prefs, base);
         }
@@ -448,7 +627,7 @@ pub(super) fn show(
         folder_target(ui, p, inv, base, &response, &mut open, st, prefs, facts, actions);
     }
     // The shortcuts.
-    let everything = st.tab == 0 && st.browse == inv.root;
+    let everything = shows(st, inv.root);
     if !scoped
         && entry(
             ui,
@@ -522,6 +701,14 @@ pub(super) fn show(
         ui.add_space(2.0);
         smart_searches(ui, p, inv, st, prefs, &saved);
     }
+    if !scoped && prefs.tags_enabled && !inv.tags.roots().is_empty() {
+        ui.add_space(10.0);
+        tags_head(ui, p, &mut st.side.tags.folded);
+        if !st.side.tags.folded {
+            ui.add_space(2.0);
+            tag_tree(ui, p, inv, st, prefs);
+        }
+    }
     ui.add_space(10.0);
     crate::ui::menu::section(ui, p, aurora_i18n::tr!("inventory-folders"));
     ui.add_space(2.0);
@@ -588,11 +775,11 @@ pub(super) fn show(
         for row in &rows[range] {
             let Some(folder) = inv.folders.get(&row.id) else { continue };
             let left = 4.0 + row.depth as f32 * INDENT + CARET + 4.0;
-            let selected = st.tab == 0 && st.browse == row.id;
+            let selected = shows(st, row.id);
             let name = folder_name(inv, row.id);
             let icon = tree::folder_icon(folder.info.type_default, row.open);
             let color = folder_colors::tint(prefs, row.id);
-            let response = entry_tinted(ui, p, icon, &name, None, 0, selected, left, color);
+            let response = entry_tinted(ui, p, icon, &name, None, 0, selected, left, color, true);
             #[cfg(test)]
             st.side.drawn.insert(row.id, response.rect);
             let caret_center = Pos2::new(
@@ -654,7 +841,7 @@ pub(super) fn show(
             &folder_name(inv, trash),
             Some(st.counts.trash),
             0,
-            st.tab == 0 && st.browse == trash,
+            shows(st, trash),
             8.0,
         );
         if response.clicked() {

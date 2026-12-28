@@ -3105,6 +3105,65 @@ default (off hides the menu entry and the tints); a folder's menu opens its pale
 Aurora's rows, sidebar and details card, Move to, the Share list and the
 thumbnail picker tint the folder's icon.
 
+`ui/inventory/tags.rs` holds the windows of the user's own tags
+(`world/inventory/tags.rs`, a file of the account, never sent to the grid):
+the "Tags" editor, one per inventory window (`InventoryUi::tag_editor`), and
+the row of pills (`widgets::tag_pill`) of Aurora's details pane and of the
+properties. The editor follows its window's selection, or keeps to the item
+whose properties opened it; what it shows of a selection is read again only
+when the selection, the inventory or the tags change. It applies its changes
+to `Inventory::tags` itself, from the three places that draw the inventory's
+floaters. A row of "All tags" tells whether the selected items have the tag
+itself or one under it, which covers it (`Tick`), and a click on it gives the
+tag to those that have neither, or takes it off when there is none (`Click`). A click on a pill, or on "Show the items with this tag" in the
+editor, browses the tag in its window (`tags::browse`), or through
+`InvAction::SearchTag` in the main one when the window has no list of its
+own. `InventoryPreferences::tags_enabled` (on by default) hides the menu
+entry, the pills and the column's tags, and keeps the tags.
+
+The tag browsed is `InventoryUi::tag_view`, one per tab, never saved: each way
+to another list clears it, `rename_tag` and `leave_lost_tags` follow the tags'
+changes, in the explorer's history and its tabs behind too: a tag is a place
+there (`aurora/history.rs`, `Place`), which Back and Forward browse again. `ViewCache::search` keeps the items of the tag and of those under it,
+under the other filters, and lists them by tag instead of by folder
+(`view::Clustered`). `TreeState` makes rows of them: a header per tag, the
+first row in sight of an item (`RowKind::Entry`, the one in `order`: keys,
+range selection, rename) and its other ones (`RowKind::Proxy`, dimmed, which
+act on the item). `rows` and `order` therefore differ in length: a row's place
+is `TreeState::row_of`. The list takes no drop meanwhile. Aurora's column
+lists the tags (`aurora/sidebar.rs`, `TagTree`): a click browses one, items
+dropped on one take it.
+
+`InventoryUi::by_tag`, one per tab and never saved, lists the results of any
+search under their tags too (`Clustered::all`: every tag they have, then
+"Untagged"). It acts on a list of results only (`InventoryUi::grouped`): a
+folder is as if it were off. The tags open there are kept apart
+(`TreeState::opened`, all closed at first) from the ones closed in a tag
+browsed. What depends on the rows being under tags asks
+`InventoryUi::clustered`; what depends on a tag being browsed, `tag_view`.
+
+Several changes make one step to undo, and one message to the writer
+(`Tags::step`); `Tags::merge` joins two tags, which a rename refuses. What the
+viewer does on its own is no step (`tags/follow.rs`): the copies of a paste
+take the tags of their original (`NetEvent::InventoryCopyPaired` tells which
+is which, `tags_copy` turns it off), an item the server replaces on a save
+keeps its own, and what the inventory deletes for good is forgotten, in the
+undo too. `tags/lost.rs` tells the tagged items that are gone, only once the
+whole inventory is read; the editor lists them at its bottom, closed at
+first, to give their tags to other
+items or to forget them. When an item the agent cannot copy
+arrives in a server update, or in a folder read again, and is like one of
+them (`lost::taken_back`),
+`world/tags_back.rs` asks in a notification (`Data::TagsBack`, never in the
+saved history) whether it gets their tags, `tags_restore_prompt` on. The
+objects this viewer takes are noted there as the take is sent
+(`App::send_from`, `BuildTool::taken`), with the item each was rezzed from:
+the item that arrives soon after under the object's name, or alone, is that
+one; the lost items of the same name are the guess left for the others.
+`tags/file.rs` is the format of an exported file and
+what an import adds; `ui/inventory/tags/file.rs` runs its dialogs on a thread,
+its state on the application.
+
 `creation_permissions.rs` stores independent creation defaults and resolves them
 before asynchronous uploads, including new scripts in object contents. The
 inventory's New menu opens `ui/inventory/default_permissions.rs`, which edits
@@ -3206,7 +3265,14 @@ quick-search checks. `ui/inventory/smart_builder.rs` edits the rules in the
 Filters floater, `ui/inventory/aurora/smart_bar.rs` shows them as chips in the
 Aurora toolbar, and `ui/inventory/smart_store.rs` keeps the account's saved
 smart searches, shared by every inventory window and written off the frame
-thread.
+thread. Two rules ask the user's own tags (`world/inventory/tags.rs`): Tag
+(a path, with all that is under it, or a whole-path pattern), resolved once
+per query to a set of tag ids, and Tagged; the view's query key holds the
+tags' revision only while such a rule is there. `ui/inventory/tag_complete.rs`
+completes their values. A renamed tag is followed once a frame
+(`App::follow_tag_renames`, from `Tags::take_renames`) by the Tag rules of
+the saved searches, of every inventory window and of the filters kept in the
+settings.
 
 `ui/inventory/key_order.rs` gives a focused inventory list its keys one at a
 time, as Firestorm handles each key in turn (`LLViewerWindow::handleKey`):
@@ -4610,7 +4676,8 @@ Inventory links read and modify their original's favorite through
 rule. Multi-selection sets a common state and deduplicates aliases,
 following `set_favorite` / `doToSelected` (llinventoryfunctions.cpp).
 
-`session/inventory_updates.rs` receives `UpdateCreateInventoryItem` and
+`session/take_trace.rs` only writes the `take-trace:` lines of the log
+(docs/TESTING.md). `session/inventory_updates.rs` receives `UpdateCreateInventoryItem` and
 `BulkUpdateInventory` directly over HTTP, like Firestorm's `LLEventPollImpl`,
 and the LLSD variants of `LargeGenericMessage` / `GenericMessage`, in
 addition to the UDP transport. `InventoryUpdated` applies items and folders

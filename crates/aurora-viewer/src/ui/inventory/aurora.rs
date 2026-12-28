@@ -34,6 +34,7 @@ pub(crate) mod marquee;
 mod rights;
 pub(super) mod rows;
 mod sidebar;
+pub(super) use sidebar::browse;
 mod smart_bar;
 pub(super) mod tabs;
 mod toolbar;
@@ -150,11 +151,19 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-delete-confirm-medium"
             | "aurora-gallery-medium"
             | "aurora-explorer-medium"
+            | "aurora-tag-view-medium"
             | "aurora-explorer-enter"
             | "aurora-explorer-enter-ctrl-a" => egui::vec2(800.0, 640.0),
             "aurora-wide"
             | "aurora-gallery"
             | "aurora-system-folders"
+            | "aurora-tags"
+            | "aurora-tag-view"
+            | "aurora-tags-grouped"
+            | "aurora-tags-lost"
+            | "aurora-tags-takeback"
+            | "aurora-tags-contents"
+            | "aurora-tags-take"
             | "aurora-gallery-system-folders"
             | "aurora-filtered"
             | "aurora-recent-date-cleared"
@@ -597,8 +606,10 @@ fn compact(
     });
     let zone = ui.interact(out.inner_rect, ui.scope_id().with("aurora_list_zone"), Sense::hover());
     let target = list_destination(st, root);
-    task_drop::target(ui, p, &zone, inv, target, actions);
-    drag::target(ui, p, &zone, inv, target, st, prefs, facts, actions);
+    if st.takes_drops() {
+        task_drop::target(ui, p, &zone, inv, target, actions);
+        drag::target(ui, p, &zone, inv, target, st, prefs, facts, actions);
+    }
     in_rect(ui, foot, "aurora_inventory_foot", |ui| {
         if let Some((text, color)) = message {
             toolbar::message_line(ui, st, &text, color);
@@ -842,8 +853,10 @@ fn explorer_list(
         list_rect
     };
     let zone = ui.interact(zone_rect, ui.scope_id().with("aurora_list_zone"), Sense::hover());
-    task_drop::target(ui, p, &zone, inv, target, actions);
-    drag::target(ui, p, &zone, inv, target, st, prefs, facts, actions);
+    if st.takes_drops() {
+        task_drop::target(ui, p, &zone, inv, target, actions);
+        drag::target(ui, p, &zone, inv, target, st, prefs, facts, actions);
+    }
     in_rect(ui, foot, "aurora_inventory_foot", |ui| match layout {
         Layout::Medium => {
             if let Some((text, color)) = message {
@@ -866,6 +879,8 @@ fn explorer_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod tag_view;
 
     #[test]
     fn the_status_line_reports_folders_that_could_not_be_loaded() {

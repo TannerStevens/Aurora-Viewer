@@ -1497,6 +1497,8 @@ inventory-view-combination = 複合表示
 inventory-view-compact = コンパクト表示
 inventory-view-tiles = タイル表示
 inventory-view-per-folder = フォルダーごとに表示を記憶
+inventory-group-by-tag = 結果をタグでグループ化
+inventory-group-by-tag-short = タグ別
 inventory-group-by = グループ化
 inventory-group-none = なし
 inventory-group-folders = フォルダー
@@ -1549,6 +1551,7 @@ inventory-chip-newer = { $hours }時間以内
 inventory-chip-older = { $hours }時間より前
 inventory-chip-all-folders = 結果のないフォルダ
 inventory-chip-add = フィルタを追加
+inventory-chip-tag = タグ：{ $tag }
 inventory-chip-remove = このフィルタを削除
 inventory-search-quick = クイック検索
 inventory-search-advanced = 詳細
@@ -1589,6 +1592,8 @@ inventory-smart-field-worn = 着用中
 inventory-smart-field-link = リンク
 inventory-smart-field-coalesced = 複合オブジェクト
 inventory-smart-field-date = 日付
+inventory-smart-field-tag = タグ
+inventory-smart-field-tagged = タグ付き
 inventory-smart-op-contains = を含む
 inventory-smart-op-is = というワードを含む
 inventory-smart-op-starts-with = で始まる
@@ -1596,13 +1601,17 @@ inventory-smart-op-ends-with = で終わる
 inventory-smart-op-pattern = に一致
 inventory-smart-op-ends-in-number = が数字で終わる
 inventory-smart-op-has-version = にバージョンがある
+inventory-smart-op-tag-under = 以下
 inventory-smart-pattern-tip = 任意の文字列は*、任意の１文字は?で表します
+inventory-smart-tag-pattern-tip = タグのパス全体と照合します。clothing.* はclothingより下のすべてです
 inventory-smart-chip = { $field }「{ $value }」{ $op }
 inventory-smart-chip-bare = { $field }{ $op }
 inventory-smart-chip-not = 除外条件：{ $rule }
 inventory-smart-worn = 着用中
 inventory-smart-link = リンク
 inventory-smart-coalesced = 複合オブジェクト
+inventory-smart-tagged = タグあり
+inventory-smart-tag-unknown = { $tag }（不明）
 inventory-smart-since-logout = 前回のログアウト以降
 inventory-smart-age-newer = より新しい
 inventory-smart-age-older = より古い
@@ -16307,6 +16316,96 @@ inventory-folder-color-restore = デフォルトに戻す
 inventory-folder-color-private = この色はあなたにだけ表示されます。
 inventory-folder-color-many = { $count }個のフォルダ
 inventory-folder-color-none = 色を付けるフォルダを選択してください。
+inventory-tags = タグ
+inventory-tags-enable-help = アイテムのメニューに「タグ…」を追加し、自分のタグでアイテムを整理・検索できるようにします。アイテムのタグは詳細にも表示されます。タグは、エクスポートしない限りこのコンピュータにだけ保存され、ほかの人には表示されません。
+inventory-tags-copy = コピーに元のアイテムのタグを付ける
+inventory-tags-copy-help = インベントリでアイテムをコピーして貼り付けると、コピーにも同じタグが付きます。
+inventory-tags-menu = タグ…
+inventory-tags-select = タグを付けるアイテムを選択してください。
+inventory-tags-items = { $count ->
+    [one] { $count }個のアイテム
+   *[other] { $count }個のアイテム
+}
+inventory-tags-none = タグなし
+inventory-tags-partial = { $all }個中{ $some }個
+inventory-tags-give-all = 選択したすべてのアイテムにこのタグを付ける
+inventory-tags-remove = このタグを外す
+inventory-tags-edit = タグを編集
+inventory-tags-search = このタグのアイテムを表示
+inventory-tags-leave = このタグの表示を終了
+inventory-tags-drop-none = フォルダとごみ箱の中のアイテムにはタグを付けられません。
+inventory-tags-add-hint = タグを追加（例：object.prim）
+inventory-tags-create = 「{ $tag }」を作成
+inventory-tags-all = すべてのタグ
+inventory-tags-row-give = クリックすると、選択したアイテムに付けます
+inventory-tags-row-take = クリックすると、選択したアイテムから外します
+inventory-tags-row-give-rest = { $count ->
+    [one] クリックすると、このタグもその下のタグも付いていない選択アイテム{ $count }個に付けます
+   *[other] クリックすると、このタグもその下のタグも付いていない選択アイテム{ $count }個に付けます
+}
+inventory-tags-row-take-some = { $count ->
+    [one] クリックすると、このタグが付いている選択アイテム{ $count }個から外します
+   *[other] クリックすると、このタグが付いている選択アイテム{ $count }個から外します
+}
+inventory-tags-row-nothing = 選択したアイテムにはすべて、この下のタグが付いているため、付ける必要はありません
+inventory-tags-row-covered = 「{ $tag }」に含まれています
+inventory-tags-row-covered-more = { $count ->
+    [one] 「{ $tag }」とほか{ $count }個のタグに含まれています
+   *[other] 「{ $tag }」とほか{ $count }個のタグに含まれています
+}
+inventory-tags-delete-confirm = { $count ->
+    [one] 「{ $tag }」を削除しますか？{ $count }個のアイテムからタグが外れます。
+   *[other] 「{ $tag }」を削除しますか？{ $count }個のアイテムからタグが外れます。
+}
+inventory-tags-delete-branch = { $count ->
+    [0] 「{ $tag }」とその下のすべてのタグを削除しますか？
+    [one] 「{ $tag }」とその下のすべてのタグを削除しますか？{ $count }個のアイテムからタグが外れます。
+   *[other] 「{ $tag }」とその下のすべてのタグを削除しますか？{ $count }個のアイテムからタグが外れます。
+}
+inventory-tags-merge-confirm = { $count ->
+    [0] 「{ $into }」は既にあります。「{ $tag }」を統合しますか？
+    [one] 「{ $into }」は既にあります。「{ $tag }」を統合しますか？{ $count }個のアイテムが移ります。
+   *[other] 「{ $into }」は既にあります。「{ $tag }」を統合しますか？{ $count }個のアイテムが移ります。
+}
+inventory-tags-merge = 統合
+inventory-tags-lost = インベントリにないアイテム（{ $count }）
+inventory-tags-back = 取り戻したアイテムのタグの復元を提案する
+inventory-tags-back-help = コピー不可のアイテムはRezするとインベントリからなくなり、取り戻すと新しいアイテムになります。なくなったタグ付きアイテムと同じ名前であれば、同じタグを付けるかどうかを通知でお知らせします。
+inventory-tags-back-title = タグを戻しますか？
+inventory-tags-back-body = 「{ $name }」という名前のアイテムには、インベントリからなくなったときに次のタグが付いていました：{ $tags }
+inventory-tags-back-restore = タグを戻す
+inventory-tags-back-later = 後で
+inventory-tags-lost-help = タグを付けたこれらのアイテムは、削除・譲渡・Rezされたか、まだ読み込まれていないマーケットプレイスのリスティングにあります。取り戻したアイテムは新しいアイテムになるため、ここでタグを付け直してください。
+inventory-tags-lost-find = この名前で検索
+inventory-tags-lost-give = 選択したアイテムにこのタグを付ける
+inventory-tags-lost-forget = 忘れる
+inventory-tags-lost-forget-all = すべて忘れる
+inventory-tags-lost-forget-all-confirm = { $count ->
+   *[other] { $count }個のアイテムのタグを忘れますか？
+}
+inventory-tags-untagged = タグなしのアイテム
+inventory-tags-private-export = タグは、エクスポートしない限りこのコンピュータにだけ保存されます。ほかの人には表示されません。
+inventory-tags-export = エクスポート…
+inventory-tags-import = インポート…
+inventory-tags-file-type = Auroraのインベントリタグ
+inventory-tags-exported = タグをエクスポートしました。ファイルにはタグを付けたアイテムの名前が含まれます。
+inventory-tags-imported = { $count ->
+   *[other] タグをインポートしました：{ $count }個のアイテムにタグを付けました（このインベントリにないもの：{ $skipped }個）。
+}
+inventory-tags-import-wait = インベントリの読み込みが完了していません。完了してからタグをインポートしてください。
+inventory-tags-import-invalid = このファイルには、Auroraからエクスポートしたインベントリタグが含まれていません。
+inventory-tags-import-newer = このファイルは、より新しいバージョンのAuroraでエクスポートされたものです。
+inventory-tags-file-failed = タグのファイルを読み書きできませんでした。
+inventory-tags-loading = タグを読み込み中…
+inventory-tags-read-only = タグは表示できますが、変更できません。ファイルが新しいバージョンのAuroraで保存されたか、書き込めません。
+inventory-tags-error-empty = タグに空の部分があります。
+inventory-tags-error-character = タグに「{ $character }」は使えません。
+inventory-tags-error-long = タグの各部分は{ $max }文字までです。
+inventory-tags-error-path-long = タグはドットを含めて{ $max }文字までです。
+inventory-tags-error-deep = タグは{ $max }階層までです。
+inventory-tags-error-taken = タグ「{ $tag }」は既にあります。
+inventory-tags-error-inside = タグを自分自身の下に移動することはできません。
+inventory-tags-error-gone = このタグはもうありません。
 
 area-search-group = グループ
 area-search-last-owner = 前のオーナー

@@ -18,6 +18,10 @@ use crate::inventory::{InvFolder, InvItem, folder_from_llsd, item_from_llsd};
 
 struct Update {
     transaction: Uuid,
+    /// What the take trace names: the message, and its transaction even when
+    /// it is no delivery's.
+    message: &'static str,
+    stated: Uuid,
     items: Vec<(u32, InvItem)>,
     folders: Vec<InvFolder>,
 }
@@ -54,8 +58,11 @@ fn parse(agent: Uuid, method: &[u8], parameter: &[u8], expected: Uuid) -> Option
                 f
             })
             .collect();
+        let transaction = document["transaction_id"].as_uuid();
         Ok(Update {
-            transaction: document["transaction_id"].as_uuid(),
+            transaction,
+            message: "BulkUpdateInventory/generic",
+            stated: transaction,
             items,
             folders,
         })
@@ -133,12 +140,16 @@ fn parse_template(event: &EqEvent, expected: Uuid) -> Result<Update, ()> {
             ..Default::default()
         })
         .collect();
+    let stated = b["AgentData"].at(0)["TransactionID"].as_uuid();
+    let bulk = event.message == "BulkUpdateInventory";
     Ok(Update {
-        transaction: if event.message == "BulkUpdateInventory" {
-            b["AgentData"].at(0)["TransactionID"].as_uuid()
+        transaction: if bulk { stated } else { Uuid::nil() },
+        message: if bulk {
+            "BulkUpdateInventory/eq"
         } else {
-            Uuid::nil()
+            "UpdateCreateInventoryItem/eq"
         },
+        stated,
         items,
         folders,
     })
@@ -172,6 +183,9 @@ impl Session<'_> {
         let mut items = Vec::new();
         let mut created = Vec::new();
         for (callback, item) in update.items {
+            if !self.inventory_callbacks.contains_key(&callback) && !item.id.is_nil() {
+                self.take_trace.arrived(update.message, update.stated, callback, item.id);
+            }
             self.asset_created(callback, &item);
             let new = self.inventory_callbacks.remove(&callback).is_some_and(|(_, new)| new);
             self.accept_inventory_copy(callback, &item);
@@ -440,6 +454,7 @@ mod tests {
             inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
+            take_trace: Default::default(),
             inventory_copies: Default::default(),
             attach_queue: Default::default(),
             inventory_merchant_pending: false,
@@ -484,10 +499,21 @@ mod tests {
             session.on_eq_event(response);
             let result = tokio::time::timeout(Duration::from_secs(5), async {
                 let mut updated = false;
+                let mut paired = false;
                 let mut delivered = false;
                 let mut completion = None;
                 loop {
                     while let Ok((_, event)) = received.try_recv() {
+                        if let NetEvent::InventoryCopyPaired {
+                            request: of,
+                            source,
+                            ref item,
+                        } = event
+                        {
+                            assert!(!paired && !updated, "told once, before the item is in the model");
+                            assert_eq!((of, source, item.id), (request, Uuid::from_u128(3), Uuid::from_u128(103)));
+                            paired = true;
+                        }
                         if let NetEvent::InventoryUpdated { ref items, .. } = event {
                             updated |= items.iter().any(|item| item.id == Uuid::from_u128(103));
                         }
@@ -498,6 +524,7 @@ mod tests {
                         }
                         if let NetEvent::InventoryEdited { request: done, result } = event {
                             assert!(updated, "server items are visible before completion");
+                            assert!(paired, "the copy's source is told before completion");
                             assert_eq!(done, request);
                             completion = Some(result);
                         }

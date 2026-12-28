@@ -465,6 +465,8 @@ pub(super) fn card(
     let update = matches!(n.data, Data::Update { .. });
     let (icon, accent) = if update {
         ("download-filled", p.violet)
+    } else if matches!(n.data, Data::TagsBack { .. }) {
+        ("tags-filled", p.violet_light)
     } else {
         kind_style(p, n.kind)
     };
@@ -851,6 +853,10 @@ pub(super) fn card(
                 Data::Url(_) => buttons.push((aurora_i18n::tr!("ui-notifications-open-link").into(), Response::OpenUrl, true)),
                 Data::Delivery { .. } => {
                     buttons.push((aurora_i18n::tr!("ui-notifications-show-in-inventory").into(), Response::Open, true));
+                }
+                Data::TagsBack { .. } => {
+                    buttons.push((aurora_i18n::tr!("inventory-tags-back-restore").into(), Response::Accept, true));
+                    buttons.push((aurora_i18n::tr!("inventory-tags-back-later").into(), Response::Decline, false));
                 }
                 // Update downloads it in the update window; once downloaded,
                 // Install opens that window, which says what installing does

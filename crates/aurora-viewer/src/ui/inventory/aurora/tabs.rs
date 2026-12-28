@@ -16,7 +16,8 @@
 //!
 //! The tab shown lives in the pane's own fields (`InventoryUi::browse`,
 //! `history`, `selection`…), so the rest of the explorer never knows about
-//! tabs: switching swaps them with the stored tab's (the filter bar too, as
+//! tabs: switching swaps them with the stored tab's (the tag it browses and
+//! the filter bar too, as
 //! Dolphin's tabs each keep theirs). The tabs last the
 //! session, as the history does.
 
@@ -61,6 +62,23 @@ impl Tabs {
     pub(crate) fn len(&self) -> usize {
         self.list.len().max(1)
     }
+
+    /// The tag `from` became `to`, in the tabs behind.
+    pub(crate) fn rename_tag(&mut self, from: &TagPath, to: &TagPath) {
+        for tab in &mut self.list {
+            tab.place.rename_tag(from, to);
+            tab.history.rename_tag(from, to);
+        }
+    }
+
+    /// The tabs behind forget the tags that are `lost`: one that browsed
+    /// such a tag shows its folder.
+    pub(crate) fn leave_tags(&mut self, lost: impl Fn(&TagPath) -> bool) {
+        for tab in &mut self.list {
+            tab.place.tag.take_if(|tag| lost(tag));
+            tab.history.leave_tags(&lost, Place::folder(tab.place.folder));
+        }
+    }
 }
 
 /// The tab shown, taken out of the pane's fields.
@@ -69,6 +87,7 @@ fn take(st: &mut InventoryUi) -> Tab {
         place: Place {
             tab: st.tab,
             folder: st.browse,
+            tag: st.tag_view.take().filter(|_| st.tab == 0),
         },
         history: std::mem::take(&mut st.history),
         selection: std::mem::take(&mut st.selection),
@@ -82,8 +101,13 @@ fn take(st: &mut InventoryUi) -> Tab {
 /// `tab` shown in the pane's fields.
 fn put(st: &mut InventoryUi, prefs: &InventoryPreferences, tab: Tab) {
     set_tab(st, prefs, tab.place.tab);
+    // the tab shows its own tag, not the one left's
+    st.tag_view = None;
     if !tab.place.folder.is_nil() {
         st.browse = tab.place.folder;
+    }
+    if let Some(tag) = tab.place.tag {
+        tags::enter(st, prefs, tag);
     }
     st.history = tab.history;
     st.selection = tab.selection;
@@ -283,9 +307,10 @@ fn place(st: &InventoryUi, index: usize) -> Place {
         Place {
             tab: st.tab,
             folder: st.browse,
+            tag: st.tag_view.clone().filter(|_| st.tab == 0),
         }
     } else {
-        st.tabs.list[index].place
+        st.tabs.list[index].place.clone()
     }
 }
 
@@ -302,7 +327,7 @@ pub(crate) fn open(st: &mut InventoryUi, prefs: &InventoryPreferences, folder: U
     }
     let at = st.tabs.list.len();
     st.tabs.list.push(Tab {
-        place: Place { tab: 0, folder },
+        place: Place::folder(folder),
         ..Tab::default()
     });
     if show {
@@ -370,7 +395,7 @@ pub(crate) fn retain(st: &mut InventoryUi, prefs: &InventoryPreferences, inv: &I
     let gone: Vec<usize> = (0..st.tabs.list.len())
         .filter(|index| *index != st.tabs.active)
         .filter(|index| {
-            let place = st.tabs.list[*index].place;
+            let place = &st.tabs.list[*index].place;
             place.tab == 0 && !inv.folders.contains_key(&place.folder)
         })
         .collect();
@@ -431,7 +456,7 @@ pub(crate) fn strip(
             break;
         }
         let place = place(st, index);
-        let name = history::place_name(inv, place);
+        let name = history::place_name(inv, &place);
         let response = ui.interact(cell, ui.scope_id().with(("inventory_folder_tab", index)), Sense::click_and_drag());
         let shown = index == st.tabs.active || st.tabs.list.is_empty();
         let hot = response.hovered();
@@ -449,6 +474,7 @@ pub(crate) fn strip(
         };
         let close_rect = Rect::from_center_size(Pos2::new(cell.right() - 13.0, cell.center().y), Vec2::splat(18.0));
         let icon = match place.tab {
+            0 if place.tag.is_some() => "tags-filled",
             0 => "folder-filled",
             2 => "clock-filled",
             3 => "hanger-2-filled",
@@ -523,8 +549,8 @@ pub(crate) fn strip(
         }
         let response = response.on_hover_text(&name);
         // cargo dropped on a tab goes into its folder; held there, the tab
-        // shows
-        if dragged_tab.is_none() && place.tab == 0 && inv.folders.contains_key(&place.folder) {
+        // shows; a tag's takes none, as its list
+        if dragged_tab.is_none() && place.tab == 0 && place.tag.is_none() && inv.folders.contains_key(&place.folder) {
             if !shown && response.contains_pointer() && drag::carried_ids(ui.ctx()).is_some() {
                 held = Some(index);
             }
@@ -622,27 +648,32 @@ mod tests {
             browse: id(1),
             ..Default::default()
         };
-        st.history.observe(Place { tab: 0, folder: id(1) });
+        st.history.observe(Place::folder(id(1)));
         st.selection.insert(id(11));
         st.selected = Some(id(11));
         assert_eq!(st.tabs.len(), 1);
 
+        // a tag browsed stays with its tab
+        st.tag_view = crate::world::inventory::tags::TagPath::parse("clothing").ok();
         // a tab behind: the pane stays
         assert!(open(&mut st, &prefs, id(2), false));
+        assert!(st.tag_view.is_some());
         assert_eq!((st.tabs.len(), st.tabs.active, at(&st)), (2, 0, id(1)));
         // a tab shown
         assert!(open(&mut st, &prefs, id(3), true));
         assert_eq!((st.tabs.len(), st.tabs.active, at(&st)), (3, 2, id(3)));
+        assert!(st.tag_view.is_none());
         assert!(st.selection.is_empty() && !st.history.can_back());
         st.folder_filter = Some("hat".into());
         st.folder_filter_at = Some(id(3));
-        st.history.observe(Place { tab: 0, folder: id(3) });
+        st.history.observe(Place::folder(id(3)));
         st.browse = id(4);
-        st.history.observe(Place { tab: 0, folder: id(4) });
+        st.history.observe(Place::folder(id(4)));
 
         // back to the first: its selection and history come back
         switch(&mut st, &prefs, 0);
         assert_eq!(at(&st), id(1));
+        assert_eq!(st.tag_view.as_ref().map(|tag| tag.as_str()), Some("clothing"));
         assert_eq!(st.selected, Some(id(11)));
         assert_eq!(
             (st.folder_filter.as_deref(), st.folder_filter_at),
@@ -663,6 +694,52 @@ mod tests {
         assert_eq!(at(&st), id(1), "wraps");
         cycle(&mut st, &prefs, false);
         assert_eq!(at(&st), id(4), "wraps back");
+    }
+
+    #[test]
+    fn each_tab_keeps_the_tags_of_its_history() {
+        use crate::world::inventory::tags::{Change, TagPath};
+        let prefs = InventoryPreferences::default();
+        let tag = |path: &str| TagPath::parse(path).unwrap();
+        let mut inv = Inventory {
+            root: id(9),
+            ..Default::default()
+        };
+        for path in ["hats", "shoes"] {
+            inv.tags.apply(Change::Create { tag: tag(path) }).unwrap();
+        }
+        let mut st = pane(0, 1);
+        st.history.observe(Place::of(&st));
+        open(&mut st, &prefs, id(2), true);
+        st.history.observe(Place::of(&st));
+        for path in ["hats", "shoes"] {
+            tags::browse(&inv, &mut st, &prefs, &tag(path));
+            st.history.observe(Place::of(&st));
+        }
+        switch(&mut st, &prefs, 0);
+        assert!(st.tag_view.is_none() && !st.history.can_back());
+        assert_eq!(history::place_name(&inv, &place(&st, 1)), "shoes");
+        // renamed and deleted while the tab waits behind
+        st.rename_tag(&tag("hats"), &tag("caps"));
+        inv.tags
+            .apply(Change::Rename {
+                tag: tag("hats"),
+                to: tag("caps"),
+            })
+            .unwrap();
+        inv.tags.apply(Change::Delete { tag: tag("shoes") }).unwrap();
+        st.leave_lost_tags(&inv.tags, true);
+        assert!(place(&st, 1).tag.is_none(), "its folder is left");
+        switch(&mut st, &prefs, 1);
+        assert!(st.tag_view.is_none());
+        assert!(!st.history.observe(Place::of(&st)));
+        history::go_back(&inv, &mut st, &prefs, 1);
+        assert_eq!(st.tag_view, Some(tag("caps")));
+        // from an advanced search, the tab's tag is browsed all the same
+        switch(&mut st, &prefs, 0);
+        st.enter_advanced(view::SearchField::Name);
+        switch(&mut st, &prefs, 1);
+        assert!(st.tag_view == Some(tag("caps")) && !st.advanced);
     }
 
     #[test]

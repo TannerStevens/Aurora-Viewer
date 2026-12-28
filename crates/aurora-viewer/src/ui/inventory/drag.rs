@@ -219,6 +219,11 @@ fn may_pick_up(ctx: &egui::Context, r: &egui::Response) -> bool {
 
 pub(super) fn source(ui: &egui::Ui, r: &egui::Response, id: Uuid, folder: bool, st: &mut InventoryUi) {
     record_row(ui.ctx(), st.ui_id, id, r.rect);
+    pick_up(ui, r, id, folder, st);
+}
+
+/// [`source`] for a second row of an entry: the first one is its place.
+pub(super) fn pick_up(ui: &egui::Ui, r: &egui::Response, id: Uuid, folder: bool, st: &mut InventoryUi) {
     if !may_pick_up(ui.ctx(), r) {
         return;
     }

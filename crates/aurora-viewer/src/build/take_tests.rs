@@ -191,6 +191,89 @@ fn take_fixture() -> (World, BuildTool, [ObjKey; 2]) {
     (world, tool, keys)
 }
 
+#[test]
+fn a_take_notes_its_objects_and_no_other_derez_does() {
+    let (world, mut tool, keys) = take_fixture();
+    let id = |key: &ObjKey| world.objects.get(world.objects.index_of(key).unwrap()).unwrap().full_id;
+    // the properties of the second one did not come
+    tool.props.remove(&id(&keys[1]));
+    let props = tool.props.get_mut(&id(&keys[0])).unwrap();
+    props.item_id = Uuid::from_u128(8202);
+    props.name = "Lamp".into();
+    let derez = |destination| BuildCmd::DeRez {
+        handle: keys[0].region,
+        local_ids: keys.iter().map(|key| key.local_id).chain([4_000_000]).collect(),
+        destination,
+        destination_id: Uuid::nil(),
+        group_id: Uuid::nil(),
+    };
+    let taken: Vec<_> = tool
+        .taken(&world, &derez(derez::TAKE_INTO_AGENT_INVENTORY))
+        .into_iter()
+        .map(|taken| (taken.object, taken.from_item, taken.name))
+        .collect();
+    let expected = [
+        (id(&keys[0]), Uuid::from_u128(8202), "Lamp".to_owned()),
+        (id(&keys[1]), Uuid::nil(), String::new()),
+    ];
+    assert_eq!(taken, expected);
+    for destination in [
+        derez::ACQUIRE_TO_AGENT_INVENTORY,
+        derez::TRASH,
+        derez::RETURN_TO_OWNER,
+        derez::RETURN_TO_LAST_OWNER,
+        derez::SAVE_INTO_TASK_INVENTORY,
+    ] {
+        assert!(tool.taken(&world, &derez(destination)).is_empty(), "{destination}");
+    }
+}
+
+/// The steps of the demo `aurora-tags-take`: the tagged no-copy object
+/// rezzed, renamed and taken comes back as another item, without copy, and is
+/// offered its tags although its name changed.
+#[test]
+fn an_object_renamed_and_taken_is_offered_its_tags() {
+    use crate::world::inventory::demo;
+    use crate::world::notifications::Data;
+    use aurora_net::NetEvent;
+    let (mut world, mut tool, _) = take_fixture();
+    demo::seed(&mut world.inventory, world.agent_id);
+    demo::seed_tags(&mut world.inventory);
+    demo::seed_lost_tag(&mut world.inventory);
+    world.ask_tags_back = true;
+    let item = Uuid::from_u128(8109);
+    let rights = world.inventory.items[&item].owner_mask;
+    let mut sim = super::demo_sim::DemoSim::default();
+    let mut steps = 0;
+    for frame in 600..=630 {
+        let Some(command) = demo::take_step(&world, frame) else { continue };
+        steps += 1;
+        let taken = tool.taken(&world, &command);
+        world.note_taken(taken, Instant::now());
+        let events = sim.reply(&world, &command);
+        if frame == 600 {
+            world.inventory.consume_item(item);
+        }
+        for event in events {
+            match event {
+                NetEvent::ObjectProperties(props) => tool.on_properties(&world, props, []),
+                event => {
+                    world.apply(event);
+                }
+            }
+        }
+    }
+    assert_eq!(steps, 4);
+    let asked = world.notifications.list.iter().find_map(|n| match n.data {
+        Data::TagsBack { item, lost } => Some((item, lost)),
+        _ => None,
+    });
+    let (new, lost) = asked.expect("a question");
+    assert_eq!(lost, item);
+    let new = &world.inventory.items[&new];
+    assert!(new.name.ends_with("(2)") && new.owner_mask == rights, "{}", new.name);
+}
+
 fn derez_commands(tool: &BuildTool) -> Vec<(Vec<u32>, u8, Uuid)> {
     tool.out
         .iter()

@@ -36,6 +36,19 @@ enum Undo {
 }
 
 impl App {
+    /// "Restore tags" of the question about an item taken back
+    /// (`world/tags_back.rs`). The card goes with the usual answer.
+    pub(super) fn tags_back_answer(&mut self, id: u64, r: &crate::world::notifications::Response) {
+        use crate::world::notifications::{Data, Response};
+        if !matches!(r, Response::Accept) || !self.settings.inventory.tags_enabled {
+            return;
+        }
+        let asked = self.world.notifications.list.iter().find(|n| n.id == id).map(|n| &n.data);
+        if let Some(&Data::TagsBack { item, lost }) = asked {
+            crate::ui::inventory::restore_tags(&mut self.world.inventory, item, lost);
+        }
+    }
+
     pub(super) fn log_inventory_give_drop(&self, items: &[Uuid]) {
         if !log::log_enabled!(log::Level::Debug) {
             return;
@@ -419,6 +432,22 @@ impl App {
         self.submit_inventory_edit(change, None, Uuid::nil(), Undo::Skip, None);
     }
 
+    /// Once a frame: the tags renamed since (`Tags::take_renames`) are
+    /// followed by the tag rules wherever a smart search waits: the saved
+    /// ones, every inventory window, and the filters kept in the settings.
+    /// Then the windows browsing a tag that is gone leave it.
+    pub(super) fn follow_tag_renames(&mut self) {
+        for (from, to) in self.world.inventory.tags.take_renames() {
+            crate::ui::inventory::smart_store::rename_tag(&from, &to);
+            self.inventory_ui.rename_tag(&from, &to);
+            self.dual_inventory_ui.rename_tag(&from, &to);
+            self.inventory_ui.preferences_dirty |= self.settings.inventory.rename_tag(&from, &to);
+        }
+        let (tags, enabled) = (&self.world.inventory.tags, self.settings.inventory.tags_enabled);
+        self.inventory_ui.leave_lost_tags(tags, enabled);
+        self.dual_inventory_ui.leave_lost_tags(tags, enabled);
+    }
+
     pub(super) fn submit_marketplace_paste(&mut self, change: aurora_net::inventory::operations::Mutation, cut: bool, editor: Uuid) {
         self.inventory_ui.consume_clipboard = cut;
         self.submit_inventory_edit(change, None, editor, Undo::Skip, None);
@@ -495,6 +524,7 @@ impl App {
             self.places_ui.expect_legacy_folder(request, requested);
         }
         let inv = &mut self.world.inventory;
+        crate::world::inventory::tags::follow::submitted(inv, request, &change, self.settings.inventory.tags_copy);
         let moves = crate::world::inventory::trash_origins::TrashOrigins::moves(inv, &change);
         inv.trash_origins.begin(request, moves);
         match undo {
@@ -933,6 +963,18 @@ impl App {
                 self.inventory_pane(editor).find_links(item);
                 ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
             }
+            InvAction::SearchTag(tag) => {
+                let inv = &self.world.inventory;
+                ui::inventory::browse_tag(inv, &mut self.inventory_ui, &self.settings.inventory, &tag);
+                ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
+            }
+            InvAction::ExportTags => self.tags_file.export(&self.egui_ctx, &self.world),
+            InvAction::ImportTags => self.tags_file.import(&self.egui_ctx, &mut self.world),
+            InvAction::SearchName(name) => {
+                let inv = &self.world.inventory;
+                ui::inventory::find_name(inv, &mut self.inventory_ui, &mut self.settings.inventory, &name);
+                ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
+            }
             InvAction::MarketplacePaste { to, ids, copy } => self.paste_marketplace_inventory(to, ids, copy),
             InvAction::ExportTextures { items, png } => self.texture_library.begin_exports(&self.egui_ctx, &self.world, items, png),
             InvAction::WearLibrary { item, replace, point } => self.wear_copy_at(item, replace, point),
@@ -1041,10 +1083,19 @@ impl App {
     }
 
     pub(super) fn inventory_result(&mut self, request: Uuid, result: Result<aurora_net::inventory::operations::Reply, String>) {
+        // (else its copies are still to be made)
+        let purged = if result.as_ref().is_ok_and(|reply| !reply.copies.is_empty()) {
+            Vec::new()
+        } else {
+            self.world.inventory.tag_follow.ended(request)
+        };
         if let Some(refresh) = self.inventory_ui.finish_copy(request, result.is_ok()) {
             // the copies arrived: the step holds them now
             let created = result.as_ref().map(|reply| reply.created.clone()).unwrap_or_default();
             self.world.inventory.changed(request, result.is_ok(), &created);
+            if result.is_ok() {
+                crate::world::inventory::tags::follow::purged(&mut self.world.inventory, purged);
+            }
             if let Err(reason) = result {
                 self.inventory_ui.message = reason;
                 for id in refresh {
@@ -1100,6 +1151,7 @@ impl App {
             self.world.inventory.remove(&reply.removed);
             self.world.inventory.apply(std::mem::take(&mut reply.contents));
             self.world.inventory.created_folders(std::mem::take(&mut reply.folders));
+            crate::world::inventory::tags::follow::purged(&mut self.world.inventory, purged);
         }
         // the history and the Trash's origins keep what the server accepted,
         // once the inventory holds it
@@ -1231,6 +1283,7 @@ impl App {
                         w.state.preview = Some(it.id);
                     }
                 }
+                crate::world::inventory::tags::follow::replaced(&mut self.world.inventory, item, &it);
                 self.world.inventory.remove(&[item]);
             }
             self.world.inventory.add_items(vec![it.clone()]);

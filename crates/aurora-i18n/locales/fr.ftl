@@ -1557,6 +1557,8 @@ inventory-view-combination = Vue combinée
 inventory-view-compact = Vue compacte
 inventory-view-tiles = Vue en mosaïque
 inventory-view-per-folder = Retenir la vue de chaque dossier
+inventory-group-by-tag = Regrouper les résultats par étiquette
+inventory-group-by-tag-short = Par étiquette
 inventory-group-by = Regrouper par
 inventory-group-none = Aucun
 inventory-group-folders = Dossiers
@@ -1609,6 +1611,7 @@ inventory-chip-newer = Plus récents que { $hours } h
 inventory-chip-older = Plus anciens que { $hours } h
 inventory-chip-all-folders = Dossiers sans résultat
 inventory-chip-add = Ajouter un filtre
+inventory-chip-tag = Étiquette : { $tag }
 inventory-chip-remove = Retirer ce filtre
 inventory-search-quick = Recherche rapide
 inventory-search-advanced = Avancée
@@ -1649,6 +1652,8 @@ inventory-smart-field-worn = Porté
 inventory-smart-field-link = Lien
 inventory-smart-field-coalesced = Regroupé
 inventory-smart-field-date = Date
+inventory-smart-field-tag = Étiquette
+inventory-smart-field-tagged = Étiqueté
 inventory-smart-op-contains = contient
 inventory-smart-op-is = a le mot
 inventory-smart-op-starts-with = commence par
@@ -1656,13 +1661,17 @@ inventory-smart-op-ends-with = finit par
 inventory-smart-op-pattern = correspond à
 inventory-smart-op-ends-in-number = finit par un nombre
 inventory-smart-op-has-version = a une version
+inventory-smart-op-tag-under = est ou est sous
 inventory-smart-pattern-tip = Utilisez * pour n'importe quels caractères et ? pour un seul
+inventory-smart-tag-pattern-tip = Compare le chemin complet de l'étiquette : clothing.* désigne tout ce qui est sous clothing
 inventory-smart-chip = { $field } { $op } « { $value } »
 inventory-smart-chip-bare = { $field } { $op }
 inventory-smart-chip-not = non : { $rule }
 inventory-smart-worn = Porté
 inventory-smart-link = Est un lien
 inventory-smart-coalesced = Objet regroupé
+inventory-smart-tagged = A une étiquette
+inventory-smart-tag-unknown = { $tag } (inconnue)
 inventory-smart-since-logout = Depuis la dernière déconnexion
 inventory-smart-age-newer = Plus récent que
 inventory-smart-age-older = Plus ancien que
@@ -16559,6 +16568,98 @@ inventory-folder-color-restore = Rétablir par défaut
 inventory-folder-color-private = Ces couleurs ne sont visibles que par vous.
 inventory-folder-color-many = { $count } dossiers
 inventory-folder-color-none = Sélectionnez un dossier pour le colorer.
+inventory-tags = Étiquettes
+inventory-tags-enable-help = Ajoute « Étiquettes… » au menu d’un élément, pour classer et retrouver vos éléments avec vos propres étiquettes, et montre celles d’un élément dans ses détails. Les étiquettes restent sur cet ordinateur, sauf si vous les exportez : personne d’autre ne les voit.
+inventory-tags-copy = Les copies gardent les étiquettes de leur original
+inventory-tags-copy-help = Quand vous copiez et collez des éléments dans l’inventaire, les copies reçoivent les mêmes étiquettes.
+inventory-tags-menu = Étiquettes…
+inventory-tags-select = Sélectionnez un élément pour l’étiqueter.
+inventory-tags-items = { $count ->
+    [one] { $count } élément
+   *[other] { $count } éléments
+}
+inventory-tags-none = Aucune étiquette
+inventory-tags-partial = { $some } sur { $all }
+inventory-tags-give-all = Donner cette étiquette à tous les éléments sélectionnés
+inventory-tags-remove = Retirer cette étiquette
+inventory-tags-edit = Modifier les étiquettes
+inventory-tags-search = Afficher les éléments qui ont cette étiquette
+inventory-tags-leave = Ne plus afficher cette étiquette
+inventory-tags-drop-none = Les dossiers et les éléments de la corbeille ne prennent pas d’étiquette.
+inventory-tags-add-hint = Ajouter une étiquette, par exemple object.prim
+inventory-tags-create = Créer « { $tag } »
+inventory-tags-all = Toutes les étiquettes
+inventory-tags-row-give = Cliquez pour la donner aux éléments sélectionnés
+inventory-tags-row-take = Cliquez pour la retirer des éléments sélectionnés
+inventory-tags-row-give-rest = { $count ->
+    [one] Cliquez pour la donner à l’élément sélectionné qui n’a ni celle-ci ni une étiquette placée sous elle
+   *[other] Cliquez pour la donner aux { $count } éléments sélectionnés qui n’ont ni celle-ci ni une étiquette placée sous elle
+}
+inventory-tags-row-take-some = { $count ->
+    [one] Cliquez pour la retirer de l’élément sélectionné qui l’a
+   *[other] Cliquez pour la retirer des { $count } éléments sélectionnés qui l’ont
+}
+inventory-tags-row-nothing = Rien à donner : chaque élément sélectionné a une étiquette placée sous celle-ci
+inventory-tags-row-covered = Couverte par { $tag }
+inventory-tags-row-covered-more = { $count ->
+    [one] Couverte par { $tag } et { $count } autre
+   *[other] Couverte par { $tag } et { $count } autres
+}
+inventory-tags-delete-confirm = { $count ->
+    [one] Supprimer « { $tag } » ? { $count } élément la perd.
+   *[other] Supprimer « { $tag } » ? { $count } éléments la perdent.
+}
+inventory-tags-delete-branch = { $count ->
+    [0] Supprimer « { $tag } » et toutes les étiquettes qu’elle contient ?
+    [one] Supprimer « { $tag } » et toutes les étiquettes qu’elle contient ? { $count } élément les perd.
+   *[other] Supprimer « { $tag } » et toutes les étiquettes qu’elle contient ? { $count } éléments les perdent.
+}
+inventory-tags-merge-confirm = { $count ->
+    [0] « { $into } » existe déjà. Y fusionner « { $tag } » ?
+    [one] « { $into } » existe déjà. Y fusionner « { $tag } » ? { $count } élément y passe.
+   *[other] « { $into } » existe déjà. Y fusionner « { $tag } » ? { $count } éléments y passent.
+}
+inventory-tags-merge = Fusionner
+inventory-tags-lost = Absents de l’inventaire ({ $count })
+inventory-tags-back = Proposer de rendre leurs étiquettes aux objets repris
+inventory-tags-back-help = Un objet non copiable que vous posez dans le monde quitte l’inventaire, et devient un nouvel objet quand vous le reprenez. S’il porte le nom d’un objet étiqueté qui est parti, une notification propose de lui donner les mêmes étiquettes.
+inventory-tags-back-title = Rendre les étiquettes ?
+inventory-tags-back-body = Un objet nommé « { $name } » avait des étiquettes quand il a quitté votre inventaire : { $tags }
+inventory-tags-back-restore = Rendre les étiquettes
+inventory-tags-back-later = Pas maintenant
+inventory-tags-lost-help = Ces objets étiquetés ont été supprimés, donnés ou posés dans le monde, ou sont dans des annonces de la Place du marché pas encore chargées. Un objet repris est un nouvel objet : donnez-lui les étiquettes ici.
+inventory-tags-lost-find = Rechercher ce nom
+inventory-tags-lost-give = Donner ses étiquettes aux objets sélectionnés
+inventory-tags-lost-forget = Oublier
+inventory-tags-lost-forget-all = Tout oublier
+inventory-tags-lost-forget-all-confirm = { $count ->
+    [one] Oublier les étiquettes de cet objet ?
+   *[other] Oublier les étiquettes de ces { $count } objets ?
+}
+inventory-tags-untagged = Sans étiquette
+inventory-tags-private-export = Les étiquettes restent sur cet ordinateur, sauf si vous les exportez. Personne d’autre ne les voit.
+inventory-tags-export = Exporter…
+inventory-tags-import = Importer…
+inventory-tags-file-type = Étiquettes d’inventaire Aurora
+inventory-tags-exported = Étiquettes exportées. Le fichier contient les noms de vos objets étiquetés.
+inventory-tags-imported = { $count ->
+    [one] Étiquettes importées : { $count } objet étiqueté, { $skipped } hors de cet inventaire.
+   *[other] Étiquettes importées : { $count } objets étiquetés, { $skipped } hors de cet inventaire.
+}
+inventory-tags-import-wait = Votre inventaire n’est pas entièrement chargé : importez vos étiquettes une fois qu’il le sera.
+inventory-tags-import-invalid = Ce fichier ne contient pas d’étiquettes d’inventaire exportées par Aurora.
+inventory-tags-import-newer = Ce fichier a été exporté par une version plus récente d’Aurora.
+inventory-tags-file-failed = Le fichier d’étiquettes n’a pas pu être lu ou écrit.
+inventory-tags-loading = Chargement de vos étiquettes…
+inventory-tags-read-only = Vos étiquettes sont visibles mais pas modifiables : leur fichier vient d’une version plus récente d’Aurora, ou ne peut pas être écrit.
+inventory-tags-error-empty = Une partie de l’étiquette est vide.
+inventory-tags-error-character = Une étiquette ne peut pas contenir « { $character } ».
+inventory-tags-error-long = Chaque partie d’une étiquette a { $max } caractères au maximum.
+inventory-tags-error-path-long = Une étiquette a { $max } caractères au maximum, points compris.
+inventory-tags-error-deep = Une étiquette a { $max } niveaux au maximum.
+inventory-tags-error-taken = L’étiquette « { $tag } » existe déjà.
+inventory-tags-error-inside = Une étiquette ne peut pas être déplacée sous elle-même.
+inventory-tags-error-gone = Cette étiquette n’existe plus.
 
 area-search-group = Groupe
 area-search-last-owner = Dernier propriétaire
