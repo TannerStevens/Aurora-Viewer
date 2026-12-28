@@ -1,8 +1,9 @@
 //! `take-trace:` lines of the log: what the viewer sends when it takes
 //! objects, what the simulator then says of the items that arrive, and what an
-//! object of ours says of the item it was rezzed from. One take on the grid
-//! tells whether an arrival names the take it answers
-//! (`docs/TESTING.md`, "Take trace"). Log only: nothing depends on it.
+//! object of ours says of the item it was rezzed from (`docs/TESTING.md`, "Take
+//! trace"). The one take traced on the grid came back under a transaction of
+//! the simulator's own: an arrival does not name the take it answers.
+//! Log only: nothing depends on it.
 
 use super::*;
 use crate::build::{ObjectProps, derez};
@@ -45,10 +46,11 @@ impl TakeTrace {
     }
 
     /// An item of the server update `message` that answers no request of the
-    /// viewer's. `callback` where the message has one.
+    /// viewer's. `callback` where the message has one. `echoes_take` is only
+    /// about the transaction: false does not say that no take brought it.
     pub(super) fn arrived(&self, message: &str, transaction: Uuid, callback: u32, item: Uuid) {
         log::info!(
-            "take-trace: arrived {message} transaction={transaction} callback={callback} item={item} of_a_take={}",
+            "take-trace: arrived {message} transaction={transaction} callback={callback} item={item} echoes_take={}",
             self.knows(transaction)
         );
     }
