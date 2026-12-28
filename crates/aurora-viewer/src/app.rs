@@ -15769,6 +15769,19 @@ impl App {
                     self.send(NetCommand::Build(command));
                 }
             }
+            if crate::world::inventory::demo::takes()
+                && let Some(command) = crate::world::inventory::demo::take_step(&self.world, self.frame_count)
+            {
+                // (a no-copy item leaves the inventory as it is rezzed)
+                let rezzed = match &command {
+                    aurora_net::build::BuildCmd::RezInventory(rez) => Some(rez.item.id),
+                    _ => None,
+                };
+                self.send(NetCommand::Build(command));
+                if let Some(item) = rezzed {
+                    self.world.inventory.consume_item(item);
+                }
+            }
             ui::inventory::tags_demo_frame(
                 &ctx,
                 &self.world.inventory,
@@ -27966,6 +27979,7 @@ impl ApplicationHandler for App {
                         | "aurora-tags-lost"
                         | "aurora-tags-takeback"
                         | "aurora-tags-contents"
+                        | "aurora-tags-take"
                 );
                 if configured_view {
                     // the demo's settings outlive a run: each scenario
@@ -27988,7 +28002,10 @@ impl ApplicationHandler for App {
                     if view.contains("tag-view") || view.contains("tags-grouped") {
                         crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
                     }
-                    if matches!(view.as_str(), "aurora-tags-lost" | "aurora-tags-takeback" | "aurora-tags-contents") {
+                    if matches!(
+                        view.as_str(),
+                        "aurora-tags-lost" | "aurora-tags-takeback" | "aurora-tags-contents" | "aurora-tags-take"
+                    ) {
                         crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
                         crate::world::inventory::demo::seed_lost_tag(&mut self.world.inventory);
                         ui::inventory::tags_demo(&mut self.inventory_ui);

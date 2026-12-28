@@ -10033,6 +10033,13 @@ Viewer's upload window.
   In any mode with tags, a copy and paste of a tagged item gives the copy its
   tags (Preferences, "Copies keep the tags of their original"), and renaming
   a tag to another one offers to merge them.
+- **`AURORA_DEMO_INVENTORY=aurora-tags-take`**: the tagged "No-copy object" is
+  rezzed at frame 600 beside the demo's cube, renamed "No-copy object (2)" and
+  taken at 630. Capture 690: "Restore tags?" names it with "object.no-copy"
+  and "object.prim", the tags of the item it was rezzed from, and the item is
+  back in its folder, still no copy. The log says `take-trace: offered …
+  by=source`. By hand, in this mode: drop a no-copy object with tags on the
+  ground, select it, wait a second, take it.
 - **Take trace** (the grid only, no variable): whether an item that arrives
   names the take it answers. The one take traced so far did not: its item came
   185 ms later, with a new id and another transaction. In `aurora.log`, search

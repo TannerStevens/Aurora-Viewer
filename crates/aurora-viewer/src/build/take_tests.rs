@@ -228,6 +228,52 @@ fn a_take_notes_its_objects_and_no_other_derez_does() {
     }
 }
 
+/// The steps of the demo `aurora-tags-take`: the tagged no-copy object
+/// rezzed, renamed and taken comes back as another item, without copy, and is
+/// offered its tags although its name changed.
+#[test]
+fn an_object_renamed_and_taken_is_offered_its_tags() {
+    use crate::world::inventory::demo;
+    use crate::world::notifications::Data;
+    use aurora_net::NetEvent;
+    let (mut world, mut tool, _) = take_fixture();
+    demo::seed(&mut world.inventory, world.agent_id);
+    demo::seed_tags(&mut world.inventory);
+    demo::seed_lost_tag(&mut world.inventory);
+    world.ask_tags_back = true;
+    let item = Uuid::from_u128(8109);
+    let rights = world.inventory.items[&item].owner_mask;
+    let mut sim = super::demo_sim::DemoSim::default();
+    let mut steps = 0;
+    for frame in 600..=630 {
+        let Some(command) = demo::take_step(&world, frame) else { continue };
+        steps += 1;
+        let taken = tool.taken(&world, &command);
+        world.note_taken(taken, Instant::now());
+        let events = sim.reply(&world, &command);
+        if frame == 600 {
+            world.inventory.consume_item(item);
+        }
+        for event in events {
+            match event {
+                NetEvent::ObjectProperties(props) => tool.on_properties(&world, props, []),
+                event => {
+                    world.apply(event);
+                }
+            }
+        }
+    }
+    assert_eq!(steps, 4);
+    let asked = world.notifications.list.iter().find_map(|n| match n.data {
+        Data::TagsBack { item, lost } => Some((item, lost)),
+        _ => None,
+    });
+    let (new, lost) = asked.expect("a question");
+    assert_eq!(lost, item);
+    let new = &world.inventory.items[&new];
+    assert!(new.name.ends_with("(2)") && new.owner_mask == rights, "{}", new.name);
+}
+
 fn derez_commands(tool: &BuildTool) -> Vec<(Vec<u32>, u8, Uuid)> {
     tool.out
         .iter()

@@ -31,8 +31,10 @@ pub struct DemoSim {
     /// sent back in its ObjectProperties (FolderID) as a simulator does.
     rezzed_from: HashMap<Uuid, Uuid>,
     /// The inventory item each object rezzed from inventory came from,
-    /// sent back in its ObjectProperties (ItemID) as a simulator does.
-    rezzed_item: HashMap<Uuid, Uuid>,
+    /// its id sent back in its ObjectProperties (ItemID) as a simulator does.
+    /// A take gives back an item with its rights and its creator: on the
+    /// grid, a no-copy object taken came back as an item without copy.
+    rezzed_item: HashMap<Uuid, aurora_net::inventory::InvItem>,
     /// The object each object rezzed from an object's contents came from,
     /// sent back in its ObjectProperties (FromTaskID).
     rezzed_from_task: HashMap<Uuid, Uuid>,
@@ -211,7 +213,7 @@ impl DemoSim {
     }
     fn props_of(&mut self, world: &World, id: Uuid) -> &mut ObjectProps {
         let folder_id = self.rezzed_from.get(&id).copied().unwrap_or_default();
-        let item_id = self.rezzed_item.get(&id).copied().unwrap_or_default();
+        let item_id = self.rezzed_item.get(&id).map_or(Uuid::nil(), |item| item.id);
         let from_task_id = self.rezzed_from_task.get(&id).copied().unwrap_or_default();
         let group = self.rezzed_groups.get(&id).copied();
         let created = self.created.contains(&id);
@@ -413,6 +415,13 @@ impl DemoSim {
                 || *destination == aurora_net::build::derez::ACQUIRE_TO_AGENT_INVENTORY =>
             {
                 let ids = Self::uuids(world, *handle, local_ids);
+                // (of several objects, the rights are not worked out)
+                let from = match ids.as_slice() {
+                    [id] => self.rezzed_item.get(id),
+                    _ => None,
+                };
+                let creator = from.map_or(Uuid::nil(), |item| item.creator);
+                let (base_mask, owner_mask) = from.map_or((PERM_ALL, PERM_ALL), |item| (item.base_mask, item.owner_mask));
                 let items = ids
                     .first()
                     .map(|id| aurora_net::inventory::InvItem {
@@ -426,9 +435,10 @@ impl DemoSim {
                         } else {
                             0
                         },
+                        creator,
                         owner: world.agent_id,
-                        base_mask: PERM_ALL,
-                        owner_mask: PERM_ALL,
+                        base_mask,
+                        owner_mask,
                         ..Default::default()
                     })
                     .into_iter()
@@ -767,7 +777,7 @@ impl DemoSim {
                 let object = crate::demo::inventory_rez(rez);
                 if rez.from_task.is_nil() {
                     self.rezzed_from.insert(object.full_id, rez.item.parent);
-                    self.rezzed_item.insert(object.full_id, rez.item.id);
+                    self.rezzed_item.insert(object.full_id, rez.item.clone());
                 } else {
                     self.rezzed_from_task.insert(object.full_id, rez.from_task);
                 }
