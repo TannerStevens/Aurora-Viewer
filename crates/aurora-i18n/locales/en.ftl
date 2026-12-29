@@ -18559,8 +18559,9 @@ agent-link-line-text = From a search for:
 agent-link-line-type = Type:
 agent-link-line-right = You can:
 agent-link-line-worn = Worn:
-agent-link-line-newer = Days old, at most:
-agent-link-line-older = Days old, at least:
+agent-link-line-acquired-since = Acquired since:
+agent-link-line-acquired-before = Acquired before:
+agent-link-line-search-found = Found by a search:
 agent-link-line-links = Links:
 agent-link-line-trash = Trash:
 agent-link-line-library = Library:
@@ -18599,19 +18600,44 @@ agent-link-do-move-items = { $count ->
     [one] Move { $count } item to { $place }
    *[other] Move { $count } items to { $place }
     }
-agent-link-do-move-items-new = { $count ->
-    [one] Move { $count } item to a new folder
-   *[other] Move { $count } items to a new folder
+agent-link-do-move-items-new-named = { $count ->
+    [one] Move { $count } item to a new folder { $name }
+   *[other] Move { $count } items to a new folder { $name }
     }
 agent-link-do-move-folders = { $count ->
     [one] Move { $count } folder to { $place }
    *[other] Move { $count } folders to { $place }
     }
-agent-link-do-move-folders-new = { $count ->
-    [one] Move { $count } folder to a new folder
-   *[other] Move { $count } folders to a new folder
+agent-link-do-move-folders-new-named = { $count ->
+    [one] Move { $count } folder to a new folder { $name }
+   *[other] Move { $count } folders to a new folder { $name }
     }
 agent-link-do-create-folder = Make a new folder in { $place }
+agent-link-organize-items = { $count ->
+    [one] { $count } item
+   *[other] { $count } items
+    }
+agent-link-organize-folders = { $count ->
+    [one] { $count } folder
+   *[other] { $count } folders
+    }
+agent-link-organize-both = { $folders } and { $items }
+agent-link-do-organize-into-new = { $count ->
+    [one] Reorganize: { $things } into { $count } new folder
+   *[other] Reorganize: { $things } into { $count } new folders
+    }
+agent-link-do-organize-with-new = { $count ->
+    [one] Reorganize: { $things }, with { $count } new folder
+   *[other] Reorganize: { $things }, with { $count } new folders
+    }
+agent-link-do-organize-into = { $count ->
+    [one] Reorganize: { $things } into { $count } folder
+   *[other] Reorganize: { $things } into { $count } folders
+    }
+agent-link-do-make-folders = { $count ->
+    [one] Make { $count } new folder
+   *[other] Make { $count } new folders
+    }
 agent-link-do-wear = { $count ->
     [one] Put on { $count } item
    *[other] Put on { $count } items
@@ -18635,6 +18661,7 @@ agent-link-diff-more-places = { $count ->
     [one] and { $count } more place
    *[other] and { $count } more places
     }
+agent-link-diff-from-folder = From { $place }
 agent-link-diff-from-folders = { $count ->
     [one] From { $count } folder
    *[other] From { $count } folders

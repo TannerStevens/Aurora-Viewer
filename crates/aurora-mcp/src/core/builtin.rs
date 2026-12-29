@@ -48,6 +48,7 @@ impl Builtin {
             flags: Flags::NONE,
             requires: &[],
             accepts: &[],
+            each: None,
         };
         match self {
             Builtin::Status => read(

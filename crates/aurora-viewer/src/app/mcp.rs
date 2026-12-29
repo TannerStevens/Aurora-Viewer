@@ -89,7 +89,7 @@ enum Demo {
     Logs { auto: bool },
     /// Many small moves, for the switch that lets them run without asking.
     Small { auto: bool },
-    /// It puts six product folders away in a new subtree: three requests.
+    /// It puts six product folders away in a new subtree, in one request.
     Organizes { auto: bool },
     /// It gathers a creator's oldest objects, close to the thousand a request
     /// may move, from hundreds of folders.
@@ -469,10 +469,10 @@ impl App {
     }
 
     /// The user's clicks, in the runs nobody looks at: the first request is
-    /// approved after a while on screen; then, for `move-auto`, Undo. For
-    /// `wear-auto`, both requests are approved, then the last one is undone;
-    /// for `look-auto`, `log-auto`, `organize-auto` and `bulk-auto`, all are
-    /// approved.
+    /// approved after a while on screen; then, for `move-auto` and
+    /// `organize-auto`, Undo. For `wear-auto`, both requests are approved, then
+    /// the last one is undone; for `look-auto`, `log-auto` and `bulk-auto`, all
+    /// are approved.
     fn demo_agent_link_clicks(&mut self, mode: Demo) {
         if let Demo::Wears { auto: true }
         | Demo::Looks { auto: true }
@@ -483,7 +483,10 @@ impl App {
             if self.frame_count >= 900 && self.frame_count % 600 == 300 {
                 if let Some(job) = self.mcp.prompt().map(|(job, _)| job) {
                     self.agent_link_action(Action::Answer(job, true));
-                } else if self.frame_count == 3300 && matches!(mode, Demo::Wears { .. }) {
+                } else if matches!(
+                    (mode, self.frame_count),
+                    (Demo::Wears { .. }, 3300) | (Demo::Organizes { .. }, 2100)
+                ) {
                     self.agent_link_action(Action::Undo);
                 }
             }
@@ -586,11 +589,10 @@ fn script(mode: Demo) -> Script {
         Demo::Organizes { .. } => Box::new(move |last| {
             step += 1;
             let result = &last["result"];
-            let put_away = |year: &str, backlog: &Value| {
+            let put_away = |year: &str| {
                 let of_year = |row: &&Value| row["name"]["untrusted"].as_str().is_some_and(|name| name.contains(year));
                 let some: Vec<Value> = ids.iter().filter(of_year).map(|row| id(&row["id"], "folder")).collect();
-                let to = json!({ "kind": "folder", "ids": some, "new_folder_in": backlog, "new_folder_name": year });
-                ("inventory_move", to)
+                json!({ "kind": "folder", "ids": some, "to": year })
             };
             Some(match step {
                 // the notecard says which folder is the shelf
@@ -603,20 +605,26 @@ fn script(mode: Demo) -> Script {
                     ids = result["folders"].as_array().cloned().unwrap_or_default();
                     ("inventory_folder", json!({ "limit": 1 }))
                 }
-                4 => (
-                    "inventory_create_folder",
-                    json!({ "in": id(&result["id"], "folder"), "name": "Backlog" }),
-                ),
+                4 => {
+                    let new = |name: &str, within: Value| json!({ "key": name, "name": name, "in": within });
+                    let plan = json!({
+                        "new_folders": [
+                            new("Backlog", id(&result["id"], "folder")),
+                            new("2023", json!("Backlog")),
+                            new("2024", json!("Backlog")),
+                        ],
+                        "moves": [put_away("2023"), put_away("2024")],
+                    });
+                    ("inventory_organize", plan)
+                }
                 5 => {
-                    folder = id(&result["result"]["folder"], "folder");
-                    if folder.is_null() {
+                    let backlog = id(&result["result"]["new_folders"][0], "folder");
+                    if backlog.is_null() {
                         // declined
                         return None;
                     }
-                    put_away("2023", &folder)
+                    ("inventory_folder", json!({ "folder": backlog }))
                 }
-                6 => put_away("2024", &folder),
-                7 => ("inventory_folder", json!({ "folder": folder })),
                 _ => return None,
             })
         }),

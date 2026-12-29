@@ -24,7 +24,7 @@ use crate::job::{self, JobId, JobSpec, Pause, Running, Sends, State, Step, Tick,
 use crate::land::{CellMask, Coverage, LandFacts, LandGrant, Place, Region, Target, Wanted};
 use crate::output::{Output, Picture, Resolver};
 use crate::policy::{self, AreaState, Attended, Facts, Verdict};
-use crate::result_set::{Condition, Found, MAX_LISTED, once_each};
+use crate::result_set::{Condition, ConditionValue, Found, MAX_LISTED, once_each};
 use crate::session::{Choice, Session};
 use crate::spec::{EntityKind, Flag, SpecError, ToolSpec};
 use crate::{Now, Refusal};
@@ -70,7 +70,7 @@ pub struct Selection {
 pub struct ApprovedCall {
     tool: &'static str,
     arguments: Value,
-    selection: Option<Selection>,
+    selections: Vec<Selection>,
     land: Option<LandGrant>,
     area: Option<BuildArea>,
     friends_and_places: bool,
@@ -84,8 +84,15 @@ impl ApprovedCall {
     pub fn arguments(&self) -> &Value {
         &self.arguments
     }
+    /// The things the call names; those of its first entry, for a tool that
+    /// reads a list.
     pub fn selection(&self) -> Option<&Selection> {
-        self.selection.as_ref()
+        self.selections.first()
+    }
+    /// The things each entry names, in the order of the list
+    /// ([`ToolSpec::each`]).
+    pub fn selections(&self) -> &[Selection] {
+        &self.selections
     }
     /// Where the call may look or act, for a tool that needs the land.
     pub fn land(&self) -> Option<&LandGrant> {
@@ -613,12 +620,12 @@ impl Core {
         ToolSpec::check_shape(&self.schema(&spec, builtin), &arguments)?;
         self.check_grid(&spec, 1, now)?;
         let session = self.session.as_mut().ok_or(Refusal::NoSession)?;
-        let selection = select(&spec, &arguments, session, now)?;
+        let selections = select(&spec, &arguments, session, now)?;
         let need = need(&spec, &arguments, verdict.area.as_ref(), host)?;
         let call = ApprovedCall {
             tool: spec.name,
             arguments,
-            selection,
+            selections,
             land: None,
             area: verdict.area,
             friends_and_places: session.grants.friends_and_places(),
@@ -824,13 +831,13 @@ impl Core {
         }
         let actions = proposal.grid_actions;
         let (ask, carried) = (proposal.ask, proposal.carried);
-        let selected = ready.call.selection.as_ref();
+        let named = named(&ready.call.selections);
         let prompt = Prompt::new(
             ready.spec.name,
             kind,
             ready.spec.flags.has(Flag::Irreversible),
             proposal,
-            selected.map(|s| (&s.ids, s.query.as_deref().unwrap_or_default())),
+            named.as_ref().map(|(ids, query)| (ids, &query[..])),
             &ready.call.arguments,
         );
         let (tool, count) = (ready.spec.name, prompt.count);
@@ -874,9 +881,9 @@ impl Core {
         }
         let named = proposal.changed();
         // (a tool that is given nothing may still make something)
-        if let Some(things) = named.filter(|things| ready.call.selection.is_some() || !things.is_empty()) {
+        if let Some(things) = named.filter(|things| !ready.call.selections.is_empty() || !things.is_empty()) {
             // what will change is some of what the call gave, or nothing
-            let given: HashSet<Uuid> = ready.call.selection.iter().flat_map(|s| s.ids.iter().copied()).collect();
+            let given: HashSet<Uuid> = ready.call.selections.iter().flat_map(|s| s.ids.iter().copied()).collect();
             if things.is_empty() || !things.iter().all(|id| given.contains(id)) {
                 return Err(Refusal::NothingToChange);
             }
@@ -1089,7 +1096,7 @@ impl Core {
             call: ApprovedCall {
                 tool: spec.name,
                 arguments: json!({}),
-                selection: None,
+                selections: Vec::new(),
                 land: None,
                 area: None,
                 friends_and_places: false,
@@ -1330,12 +1337,59 @@ fn note_land(body: &mut Value, call: &ApprovedCall) {
     }
 }
 
-/// The ids a call works on: those it lists, or a set of this session.
-fn select(spec: &ToolSpec, arguments: &Value, session: &mut Session, now: Now) -> Result<Option<Selection>, Refusal> {
-    const IDS: Refusal = Refusal::BadArguments("`ids` must be a list of ids.");
-    if spec.accepts.is_empty() {
-        return Ok(None);
+/// All that a call names, each thing once, and the searches it comes from. In
+/// a call of several entries, each search says how many things it found: it is
+/// not where all of them come from.
+fn named(selections: &[Selection]) -> Option<(Arc<[Uuid]>, Vec<Condition>)> {
+    let query = |selection: &Selection| selection.query.iter().flat_map(|query| query.iter().cloned()).collect();
+    if let [only] = selections {
+        return Some((only.ids.clone(), query(only)));
     }
+    let mut searches: Vec<&Selection> = Vec::new();
+    for selection in selections.iter().filter(|selection| selection.query.is_some()) {
+        // (a set given twice is the same list)
+        if !searches.iter().any(|known| Arc::ptr_eq(&known.ids, &selection.ids)) {
+            searches.push(selection);
+        }
+    }
+    let mut conditions = Vec::new();
+    for search in searches {
+        conditions.push(Condition {
+            field: "search_found",
+            value: ConditionValue::Number(search.ids.len() as i64),
+        });
+        conditions.extend(query(search));
+    }
+    let ids = selections.iter().flat_map(|selection| selection.ids.iter().copied()).collect();
+    (!selections.is_empty()).then(|| (once_each(ids).into(), conditions))
+}
+
+/// The ids a call works on: once, or for each entry of its list.
+fn select(spec: &ToolSpec, arguments: &Value, session: &mut Session, now: Now) -> Result<Vec<Selection>, Refusal> {
+    if spec.accepts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(list) = spec.each else {
+        return Ok(vec![select_one(spec, arguments, session, now)?]);
+    };
+    let entries = match arguments.get(list) {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(entries)) => entries,
+        Some(_) => return Err(Refusal::BadArguments("What to act on must be a list of entries.")),
+    };
+    let schema = &spec.full_schema()["properties"][list]["items"];
+    let entry = |entry| {
+        ToolSpec::check_shape(schema, entry).map_err(|_| {
+            Refusal::BadArguments("An entry of the list is not an object, lacks a required argument, or has one that is not in the schema.")
+        })?;
+        select_one(spec, entry, session, now)
+    };
+    entries.iter().map(entry).collect()
+}
+
+/// Those listed in `arguments`, or a set of this session.
+fn select_one(spec: &ToolSpec, arguments: &Value, session: &mut Session, now: Now) -> Result<Selection, Refusal> {
+    const IDS: Refusal = Refusal::BadArguments("`ids` must be a list of ids.");
     let selection = match (arguments.get("ids"), arguments.get("set")) {
         (Some(ids), None) => {
             let list = ids.as_array().ok_or(IDS)?;
@@ -1373,7 +1427,7 @@ fn select(spec: &ToolSpec, arguments: &Value, session: &mut Session, now: Now) -
     if selection.ids.is_empty() {
         return Err(Refusal::BadArguments("There is nothing to act on."));
     }
-    Ok(Some(selection))
+    Ok(selection)
 }
 
 /// The land a call needs. A tool that needs the build area needs all of it,

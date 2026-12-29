@@ -362,9 +362,24 @@ fn accepted(button: &egui::Response, settled: bool) -> bool {
 }
 
 fn heading(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &str) {
+    heading_quoting(ui, p, icon, text, "");
+}
+
+/// [`heading`], where `theirs`, the assistant's words in it, are drawn as
+/// they are everywhere.
+fn heading_quoting(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &str, theirs: &str) {
+    let at = text.rfind(theirs).filter(|_| !theirs.is_empty()).unwrap_or(text.len());
+    let (before, rest) = text.split_at(at);
+    let (theirs, after) = rest.split_at(theirs.len().min(rest.len()));
+    let mut job = egui::text::LayoutJob::default();
+    let ours = |text| RichText::new(text).size(14.0).strong().color(p.ink);
+    let quoted = RichText::new(theirs).size(14.0).italics().color(p.amber);
+    for part in [ours(before), quoted, ours(after)] {
+        part.append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Center);
+    }
     ui.horizontal(|ui| {
         widgets::glyph(ui, icon, p.violet_light, 18.0);
-        ui.add(egui::Label::new(RichText::new(text).size(14.0).strong().color(p.ink)).wrap());
+        ui.add(egui::Label::new(job).wrap());
     });
 }
 
@@ -486,7 +501,8 @@ fn request(
         let count = tr!("agent-link-look-count", count = prompt.count as i64);
         ui.add(egui::Label::new(RichText::new(count).strong().color(p.ink)).wrap());
     } else {
-        heading(ui, p, "help-circle-filled", &title(prompt, view.names));
+        let (text, theirs) = title(prompt, view.names);
+        heading_quoting(ui, p, "help-circle-filled", &text, &theirs);
     }
     if let Some(given) = prompt.given.filter(|given| *given != prompt.count) {
         note(ui, p, &tr!("agent-link-change-given", count = given as i64));
@@ -567,8 +583,8 @@ fn another(ui: &mut egui::Ui, p: &Palette, left: f32) {
 }
 
 /// What a request would do, and to how many things: each action in words of
-/// its own.
-fn title(prompt: &Prompt, names: &dyn Fn(Uuid) -> String) -> String {
+/// its own. Then the name in it that the assistant chose, as quoted there.
+fn title(prompt: &Prompt, names: &dyn Fn(Uuid) -> String) -> (String, String) {
     let count = prompt.count as i64;
     // where the things named go: one folder, for all of them
     let to = prompt.diff.iter().find(|delta| !delta.along).map(|delta| &delta.to);
@@ -576,11 +592,16 @@ fn title(prompt: &Prompt, names: &dyn Fn(Uuid) -> String) -> String {
         Some(Place::Folder(id)) => Some(own_name(*id, names)),
         _ => None,
     };
-    match (prompt.action, folder) {
+    let new = match to {
+        Some(Place::NewFolder { name, .. }) => quoted(name),
+        _ => String::new(),
+    };
+    let text = match (prompt.action, folder) {
         ("move_items", Some(place)) => tr!("agent-link-do-move-items", count = count, place = place),
-        ("move_items", None) => tr!("agent-link-do-move-items-new", count = count),
+        ("move_items", None) => tr!("agent-link-do-move-items-new-named", count = count, name = new.as_str()),
         ("move_folders", Some(place)) => tr!("agent-link-do-move-folders", count = count, place = place),
-        ("move_folders", None) => tr!("agent-link-do-move-folders-new", count = count),
+        ("move_folders", None) => tr!("agent-link-do-move-folders-new-named", count = count, name = new.as_str()),
+        ("organize", _) => return (organize_title(prompt), String::new()),
         ("create_folder", Some(place)) => tr!("agent-link-do-create-folder", place = place),
         ("wear", _) => tr!("agent-link-do-wear", count = count),
         ("wear_replacing", _) => tr!("agent-link-do-wear-replacing", count = count),
@@ -588,7 +609,48 @@ fn title(prompt: &Prompt, names: &dyn Fn(Uuid) -> String) -> String {
         ("undo", _) => tr!("agent-link-do-undo", count = count),
         // of a group of tools another part of the viewer added
         _ => tr!("agent-link-change-things", count = count),
+    };
+    (text, new)
+}
+
+/// The title of a whole plan: how many of each kind, and into how many
+/// folders, those that only hold the others included.
+fn organize_title(prompt: &Prompt) -> String {
+    let named = || prompt.diff.iter().filter(|delta| !delta.along);
+    let is_new = |place: &Place| matches!(place, Place::NewFolder { .. });
+    let new = prompt.places.iter().filter(|at| is_new(&at.place)).count() as i64;
+    let folders = named().filter(|delta| delta.holds.is_some()).count();
+    let items = named().count() - folders;
+    let folders_text = tr!("agent-link-organize-folders", count = folders as i64);
+    let items_text = tr!("agent-link-organize-items", count = items as i64);
+    let things = match (folders, items) {
+        (0, 0) => return tr!("agent-link-do-make-folders", count = new),
+        (0, _) => items_text,
+        (_, 0) => folders_text,
+        _ => tr!("agent-link-organize-both", folders = folders_text, items = items_text),
+    };
+    if new == 0 {
+        let into = prompt.places.iter().filter(|at| !at.arrives.is_empty()).count() as i64;
+        tr!("agent-link-do-organize-into", things = things, count = into)
+    } else if named().all(|delta| is_new(&delta.to)) {
+        tr!("agent-link-do-organize-into-new", things = things, count = new)
+    } else {
+        tr!("agent-link-do-organize-with-new", things = things, count = new)
     }
+}
+
+/// The name of a folder to make, between quotes.
+fn quoted(name: &Shown) -> String {
+    match name {
+        Shown::Name(name) | Shown::FromAssistant { quoted: name, .. } => tr!("agent-link-quoted", text = name.clone()),
+        Shown::Label(_) | Shown::Number(_) | Shown::Day(_) => String::new(),
+    }
+}
+
+/// The day of a moment, as the inventory dates things: in UTC.
+fn day(time: i64) -> String {
+    let (year, month, day) = aurora_net::profile::civil_from_days(time.div_euclid(86_400));
+    crate::ui::land::day_month(Some(year), month as usize, i64::from(day))
 }
 
 /// The name of one of the user's own things, as it is now.
@@ -623,8 +685,9 @@ fn label_of(label: &'static str) -> &'static str {
         "type" => tr!("agent-link-line-type"),
         "right" => tr!("agent-link-line-right"),
         "worn" => tr!("agent-link-line-worn"),
-        "newer_than_days" => tr!("agent-link-line-newer"),
-        "older_than_days" => tr!("agent-link-line-older"),
+        "acquired_after" => tr!("agent-link-line-acquired-since"),
+        "acquired_before" => tr!("agent-link-line-acquired-before"),
+        "search_found" => tr!("agent-link-line-search-found"),
         "links" => tr!("agent-link-line-links"),
         "trash" => tr!("agent-link-line-trash"),
         "library" => tr!("agent-link-line-library"),
@@ -716,6 +779,9 @@ fn value(ui: &mut egui::Ui, p: &Palette, value: &Shown) {
         }
         Shown::Number(n) => {
             ui.label(RichText::new(n.to_string()).color(p.ink));
+        }
+        Shown::Day(time) => {
+            ui.label(RichText::new(day(*time)).color(p.ink));
         }
         Shown::Name(name) => {
             ui.label(RichText::new(name).color(p.ink));

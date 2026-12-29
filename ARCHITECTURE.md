@@ -3494,7 +3494,8 @@ for each part of the viewer that gives tools; `mcp/inventory.rs`: the first
 one, which searches with the inventory window's own `ui::inventory::smart`;
 `mcp/inventory/edit.rs`: moving things and making folders, judged by the
 window's own rules when planned and again when sent, with its own record for
-Undo; `mcp/outfit.rs`: what is worn and the attachment points, putting on and
+Undo; `mcp/inventory/edit/plan.rs`: what a call asks for, checked and turned
+into one plan (new folders, then moves) and its request; `mcp/outfit.rs`: what is worn and the attachment points, putting on and
 taking off, with its own record for Undo (`world/dressing.rs` works out what a
 change takes off or moves); `mcp/look.rs`: pictures of the user's own avatar,
 asked every time, an order that `app/agent_look.rs` draws (one frame in a view

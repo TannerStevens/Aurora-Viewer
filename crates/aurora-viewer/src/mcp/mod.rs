@@ -217,7 +217,9 @@ impl Providers {
 pub fn place_name(world: &World, place: &Spot) -> String {
     match place {
         Spot::Nowhere => String::new(),
-        Spot::Folder(folder) | Spot::NewFolder { within: folder, .. } => inventory::edit::path(&world.inventory, *folder),
+        Spot::Folder(folder) => inventory::edit::path(&world.inventory, *folder),
+        // (a new one is drawn with its name: this is where it will be)
+        Spot::NewFolder { within, .. } => place_name(world, within),
         Spot::Worn(Worn::Point(point)) => outfit::place_name(world, *point).to_owned(),
         Spot::Worn(Worn::Layer(kind)) => {
             let kinds = crate::world::appearance::wearables();

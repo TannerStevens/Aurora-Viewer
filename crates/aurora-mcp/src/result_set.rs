@@ -30,6 +30,8 @@ pub struct Condition {
 pub enum ConditionValue {
     Label(&'static str),
     Number(i64),
+    /// A moment, in seconds since 1970, UTC: the user reads the day.
+    Day(i64),
     /// Words the assistant chose. A request to the user says that there are
     /// some, never what they are (`approval`).
     Words(String),

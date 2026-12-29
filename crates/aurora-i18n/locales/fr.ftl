@@ -18574,8 +18574,9 @@ agent-link-line-text = D’une recherche de :
 agent-link-line-type = Type :
 agent-link-line-right = Vous pouvez :
 agent-link-line-worn = Porté :
-agent-link-line-newer = Âge maximal, en jours :
-agent-link-line-older = Âge minimal, en jours :
+agent-link-line-acquired-since = Acquis depuis le :
+agent-link-line-acquired-before = Acquis avant le :
+agent-link-line-search-found = Trouvés par une recherche :
 agent-link-line-links = Liens :
 agent-link-line-trash = Corbeille :
 agent-link-line-library = Bibliothèque :
@@ -18614,19 +18615,44 @@ agent-link-do-move-items = { $count ->
     [one] Déplacer { $count } objet vers { $place }
    *[other] Déplacer { $count } objets vers { $place }
     }
-agent-link-do-move-items-new = { $count ->
-    [one] Déplacer { $count } objet vers un nouveau dossier
-   *[other] Déplacer { $count } objets vers un nouveau dossier
+agent-link-do-move-items-new-named = { $count ->
+    [one] Déplacer { $count } objet vers un nouveau dossier { $name }
+   *[other] Déplacer { $count } objets vers un nouveau dossier { $name }
     }
 agent-link-do-move-folders = { $count ->
     [one] Déplacer { $count } dossier vers { $place }
    *[other] Déplacer { $count } dossiers vers { $place }
     }
-agent-link-do-move-folders-new = { $count ->
-    [one] Déplacer { $count } dossier vers un nouveau dossier
-   *[other] Déplacer { $count } dossiers vers un nouveau dossier
+agent-link-do-move-folders-new-named = { $count ->
+    [one] Déplacer { $count } dossier vers un nouveau dossier { $name }
+   *[other] Déplacer { $count } dossiers vers un nouveau dossier { $name }
     }
 agent-link-do-create-folder = Créer un nouveau dossier dans { $place }
+agent-link-organize-items = { $count ->
+    [one] { $count } objet
+   *[other] { $count } objets
+    }
+agent-link-organize-folders = { $count ->
+    [one] { $count } dossier
+   *[other] { $count } dossiers
+    }
+agent-link-organize-both = { $folders } et { $items }
+agent-link-do-organize-into-new = { $count ->
+    [one] Réorganiser : { $things } dans { $count } nouveau dossier
+   *[other] Réorganiser : { $things } dans { $count } nouveaux dossiers
+    }
+agent-link-do-organize-with-new = { $count ->
+    [one] Réorganiser : { $things }, avec { $count } nouveau dossier
+   *[other] Réorganiser : { $things }, avec { $count } nouveaux dossiers
+    }
+agent-link-do-organize-into = { $count ->
+    [one] Réorganiser : { $things } dans { $count } dossier
+   *[other] Réorganiser : { $things } dans { $count } dossiers
+    }
+agent-link-do-make-folders = { $count ->
+    [one] Créer { $count } nouveau dossier
+   *[other] Créer { $count } nouveaux dossiers
+    }
 agent-link-do-wear = { $count ->
     [one] Porter { $count } objet
    *[other] Porter { $count } objets
@@ -18653,6 +18679,7 @@ agent-link-diff-more-places = { $count ->
     [one] et { $count } autre emplacement
    *[other] et { $count } autres emplacements
     }
+agent-link-diff-from-folder = Depuis { $place }
 agent-link-diff-from-folders = { $count ->
     [one] Depuis { $count } dossier
    *[other] Depuis { $count } dossiers

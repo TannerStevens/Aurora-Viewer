@@ -83,6 +83,7 @@ experience put on for a while are listed apart. `incomplete` means the outfit is
         flags: Flags::NONE,
         requires: &[],
         accepts: &[],
+        each: None,
     },
     ToolSpec {
         name: "attach_points",
@@ -93,6 +94,7 @@ worn on it now.",
         flags: Flags::NONE,
         requires: &[],
         accepts: &[],
+        each: None,
     },
     ToolSpec {
         name: "outfit_wear",
@@ -106,6 +108,7 @@ shown all that comes off or moves. Others see the result. It can be undone with 
         flags: Flags::of(&[Flag::ReachesGrid, Flag::ChangesOwnAvatar]),
         requires: &[],
         accepts: &[EntityKind::Item],
+        each: None,
     },
     ToolSpec {
         name: "outfit_take_off",
@@ -117,6 +120,7 @@ undo_last_batch.",
         flags: Flags::of(&[Flag::ReachesGrid, Flag::ChangesOwnAvatar]),
         requires: &[],
         accepts: &[EntityKind::Item],
+        each: None,
     },
 ];
 

@@ -1,5 +1,6 @@
 //! The changes an assistant can ask for in the user's own inventory: things
-//! moved to another folder, a folder made; and putting them back.
+//! moved to other folders, folders made; and putting them back. What a call asks
+//! for is read and checked in [`plan`].
 //!
 //! The rules are the inventory window's (`world::inventory::actions`), then
 //! stricter: nothing goes into, out of or stays under a folder the viewer or
@@ -11,29 +12,25 @@
 //! undoes what the user did last, never what an assistant did. The log keeps
 //! it too, thing by thing ([`Did`]), for the assistant to read back.
 
-use super::{id, personal};
+use super::personal;
 use crate::mcp::{AgentCmd, Context};
 use crate::world::inventory::actions as rules;
 use crate::world::inventory::{FetchState, Inventory};
-use aurora_mcp::approval::{Line, Proposal, QUOTE, Shown};
+use aurora_mcp::approval::{Proposal, QUOTE};
 use aurora_mcp::budget::CHUNK;
-use aurora_mcp::diff::{Delta, Holds, Place, Thing};
 use aurora_mcp::history::Described;
 use aurora_mcp::job::{JobId, JobSpec, Step, Tick, Undoable};
 use aurora_mcp::output::Output;
 use aurora_mcp::spec::{EntityKind, Flag, Flags, Scope};
 use aurora_mcp::{Applied, ApprovedCall, Refusal, ToolSpec};
 use aurora_net::inventory::operations::Mutation;
+use plan::{MAX_FOLDERS, NewFolder, Plan, Spot, Tells};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-/// The things one plan moves.
-const MAX_THINGS: usize = 1000;
-/// The things looked at for one plan: what is left out counts.
-const MAX_GIVEN: usize = 5000;
 /// The time a job may run, its waits for the user left out.
 const TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Without an answer of the server after this long, a job gives up.
@@ -57,6 +54,20 @@ and counted. At most 1000 at once. The user approves it; what it did can be undo
         flags: Flags::of(&[Flag::ReachesGrid]),
         requires: &[],
         accepts: &[EntityKind::Item, EntityKind::Folder],
+        each: None,
+    },
+    ToolSpec {
+        name: "inventory_organize",
+        description: "Reorganize the user's own inventory in one request: make up to 100 new folders, one inside another \
+if need be, and move up to 1000 items and folders, each to its own place among them or among the existing folders. A \
+folder takes along all it holds. Prefer it to several calls of inventory_move: the user approves the whole plan once, \
+and undo_last_batch puts all of it back. What is already there or may not be moved is left out and counted.",
+        schema: organize_schema,
+        scope: Scope::INVENTORY,
+        flags: Flags::of(&[Flag::ReachesGrid]),
+        requires: &[],
+        accepts: &[EntityKind::Item, EntityKind::Folder],
+        each: Some("moves"),
     },
     ToolSpec {
         name: "inventory_create_folder",
@@ -67,6 +78,7 @@ into a new folder, use inventory_move alone.",
         flags: Flags::of(&[Flag::ReachesGrid]),
         requires: &[],
         accepts: &[],
+        each: None,
     },
 ];
 
@@ -87,6 +99,28 @@ fn create_schema() -> Value {
         "in": { "type": "string", "format": "uuid", "description": "The folder to make it in." },
         "name": name_schema(),
     }, "required": ["in", "name"] })
+}
+
+fn organize_schema() -> Value {
+    let place = |what: &str| json!({ "type": "string", "maxLength": QUOTE, "description": what });
+    json!({ "type": "object", "properties": {
+        "new_folders": { "type": "array", "maxItems": MAX_FOLDERS, "description": "The folders to make.", "items": {
+            "type": "object",
+            "properties": {
+                "key": { "type": "string", "minLength": 1, "maxLength": QUOTE,
+                    "description": "A word of your own that names it in this call only, for `in` and `to`." },
+                "name": name_schema(),
+                "in": place("Where to make it: the id of an existing folder, or the `key` of another new one."),
+            },
+            "required": ["key", "name", "in"],
+            "additionalProperties": false,
+        } },
+        "moves": { "type": "array", "description": "What goes where. Name each item or folder once.", "items": {
+            "type": "object",
+            "properties": { "to": place("The id of an existing folder, or the `key` of a new one.") },
+            "required": ["to"],
+        } },
+    } })
 }
 
 /// One change sent to the server: all an assistant can cause.
@@ -201,13 +235,6 @@ impl Left {
     ];
 }
 
-/// Where a plan puts things.
-#[derive(Debug, Clone, PartialEq)]
-enum Destination {
-    Folder(Uuid),
-    New { parent: Uuid, name: String },
-}
-
 /// What decides of one thing.
 struct Judge<'a> {
     inv: &'a Inventory,
@@ -218,8 +245,9 @@ struct Judge<'a> {
 }
 
 impl Judge<'_> {
-    /// Gives the folder it is in.
-    fn thing(&self, id: Uuid, to: &Destination) -> Result<Uuid, Left> {
+    /// Gives the folder it is in. `near`: the folder that is there, in which
+    /// `to` is or will be.
+    fn thing(&self, id: Uuid, to: Spot, near: Uuid) -> Result<Uuid, Left> {
         let inv = self.inv;
         let from = rules::parent(inv, id).ok_or(Left::Unknown)?;
         if inv.folders.contains_key(&id) != (self.kind == EntityKind::Folder) {
@@ -232,84 +260,13 @@ impl Judge<'_> {
         if closed(inv, id) || !rules::relocatable(inv, id, self.protected) || inv.listing_holds.active.contains(&id) {
             return Err(Left::Protected);
         }
-        let near = match to {
-            Destination::Folder(to) if from == *to => return Err(Left::There),
-            Destination::Folder(to) => *to,
-            Destination::New { parent, .. } => *parent,
-        };
+        if to == Spot::Folder(from) {
+            return Err(Left::There);
+        }
         if self.kind == EntityKind::Folder && rules::under(inv, near, id) {
             return Err(Left::Inside);
         }
         Ok(from)
-    }
-}
-
-/// A folder's name from the assistant, exactly as the server will keep it:
-/// what the user approves is what they get.
-fn new_name(inv: &Inventory, parent: Uuid, given: &str) -> Result<String, Refusal> {
-    let bad = Err(Refusal::BadArguments(
-        "The name of a folder is 1 to 40 plain ASCII characters, without \"|\", and does not start with \"#\".",
-    ));
-    let name = given.trim();
-    if name.chars().count() > QUOTE || name.starts_with('#') {
-        return bad;
-    }
-    match rules::clean_name(name) {
-        Ok(clean) if clean == name && crate::text_validation::generated_name(name, 63) == name => {}
-        _ => return bad,
-    }
-    // (an assistant that tries again makes no second one)
-    let same = |id: &Uuid| inv.folders.get(id).is_some_and(|f| f.info.name.eq_ignore_ascii_case(name));
-    if inv.folders.get(&parent).is_some_and(|f| f.children.iter().any(same)) {
-        return Err(Refusal::Tool("There is a folder of that name there already: give its id as `to`."));
-    }
-    Ok(name.to_owned())
-}
-
-fn text<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
-    args.get(name).and_then(Value::as_str)
-}
-
-impl Destination {
-    fn read(inv: &Inventory, args: &Value) -> Result<Destination, Refusal> {
-        const ONE: Refusal = Refusal::BadArguments("Give either `to`, or `new_folder_in` with `new_folder_name`.");
-        let given = (id(args, "to")?, id(args, "new_folder_in")?, text(args, "new_folder_name"));
-        match given {
-            (Some(to), None, None) => Destination::Folder(to).checked(inv),
-            (None, Some(parent), Some(name)) => {
-                let new = |name| Destination::New { parent, name };
-                new(String::new()).checked(inv)?;
-                new_name(inv, parent, name).map(new)
-            }
-            _ => Err(ONE),
-        }
-    }
-
-    fn existing(&self) -> Uuid {
-        match self {
-            Destination::Folder(id) | Destination::New { parent: id, .. } => *id,
-        }
-    }
-
-    /// As the request names it.
-    fn place(&self) -> Place {
-        match self {
-            Destination::Folder(id) => Place::Folder(*id),
-            Destination::New { parent, name } => Place::NewFolder {
-                name: Shown::Name(name.clone()),
-                within: *parent,
-            },
-        }
-    }
-
-    fn checked(self, inv: &Inventory) -> Result<Destination, Refusal> {
-        if !inv.folders.contains_key(&self.existing()) {
-            return Err(Refusal::BadArguments("There is no such folder."));
-        }
-        if !open_destination(inv, self.existing()) {
-            return Err(CLOSED);
-        }
-        Ok(self)
     }
 }
 
@@ -334,47 +291,31 @@ pub fn path(inv: &Inventory, folder: Uuid) -> String {
     path
 }
 
-/// All that a folder holds, at any depth.
-fn contents(inv: &Inventory, folder: Uuid) -> Holds {
-    let (mut todo, mut seen, mut holds) = (vec![folder], HashSet::new(), Holds::default());
-    while let Some(id) = todo.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        let Some(folder) = inv.folders.get(&id) else {
-            holds.partly = true;
-            continue;
-        };
-        holds.partly |= folder.state != FetchState::Fetched;
-        holds.items += folder.items.len();
-        holds.folders += folder.children.len();
-        todo.extend(&folder.children);
-    }
-    holds
-}
-
-/// What the user is asked to approve.
-#[derive(Debug)]
-struct Plan {
-    /// Each thing, and the folder it was in.
-    moves: Vec<(Uuid, Uuid)>,
-    to: Destination,
-    kind: EntityKind,
-}
-
 /// What a job did, for its undo.
 #[derive(Debug, Default)]
 struct Record {
     /// Each thing sent, the folder it was in, the one it went to.
     moves: Vec<(Uuid, Uuid, Uuid)>,
-    folder: Made,
+    /// The folders it made, each after the one that holds it.
+    folders: Vec<Made>,
     /// What an undo left as it is.
     left: u32,
 }
 
-/// The folder a job makes.
+impl Record {
+    /// Where a plan puts something, once that folder is made.
+    fn folder(&self, spot: Spot) -> Option<Uuid> {
+        match spot {
+            Spot::Folder(id) => Some(id),
+            Spot::New(n) => self.folders.get(n).and_then(Made::id),
+        }
+    }
+}
+
+/// A folder a job makes.
 #[derive(Debug, Default)]
 enum Made {
+    /// The server did not make it.
     #[default]
     None,
     /// Sent, not answered yet.
@@ -476,7 +417,7 @@ impl Did {
     }
 
     /// The inventory has the server's answer: what is there is done. `made`:
-    /// the folder of the job.
+    /// the folder this change made.
     fn look(&mut self, inv: &Inventory, made: Option<Uuid>) {
         if self.did != Act::SentNotSeen {
             return;
@@ -535,16 +476,15 @@ struct Run {
     /// The job whose record it writes, or puts back.
     record: JobId,
     undo: bool,
-    kind: EntityKind,
     friends_and_places: bool,
-    /// The folder to make first.
-    make: Option<(Uuid, String)>,
-    /// Each thing, where it must still be, and where it goes; None: into the
-    /// folder this job makes.
-    moves: VecDeque<(Uuid, Uuid, Option<Uuid>)>,
-    /// An undo ends with the folder the job made.
-    trash: bool,
-    destination: Option<Uuid>,
+    /// The folders to make first, in this order.
+    make: VecDeque<NewFolder>,
+    /// Each thing, where it must still be, and where it goes.
+    moves: VecDeque<(Uuid, Uuid, Spot)>,
+    /// An undo ends with the folders the job made, the last ones first: how
+    /// many are left to look at.
+    trash: usize,
+    tells: Tells,
     done: u32,
     left: u32,
     total: u32,
@@ -576,8 +516,9 @@ pub struct Edits {
 impl Edits {
     pub fn prepare(&mut self, cx: &Context<'_>, job: JobId, call: &ApprovedCall) -> Result<Proposal, Refusal> {
         let (plan, proposal) = match call.tool() {
-            "inventory_move" => plan_move(&cx.world.inventory, cx.protected, call)?,
-            "inventory_create_folder" => plan_folder(&cx.world.inventory, call.arguments())?,
+            "inventory_move" => plan::of_move(&cx.world.inventory, cx.protected, call)?,
+            "inventory_organize" => plan::of_organize(&cx.world.inventory, cx.protected, call)?,
+            "inventory_create_folder" => plan::of_folder(&cx.world.inventory, call.arguments())?,
             _ => return Err(Refusal::UnknownTool),
         };
         self.plans.insert(job, plan);
@@ -592,20 +533,15 @@ impl Edits {
         let Some(plan) = self.plans.remove(&job) else {
             return Applied::Refused(Refusal::UnknownJob);
         };
-        let (make, destination) = match plan.to {
-            Destination::Folder(to) => (None, Some(to)),
-            Destination::New { parent, name } => (Some((parent, name)), None),
-        };
         let run = Run {
             record: job,
             undo: false,
-            kind: plan.kind,
             friends_and_places: call.friends_and_places(),
-            total: plan.moves.len() as u32 + u32::from(make.is_some()),
-            make,
-            moves: plan.moves.into_iter().map(|(id, from)| (id, from, destination)).collect(),
-            trash: false,
-            destination,
+            total: (plan.moves.len() + plan.make.len()) as u32,
+            make: plan.make.into(),
+            moves: plan.moves.into(),
+            trash: 0,
+            tells: plan.tells,
             done: 0,
             left: 0,
         };
@@ -622,8 +558,8 @@ impl Edits {
 
     pub fn undoable(&self, job: JobId) -> Option<Undoable> {
         let record = self.records.get(&job)?;
-        let folder = !matches!(record.folder, Made::None);
-        let things = record.moves.len() as u32 + u32::from(folder);
+        let folders = record.folders.iter().filter(|folder| !matches!(folder, Made::None)).count();
+        let things = (record.moves.len() + folders) as u32;
         (things > 0).then_some(Undoable { things })
     }
 
@@ -631,16 +567,15 @@ impl Edits {
         let Some(record) = self.records.get(&target) else {
             return Applied::Refused(Refusal::NothingToUndo);
         };
-        let back = record.moves.iter().rev().map(|(id, from, to)| (*id, *to, Some(*from)));
+        let back = record.moves.iter().rev().map(|(id, from, to)| (*id, *to, Spot::Folder(*from)));
         let run = Run {
             record: target,
             undo: true,
-            kind: EntityKind::Item,
             friends_and_places: true,
-            make: None,
+            make: VecDeque::new(),
             moves: back.collect(),
-            trash: true,
-            destination: None,
+            trash: record.folders.len(),
+            tells: Tells::Made(Vec::new()),
             done: 0,
             left: 0,
             total: self.undoable(target).map_or(0, |undo| undo.things),
@@ -671,10 +606,11 @@ impl Edits {
         waiting.answer = Some(accepted);
         if matches!(waiting.change, Change::CreateFolder { .. })
             && let Some(record) = self.records.get_mut(&waiting.record)
-            && let Made::Asked { parent, name } = std::mem::take(&mut record.folder)
+            && let Some(last) = record.folders.last_mut()
+            && let Made::Asked { parent, name } = std::mem::take(last)
             && let Some(id) = made.filter(|_| accepted)
         {
-            record.folder = Made::Yes { id, parent, name };
+            *last = Made::Yes { id, parent, name };
         }
     }
 
@@ -696,8 +632,8 @@ impl Edits {
                         let made = self
                             .records
                             .get(&run.record)
-                            .and_then(|record| record.folder.id())
-                            .filter(|_| !run.undo);
+                            .filter(|_| matches!(change, Change::CreateFolder { .. }))
+                            .and_then(|record| record.folders.last()?.id());
                         for did in self.did.get_mut(&job).into_iter().flatten() {
                             did.look(&cx.world.inventory, made);
                         }
@@ -724,7 +660,7 @@ impl Edits {
             Ok(Some(change)) => change,
             Ok(None) => {
                 record.left = run.left;
-                let output = run.output();
+                let output = run.output(record);
                 self.runs.remove(&job);
                 return Step::Done(output);
             }
@@ -747,10 +683,10 @@ impl Edits {
                     record.moves.extend(sent);
                 }
                 Change::CreateFolder { parent, name } => {
-                    record.folder = Made::Asked {
+                    record.folders.push(Made::Asked {
                         parent: *parent,
                         name: name.clone(),
-                    };
+                    });
                 }
                 Change::TrashFolder(_) => {}
             }
@@ -787,7 +723,9 @@ impl Run {
     /// locked, since the plan was made is left where it is. `did` gets what is
     /// not sent.
     fn next(&mut self, inv: &Inventory, protected: &HashSet<Uuid>, record: &Record, did: &mut Vec<Did>) -> Result<Option<Change>, Refusal> {
-        if let Some((parent, name)) = self.make.take() {
+        if let Some(NewFolder { within, name }) = self.make.pop_front() {
+            // (the one around it was made before: the job ends when one is not)
+            let parent = record.folder(within).ok_or(REFUSED)?;
             if !open_destination(inv, parent) {
                 return Err(CLOSED);
             }
@@ -797,9 +735,7 @@ impl Run {
         while chunk.len() < CHUNK as usize
             && let Some((id, from, to)) = self.moves.pop_front()
         {
-            let Some(to) = to.or(self.destination) else {
-                return Err(REFUSED);
-            };
+            let to = record.folder(to).ok_or(REFUSED)?;
             if self.undo && rules::parent(inv, id) == Some(to) {
                 // put back by hand, or by an undo that was stopped
                 self.done += 1;
@@ -809,10 +745,10 @@ impl Run {
             let judge = Judge {
                 inv,
                 protected,
-                kind: if self.undo { kind(inv, id) } else { self.kind },
+                kind: kind(inv, id),
                 friends_and_places: self.friends_and_places,
             };
-            if open_destination(inv, to) && judge.thing(id, &Destination::Folder(to)) == Ok(from) {
+            if open_destination(inv, to) && judge.thing(id, Spot::Folder(to), to) == Ok(from) {
                 chunk.push((id, to));
             } else {
                 self.left += 1;
@@ -822,10 +758,12 @@ impl Run {
         if !chunk.is_empty() {
             return Ok(Some(Change::Move(chunk)));
         }
-        if std::mem::take(&mut self.trash)
-            && let Made::Yes { id, parent, name } = &record.folder
-            && let Some(folder) = inv.folders.get(id)
-        {
+        while self.trash > 0 {
+            self.trash -= 1;
+            let Some(Made::Yes { id, parent, name }) = record.folders.get(self.trash) else {
+                continue;
+            };
+            let Some(folder) = inv.folders.get(id) else { continue };
             // still the folder the job made, and nothing in it
             if folder.info.parent == *parent && folder.info.name == *name && empty(inv, *id) {
                 return Ok(Some(Change::TrashFolder(*id)));
@@ -845,13 +783,16 @@ impl Run {
     /// A change that must wait for its turn: judged again then.
     fn put_back(&mut self, inv: &Inventory, change: Change) {
         match change {
-            Change::CreateFolder { parent, name } => self.make = Some((parent, name)),
-            Change::TrashFolder(_) => self.trash = true,
+            Change::CreateFolder { parent, name } => {
+                let within = Spot::Folder(parent);
+                self.make.push_front(NewFolder { within, name });
+            }
+            Change::TrashFolder(_) => self.trash += 1,
             Change::Move(moves) => {
                 for (id, to) in moves.into_iter().rev() {
                     // each was where it had to be, a moment ago
                     if let Some(from) = rules::parent(inv, id) {
-                        self.moves.push_front((id, from, Some(to)));
+                        self.moves.push_front((id, from, Spot::Folder(to)));
                     }
                 }
             }
@@ -863,10 +804,10 @@ impl Run {
     fn answered(&mut self, inv: &Inventory, records: &HashMap<JobId, Record>, change: &Change) -> Result<(), Refusal> {
         match change {
             Change::CreateFolder { .. } => {
-                let Some(Made::Yes { id, .. }) = records.get(&self.record).map(|record| &record.folder) else {
+                let last = records.get(&self.record).and_then(|record| record.folders.last());
+                if !matches!(last, Some(Made::Yes { .. })) {
                     return Err(REFUSED);
-                };
-                self.destination = Some(*id);
+                }
                 self.done += 1;
             }
             Change::Move(moves) => {
@@ -885,15 +826,20 @@ impl Run {
         Ok(())
     }
 
-    fn output(&self) -> Output {
+    fn output(&self, record: &Record) -> Output {
         let count = |n: u32| Output::Int(i64::from(n));
         let left = ("left_as_they_are", count(self.left));
         if self.undo {
             return Output::Map(vec![("put_back", count(self.done)), left]);
         }
         let mut output = vec![("done", count(self.done)), left];
-        if let Some(folder) = self.destination {
-            output.push(("folder", Output::Folder(folder)));
+        match &self.tells {
+            Tells::Folder(to) => output.extend(record.folder(*to).map(|id| ("folder", Output::Folder(id)))),
+            Tells::Made(numbers) if numbers.is_empty() => {}
+            Tells::Made(numbers) => {
+                let made = numbers.iter().filter_map(|n| record.folder(Spot::New(*n)));
+                output.push(("new_folders", Output::List(made.map(Output::Folder).collect())));
+            }
         }
         Output::Map(output)
     }
@@ -907,95 +853,6 @@ fn kind(inv: &Inventory, id: Uuid) -> EntityKind {
     }
 }
 
-fn plan_move(inv: &Inventory, protected: &HashSet<Uuid>, call: &ApprovedCall) -> Result<(Plan, Proposal), Refusal> {
-    let selection = call.selection().ok_or(Refusal::BadArguments("Say what to move."))?;
-    let to = Destination::read(inv, call.arguments())?;
-    if selection.ids.len() > MAX_GIVEN {
-        return Err(Refusal::TooManyIds);
-    }
-    let judge = Judge {
-        inv,
-        protected,
-        kind: selection.kind,
-        friends_and_places: call.friends_and_places(),
-    };
-    let chosen: HashSet<Uuid> = selection.ids.iter().copied().collect();
-    let within = |id| selection.kind == EntityKind::Folder && rules::ancestors(inv, id).skip(1).any(|at| chosen.contains(&at));
-    let mut moves = Vec::new();
-    let mut left: HashMap<Left, i64> = HashMap::new();
-    for id in selection.ids.iter().copied() {
-        match judge.thing(id, &to) {
-            Ok(_) if within(id) => *left.entry(Left::Inside).or_default() += 1,
-            Ok(from) => moves.push((id, from)),
-            Err(why) => *left.entry(why).or_default() += 1,
-        }
-    }
-    if moves.len() > MAX_THINGS {
-        return Err(Refusal::TooManyIds);
-    }
-    let folders = selection.kind == EntityKind::Folder;
-    let reasons = Left::ALL
-        .into_iter()
-        .filter_map(|(why, label)| Some(line(label, Shown::Number(*left.get(&why)?))));
-    let lines = reasons.collect();
-    let new = matches!(to, Destination::New { .. });
-    let place = to.place();
-    // a folder takes along all it holds: that counts as changed too
-    let mut inside = Holds::default();
-    let row = |(id, from): &(Uuid, Uuid)| {
-        let holds = folders.then(|| contents(inv, *id));
-        inside += holds.unwrap_or_default();
-        Delta {
-            holds,
-            ..Delta::own(*id, Place::Folder(*from), place.clone())
-        }
-    };
-    let diff = moves.iter().map(row).collect();
-    let proposal = Proposal {
-        action: if folders { "move_folders" } else { "move_items" },
-        diff: Some(diff),
-        lines,
-        ask: new || inside.partly,
-        carried: if inside.partly {
-            u32::MAX
-        } else {
-            u32::try_from(inside.items + inside.folders).unwrap_or(u32::MAX)
-        },
-        grid_actions: moves.len() as u32 + u32::from(new),
-        ..Proposal::default()
-    };
-    let kind = selection.kind;
-    Ok((Plan { moves, to, kind }, proposal))
-}
-
-fn plan_folder(inv: &Inventory, args: &Value) -> Result<(Plan, Proposal), Refusal> {
-    const BOTH: Refusal = Refusal::BadArguments("`in` and `name` say what to make.");
-    let parent = id(args, "in")?.ok_or(BOTH)?;
-    Destination::Folder(parent).checked(inv)?;
-    let name = new_name(inv, parent, text(args, "name").ok_or(BOTH)?)?;
-    let make = Delta {
-        thing: Thing::Other(Shown::Name(name.clone())),
-        from: Place::Nowhere,
-        to: Place::Folder(parent),
-        along: false,
-        holds: None,
-    };
-    let to = Destination::New { parent, name };
-    let proposal = Proposal {
-        action: "create_folder",
-        diff: Some(vec![make]),
-        ask: true,
-        grid_actions: 1,
-        ..Proposal::default()
-    };
-    let kind = EntityKind::Folder;
-    let moves = Vec::new();
-    Ok((Plan { moves, to, kind }, proposal))
-}
-
-fn line(label: &'static str, value: Shown) -> Line {
-    Line { label, value }
-}
-
+mod plan;
 #[cfg(test)]
 mod tests;

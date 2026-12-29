@@ -940,3 +940,18 @@ import-adv-show-weights-help = Colours a rigged model by the bones that move it
 import-try-look-full-tip = The file's whole materials: normal, metal and roughness, glow. The mesh upload keeps only colours and textures: its materials are uploaded and applied on their own.
 
 import-try-look-upload-tip = What the mesh upload keeps: its faces' colours, and their textures with Include textures.
+
+agent-link-do-organize-into-new = { $count ->
+    [one] Reorganise: { $things } into { $count } new folder
+   *[other] Reorganise: { $things } into { $count } new folders
+    }
+
+agent-link-do-organize-with-new = { $count ->
+    [one] Reorganise: { $things }, with { $count } new folder
+   *[other] Reorganise: { $things }, with { $count } new folders
+    }
+
+agent-link-do-organize-into = { $count ->
+    [one] Reorganise: { $things } into { $count } folder
+   *[other] Reorganise: { $things } into { $count } folders
+    }

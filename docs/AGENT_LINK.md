@@ -15,7 +15,7 @@ It is off until the user turns it on (Preferences › Privacy › AI assistant).
 |---|---|
 | The connection, its approval, the log, the AI assistant window | there |
 | `viewer_status`, `inventory_search`, `inventory_items`, `inventory_folder` | there |
-| `inventory_move`, `inventory_create_folder`, with their approval; `undo_last_batch` and the user's Undo | there |
+| `inventory_move`, `inventory_organize`, `inventory_create_folder`, with their approval; `undo_last_batch` and the user's Undo | there |
 | `activity_log`: what the assistant's own changes did, to put things back | there |
 | `outfit_current`, `attach_points` | there |
 | `outfit_wear`, `outfit_take_off`, asked every time, with the same Undo | there |
@@ -201,8 +201,10 @@ on the model following it.
 
 `inventory_move` takes items or folders, never both, by their ids or the set
 of a search, to an existing folder or a new one made by the same plan.
-`inventory_create_folder` makes one empty folder. They follow the inventory
-window's own rules, through the same functions, then stricter ones:
+`inventory_create_folder` makes one empty folder. `inventory_organize` asks for
+a whole plan at once (below); the other two are its simplest forms. They follow
+the inventory window's own rules, through the same functions, then stricter
+ones:
 
 - nothing goes into or out of the Marketplace listings, My
   Outfits, the Current Outfit, Received Items, the Library or the Trash, nor
@@ -214,6 +216,29 @@ window's own rules, through the same functions, then stricter ones:
 - 1,000 things a plan. The request says how many will really move, and how
   many of those the assistant named are left out, by reason. A plan that
   changes nothing is refused.
+
+**`inventory_organize`** is one request, one job and one undo for a new
+arrangement:
+
+- `new_folders`: 100 at most, each with a `name`, a `key` (the assistant's own
+  word for it, in this call only) and `in`, where to make it: the id of a
+  folder that exists, or the `key` of another new one. They can be given in any
+  order;
+- `moves`: each entry takes things as `inventory_move` does (`kind` with
+  `ids`, or the `set` of a search) and says where they go: `to`, an id or a
+  `key`. Items and folders can both be in one plan, 1,000 things in all, what
+  the folders hold not counted;
+- the folders are made first, each before those inside it, then the things
+  move. The answer gives the ids of the new folders, in the order of the call.
+  If the work stops midway, what was done can be undone. Undoing it moves
+  everything back, then puts in the Trash the folders it made, the inner ones
+  first, under the rule every made folder follows (still empty, still as made);
+- a plan that contradicts itself is refused whole, with the reason: a thing
+  named twice; a folder that would go into itself or into one it holds; moves
+  of folders that depend on each other (A into B while B goes into, or comes
+  out of, A), which take two calls; a new folder in one that does not exist, or
+  new folders inside each other; the same `key` or, in one folder, the same
+  name twice.
 
 There is no tool to rename, delete, copy or link. General rule: a tool
 accepts no value of the assistant's longer than the request can show.
@@ -384,26 +409,36 @@ ones run.
 
 **How a request reads.** Two requests in a row stand in the same place, so
 each opens with its own action and count, in the viewer's words: "Move 6 items
-to Hats", "Make a new folder in Clothes", "Put on 2 items", "Take off 1 item".
+to Hats", "Move 3 folders to a new folder “2023”", "Reorganize: 6 folders into
+3 new folders", "Make a new folder in Clothes", "Put on 2 items", "Take off 1
+item".
 Then what changes, as a diff **by place**: first the places that lose things,
 then those that gain some. A place is a folder (with where it is), a folder to
 make, marked "new", an attachment point, or a type of clothing. Under it, each
 thing that leaves has a red minus and each one that arrives a green plus. What
 the call did not name says so ("comes off too", "moves too").
 
+- **New folders are a tree**: each stands under the one that holds it, with what
+  arrives in it, and one that only holds others is there too.
 - Six things at most are in sight on each side of a place, twelve or so in
   all. The rest is under "and 44 more", which opens a list that scrolls, and
   the place then says how many there are ("+50").
 - Up to seven places that only lose things are each in sight. More than that
   are one line, "From 312 folders", which opens on every one of them with what
-  leaves it: the first six of hundreds would tell nothing. Six places that
-  gain things are in sight, the others under "and 3 more places".
+  leaves it: the first six of hundreds would tell nothing. So are the folders
+  that only lose things when what moves goes to several folders ("From Current
+  products", or "From 3 folders"): such a plan reads by where things go. Six
+  places that gain things are in sight, the others under "and 3 more places".
 - What the user could not know is never under such a line: what comes off or
   moves along, and a new folder's name.
 - **A folder that moves says what goes with it**, at any depth ("12 items, 1
   folder inside"), and the line under the title adds them up: moving 6 folders
   is moving the 60 things in them. When some of it is not loaded, it says so
   instead of a number that would be too small.
+- The conditions of the search the things came from are under the diff, in the
+  user's terms: an age in days is the day it goes back to ("Acquired before: 20
+  Jul 2012"). When a plan uses several searches, each says how many things it
+  found, which may be more than what moves.
 - What the request does, how many things and the buttons stay in the window.
   What is between them scrolls when it is long.
 - The names of the user's things and folders are looked up by their ids when
@@ -475,7 +510,7 @@ These numbers are ours. They do not come from a rule of Linden Lab.
 |---|---|
 | Requests | 20 a second, 40 at once |
 | Actions others see | one at a time, 2 a second, 1,500 a day |
-| Inventory changes | 1,000 things a plan, 50 a second in one group; no limit a day |
+| Inventory changes | 1,000 things a plan and 100 new folders, 50 things or one folder a second; no limit a day |
 | Inventory changes without asking | 25 things since the user's last approval |
 | Changes of outfit | 20 things a call; each call is one of the actions others see |
 | Pictures of the avatar | one request every 10 seconds, five pictures each |
@@ -524,6 +559,12 @@ thing with the place it is in and the one it goes to), the work (`apply`, `step`
 each thing (ids and facts, no name, and a word `did`), `describe` tells such
 rows again under the rules of the moment, and `kind` names them for
 `activity_log`.
+
+A tool that acts on things of the inventory says which kinds (`accepts`), and
+the core reads `ids`, `kind` and `set` for it. When the call does not do the
+same to all of them, `each` names its list argument, and the core reads them in
+every entry (`ApprovedCall::selections`). Folders it makes go in `makes` of its
+proposal, for those nothing goes straight into.
 
 The `diff` (`aurora_mcp::diff`) says before what the rows of the log say
 after: the thing, from where, to where, and whether it came along. A tool

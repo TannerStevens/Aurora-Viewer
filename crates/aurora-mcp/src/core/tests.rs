@@ -10,7 +10,6 @@ use crate::job::MAX_KEPT;
 use crate::land::tests::{REGION, cells};
 use crate::output::tests::{ME, PROTECTED, Rules, STRANGER, picture};
 use crate::policy::Attended;
-use crate::result_set::ConditionValue;
 use crate::spec::{Flags, Requirement, Scope};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
@@ -222,6 +221,7 @@ fn tool(name: &'static str, flags: &[Flag], requires: &'static [Requirement], ac
         flags: Flags::of(flags),
         requires,
         accepts,
+        each: None,
     }
 }
 
@@ -264,6 +264,14 @@ impl Test {
             ToolSpec {
                 scope: Scope::INVENTORY,
                 ..tool("arrange", &[Flag::ReachesGrid], &[], &[EntityKind::Item])
+            },
+            ToolSpec {
+                schema: || {
+                    let entry = json!({ "type": "object", "properties": { "to": {} }, "required": ["to"] });
+                    json!({ "type": "object", "properties": { "moves": { "type": "array", "items": entry } } })
+                },
+                each: Some("moves"),
+                ..tool("scatter", &[Flag::ChangesLocal], &[], &[EntityKind::Item, EntityKind::Folder])
             },
             ToolSpec {
                 scope: Scope::INVENTORY,
@@ -357,7 +365,7 @@ impl Test {
 fn nothing_runs_before_the_user_accepts_the_connection() {
     let mut t = Test::connected();
     assert!(
-        t.core.tools().as_array().is_some_and(|tools| tools.len() == 17),
+        t.core.tools().as_array().is_some_and(|tools| tools.len() == 18),
         "the list is no secret"
     );
     assert_eq!(t.call("plain", json!({})), Reply::AwaitingConnection);
@@ -571,6 +579,53 @@ fn a_change_waits_for_the_user_and_takes_the_frozen_list() {
     assert_eq!(status, json!({ "job": "j2", "state": "done", "result": { "result": 3 } }));
     assert!(!t.answer(job, true), "answered once");
     assert!(t.viewer.told().is_empty());
+}
+
+#[test]
+fn each_entry_of_a_list_names_its_own_things() {
+    let mut t = Test::new();
+    t.done("search", json!({}));
+    let folder = Uuid::from_u128(0xF0);
+    let moves = json!({ "moves": [
+        { "to": 1, "set": "s1" },
+        { "to": 2, "kind": "folder", "ids": [folder.to_string()] },
+        { "to": 3, "set": "s1" },
+    ] });
+    t.viewer.proposal.things = Some(vec![folder, Uuid::from_u128(5)].into());
+    let job = t.pending("scatter", moves);
+    let call = t.viewer.seen.take().expect("the call");
+    let read: Vec<_> = call.selections().iter().map(|s| (s.kind, s.ids.len())).collect();
+    assert_eq!(read, [(EntityKind::Item, 214), (EntityKind::Folder, 1), (EntityKind::Item, 214)]);
+    // of all that was given, each once; a search says how many it found
+    let prompt = t.core.prompts().next().expect("a request").1;
+    assert_eq!((prompt.count, prompt.given), (2, Some(215)));
+    let query: Vec<_> = prompt.query.iter().map(|line| line.label).collect();
+    assert_eq!(query, ["search_found", "text"]);
+    assert_eq!(prompt.query[0].value, Shown::Number(214));
+    t.answer(job, false);
+    // what changes is among what was given
+    t.viewer.proposal.things = Some(vec![Uuid::from_u128(0xF1)].into());
+    let one = |entry: Value| json!({ "moves": [entry] });
+    let given = one(json!({ "to": 1, "set": "s1" }));
+    assert_eq!(t.refused("scatter", given), Refusal::NothingToChange);
+    t.viewer.told();
+    for entry in [
+        json!({ "to": 1 }),
+        json!({ "to": 1, "kind": "item", "ids": [] }),
+        json!({ "to": 1, "set": "s1", "kind": "item", "ids": [ME.to_string()] }),
+        json!({ "set": "s1" }),
+        json!({ "to": 1, "set": "s1", "also": true }),
+        json!("s1"),
+    ] {
+        assert!(
+            matches!(t.refused("scatter", one(entry.clone())), Refusal::BadArguments(_)),
+            "{entry}"
+        );
+    }
+    assert!(matches!(t.refused("scatter", json!({ "moves": "s1" })), Refusal::BadArguments(_)));
+    let object = one(json!({ "to": 1, "kind": "object", "ids": [ME.to_string()] }));
+    assert_eq!(t.refused("scatter", object), Refusal::WrongKind);
+    assert!(t.viewer.told().is_empty(), "the tool did not hear of them");
 }
 
 #[test]

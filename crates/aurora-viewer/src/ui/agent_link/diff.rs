@@ -2,7 +2,7 @@
 //! arrive there. The drawing every tool that changes something gets for its
 //! `aurora_mcp::diff`, without a word of its own.
 
-use super::{LIST, View, own_name, value};
+use super::{LIST, View, own_name, quoted, value};
 use crate::theme::Palette;
 use crate::ui::widgets;
 use aurora_i18n::tr;
@@ -22,6 +22,9 @@ const PLACES: usize = 6;
 const ROW: f32 = 18.0;
 /// How far the things stand from the edge of their place.
 const INDENT: f32 = 22.0;
+/// The folders to make stand under the one that holds them, up to this many
+/// deep; further, they say which one it is.
+const DEEP: usize = 6;
 /// The room for a count after the name of a place.
 const COUNT: f32 = 44.0;
 
@@ -114,13 +117,15 @@ impl Layout {
             let mut things = at.leaves.iter().chain(&at.arrives);
             matches!(at.place, Place::NewFolder { .. }) || things.any(|n| prompt.diff[*n].in_sight())
         };
-        let lose = prompt.places.iter().take_while(|at| at.arrives.is_empty()).count();
+        let lose = prompt.places.iter().take_while(|at| at.only_loses()).count();
         let mut layout = Layout {
             from_folders: prompt.places[..lose].iter().all(|at| matches!(at.place, Place::Folder(_))),
             ..Layout::default()
         };
-        // a few of hundreds of folders tell nothing: all of them, or a line
-        let room = if in_sight(lose, PLACES) == lose { lose } else { 0 };
+        // a few of hundreds of folders tell nothing: all of them, or a line;
+        // and things that go to several folders read by where they go
+        let sorted = layout.from_folders && prompt.places.len() - lose > 1;
+        let room = if in_sight(lose, PLACES) == lose && !sorted { lose } else { 0 };
         for (n, at) in prompt.places[..lose].iter().enumerate() {
             if n < room || kept(at) {
                 layout.lose.push(n);
@@ -179,6 +184,10 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, job: JobId, prompt: &Prompt, 
         }
         let count = layout.more_lose.places as i64;
         let title = match (layout.lose.is_empty(), layout.from_folders) {
+            (true, true) if count == 1 => {
+                let name = aurora_mcp::one_line(&(view.places)(&prompt.places[0].place), 120);
+                tr!("agent-link-diff-from-folder", place = name)
+            }
             (false, _) => tr!("agent-link-diff-more-places", count = count),
             (true, true) => tr!("agent-link-diff-from-folders", count = count),
             (true, false) => tr!("agent-link-diff-from-places", count = count),
@@ -192,8 +201,18 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, job: JobId, prompt: &Prompt, 
     });
 }
 
-/// A place in sight, and the first of its things.
+/// A place in sight, and the first of its things: a folder to make in another
+/// one stands under it.
 fn one_place(ui: &mut egui::Ui, p: &Palette, job: JobId, prompt: &Prompt, layout: &Layout, number: usize, view: &View<'_>) {
+    let depth = prompt.places[number].place.depth().min(DEEP);
+    let mut rect = ui.available_rect_before_wrap();
+    rect.min.x += INDENT * depth as f32;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        place_and_things(ui, p, job, prompt, layout, number, view);
+    });
+}
+
+fn place_and_things(ui: &mut egui::Ui, p: &Palette, job: JobId, prompt: &Prompt, layout: &Layout, number: usize, view: &View<'_>) {
     let at = &prompt.places[number];
     let cut = |side: Side| {
         let all = side.of(at);
@@ -275,16 +294,18 @@ fn place(ui: &mut egui::Ui, p: &Palette, at: &At, sides: impl Iterator<Item = Si
         Place::Worn(Worn::Layer(_)) => "shirt-filled",
     };
     let name = aurora_mcp::one_line(&(view.places)(place), 120);
-    if let Place::NewFolder { name: new, .. } = place {
+    if let Place::NewFolder { name: new, within } = place {
+        let within = match &**within {
+            Place::NewFolder { name: parent, .. } => (place.depth() > DEEP).then(|| quoted(parent)),
+            _ => Some(name),
+        };
         // (all of the name, on two lines if it must)
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             widgets::glyph(ui, icon, p.violet_light, 15.0);
             tag(ui, p, tr!("agent-link-diff-new"));
             value(ui, p, new);
-            let within = tr!("agent-link-diff-within", place = name.as_str());
-            ui.label(RichText::new(within).size(12.0).color(p.muted));
-            sides.for_each(|side| count(ui, p, side, at));
+            within_and_count(ui, p, within, sides.map(|side| (side, side.of(at).len())));
         });
         return;
     }
@@ -295,6 +316,33 @@ fn place(ui: &mut egui::Ui, p: &Palette, at: &At, sides: impl Iterator<Item = Si
         cut_name(ui, RichText::new(name.as_str()).strong().color(p.ink), room);
         sides.iter().for_each(|side| count(ui, p, *side, at));
     });
+}
+
+/// Where a folder is made and how many things go in it, in one piece: the
+/// count never starts a line alone.
+fn within_and_count(ui: &mut egui::Ui, p: &Palette, within: Option<String>, sides: impl Iterator<Item = (Side, usize)>) {
+    let mut job = egui::text::LayoutJob::default();
+    let mut add = |text: RichText| {
+        text.size(12.0)
+            .append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Center);
+    };
+    let mut gap = "";
+    if let Some(place) = within {
+        add(RichText::new(tr!("agent-link-diff-within", place = place)).color(p.muted));
+        // (a line does not end here)
+        gap = "\u{a0}\u{a0}";
+    }
+    for (side, count) in sides.filter(|(_, count)| *count > 0) {
+        add(RichText::new(format!("{gap}{}{count}", side.sign().1))
+            .strong()
+            .color(side.color(p)));
+        gap = "\u{a0}\u{a0}";
+    }
+    if !job.is_empty() {
+        job.wrap.max_width = ui.max_rect().width();
+        let galley = ui.painter().layout_job(job);
+        ui.label(galley);
+    }
 }
 
 /// A name on the line, cut to leave `room` after it.

@@ -4,7 +4,7 @@
 //! quotes its start on one line: the user sees what they approve, and a
 //! sentence written to persuade has a few marked words to do it in.
 
-use crate::diff::{At, Delta, Thing, by_place};
+use crate::diff::{At, Delta, Place, Thing, by_place};
 use crate::one_line;
 use crate::result_set::{Condition, ConditionValue};
 use serde_json::Value;
@@ -34,6 +34,8 @@ pub enum Kind {
 pub enum Shown {
     Label(&'static str),
     Number(i64),
+    /// A moment, in seconds since 1970, UTC, shown as its day.
+    Day(i64),
     /// A name of the user's own things, on one line.
     Name(String),
     /// Words the assistant chose. The viewer shows `quoted` between quotation
@@ -83,6 +85,10 @@ pub struct Proposal {
     /// without any changes nothing, and is refused. None: the tool gives
     /// none, and says what it can below.
     pub diff: Option<Vec<Delta>>,
+    /// The folders it makes, each as a [`Place::NewFolder`], one right after
+    /// the one that holds it: those that nothing goes straight into have no
+    /// other mention.
+    pub makes: Vec<Place>,
     /// What else there is to know: what is left out, what goes along.
     pub lines: Vec<Line>,
     /// How many things are concerned; ignored with a `diff`, or when the call
@@ -130,7 +136,8 @@ pub struct Prompt {
     pub irreversible: bool,
     /// What it does ([`Proposal::action`]).
     pub action: &'static str,
-    /// The things that will change, of those the call named.
+    /// The things that will change, of those the call named; of a change that
+    /// only makes folders, those.
     pub count: usize,
     /// The things the call gave, when it gave some: more than `count` when
     /// some are left out.
@@ -162,6 +169,7 @@ impl Prompt {
         let ids = selected.map(|(ids, _)| proposal.changed().unwrap_or_else(|| ids.clone()));
         let told = proposal.diff.is_some();
         let mut diff = proposal.diff.unwrap_or_default();
+        let mut makes = proposal.makes;
         let mut lines = proposal.lines;
         let mut words = false;
         let mut check = |value: &mut Shown| {
@@ -169,19 +177,21 @@ impl Prompt {
             words |= matches!(value, Shown::FromAssistant { .. });
         };
         diff.iter_mut().for_each(|delta| delta.each_text(&mut check));
+        makes.iter_mut().for_each(|place| place.each_text(&mut check));
         lines.iter_mut().for_each(|line| check(&mut line.value));
+        let named = diff.iter().filter(|delta| !delta.along).count();
         Prompt {
             tool,
             kind,
             irreversible,
             action: proposal.action,
             count: if told {
-                diff.iter().filter(|delta| !delta.along).count()
+                if named == 0 { makes.len() } else { named }
             } else {
                 ids.as_ref().map_or(proposal.count, |ids| ids.len())
             },
             given: selected.map(|(ids, _)| ids.len()),
-            places: by_place(&diff),
+            places: by_place(&diff, &makes),
             lines,
             query: selected.map(|(_, query)| query.iter().map(condition).collect()).unwrap_or_default(),
             ids: ids.filter(|_| !told),
@@ -202,6 +212,7 @@ fn condition(condition: &Condition) -> Line {
     let value = match &condition.value {
         ConditionValue::Label(label) => Shown::Label(label),
         ConditionValue::Number(n) => Shown::Number(*n),
+        ConditionValue::Day(time) => Shown::Day(*time),
         ConditionValue::Words(words) => from_assistant(words),
     };
     Line {
@@ -351,7 +362,7 @@ mod tests {
     fn into_new(count: u128, name: &str) -> Vec<Delta> {
         let to = Place::NewFolder {
             name: Shown::Name(name.into()),
-            within: Uuid::from_u128(900),
+            within: Box::new(Place::Folder(Uuid::from_u128(900))),
         };
         let own = |n| Delta::own(Uuid::from_u128(n), Place::Folder(Uuid::from_u128(800)), to.clone());
         (0..count).map(own).collect()
@@ -380,6 +391,35 @@ mod tests {
             let prompt = Prompt::new("t", Kind::Batch, false, proposal, None, &json!({}));
             assert!(!prompt.has_words());
         }
+    }
+
+    #[test]
+    fn a_folder_that_receives_nothing_is_there_with_its_name_marked() {
+        let new = |name: &str, within| Place::NewFolder {
+            name: Shown::Name(name.into()),
+            within: Box::new(within),
+        };
+        let top = new(WORDS, Place::Folder(Uuid::from_u128(900)));
+        let inner = new("2023", top.clone());
+        let mut proposal = Proposal {
+            diff: Some(vec![Delta::own(
+                Uuid::from_u128(1),
+                Place::Folder(Uuid::from_u128(800)),
+                inner.clone(),
+            )]),
+            makes: vec![top, inner],
+            ..Proposal::default()
+        };
+        let arguments = json!({ "new_folders": [{ "name": WORDS }, { "name": "2023" }] });
+        let prompt = Prompt::new("t", Kind::Batch, false, proposal.clone(), None, &arguments);
+        assert_eq!((prompt.count, prompt.places.len()), (1, 3));
+        assert!(prompt.places[1].arrives.is_empty() && prompt.places[2].arrives == [0]);
+        // the name of the folder around another one is marked too
+        let told = format!("{:?} {:?}", prompt.diff, prompt.places);
+        assert!(!told.contains("Name(") && !told.contains("already agreed"), "{told}");
+        // folders alone are what the change is about
+        proposal.diff = Some(Vec::new());
+        assert_eq!(Prompt::new("t", Kind::Batch, false, proposal, None, &arguments).count, 2);
     }
 
     #[test]

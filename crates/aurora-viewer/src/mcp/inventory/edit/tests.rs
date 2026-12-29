@@ -6,8 +6,9 @@ use crate::mcp::{Around, Providers, Viewer, all_providers};
 use crate::world::World;
 use crate::world::inventory::Folder;
 use crate::world::inventory::actions::{FULL, demo_mutate, parent};
-use aurora_mcp::approval::Prompt;
+use aurora_mcp::approval::{Prompt, Shown};
 use aurora_mcp::budget::Limits;
+use aurora_mcp::diff::{Delta, Holds, Place, Thing};
 use aurora_mcp::job::State;
 use aurora_mcp::policy::Attended;
 use aurora_mcp::session::Choice;
@@ -367,7 +368,7 @@ fn a_move_into_a_new_folder_says_so_and_the_log_says_the_same_of_each_thing() {
             quoted: "Tidied".into(),
             characters: 6,
         },
-        within: HATS,
+        within: Box::new(Place::Folder(HATS)),
     };
     assert_eq!((request.action, request.count), ("move_items", 2));
     assert!(request.diff.iter().all(|delta| delta.to == new));
@@ -871,4 +872,384 @@ fn a_row_of_another_version_is_passed_over() {
     let t = Test::new();
     let told = describe(&t.world.inventory, &[json!({ "did": "renamed", "id": "x" }), json!(3)], true);
     assert_eq!(told, [Described::Unreadable, Described::Unreadable]);
+}
+
+/// A plan for `inventory_organize`: each new folder is its key, its name and
+/// where it is made.
+fn plan_of<const N: usize>(new: [(&str, &str, &str); N], moves: Vec<Value>) -> Value {
+    let new = new.map(|(key, name, within)| json!({ "key": key, "name": name, "in": within }));
+    json!({ "new_folders": new.to_vec(), "moves": moves })
+}
+
+/// Things that go to a folder that is there, or to a new one by its key.
+fn go(kind: &str, ids: impl IntoIterator<Item = Uuid>, to: &str) -> Value {
+    let mut entry = things(kind, ids, ROOT);
+    entry["to"] = json!(to);
+    entry
+}
+
+fn go_items(ids: impl IntoIterator<Item = u128>, to: &str) -> Value {
+    go("item", ids.into_iter().map(Uuid::from_u128), to)
+}
+
+impl Test {
+    fn name(&self, id: Uuid) -> &str {
+        &self.world.inventory.folders[&id].info.name
+    }
+
+    /// Where everything is.
+    fn arrangement(&self) -> std::collections::BTreeMap<Uuid, Option<Uuid>> {
+        let inv = &self.world.inventory;
+        inv.folders
+            .keys()
+            .chain(inv.items.keys())
+            .map(|id| (*id, parent(inv, *id)))
+            .collect()
+    }
+
+    /// The new folders of a result.
+    fn made(result: &Value) -> Vec<Uuid> {
+        let ids = result["new_folders"].as_array().into_iter().flatten();
+        ids.map(|id| id["folder"].as_str().and_then(|id| id.parse().ok()).expect("an id"))
+            .collect()
+    }
+}
+
+#[test]
+fn a_whole_plan_is_one_request_one_job_and_one_undo() {
+    let mut t = Test::new();
+    item(&mut t.world, 0x200, INNER);
+    let before = t.arrangement();
+    let (root, hats) = (ROOT.to_string(), HATS.to_string());
+    // (the inner folders first: the order of the call does not matter)
+    let args = plan_of(
+        [("b", "2024", "top"), ("a", "2023", "top"), ("top", "Backlog", &root)],
+        vec![go("folder", [BOXES], "a"), go_items([100, 101], "b"), go_items([102], &hats)],
+    );
+    let job = t.asked("inventory_organize", args);
+    assert!(t.sent.is_empty());
+    let request = t.prompt();
+    assert_eq!((request.action, request.count, request.given), ("organize", 4, Some(4)));
+    let new = |name: &str, within: Place| Place::NewFolder {
+        name: Shown::FromAssistant {
+            quoted: name.into(),
+            characters: name.len(),
+        },
+        within: Box::new(within),
+    };
+    let top = new("Backlog", Place::Folder(ROOT));
+    let (older, newer) = (new("2023", top.clone()), new("2024", top.clone()));
+    // the tree, whole, then what is there already
+    let places: Vec<(&Place, usize)> = request.places.iter().map(|at| (&at.place, at.arrives.len())).collect();
+    let there = Place::Folder(HATS);
+    let expected = [(&Place::Folder(ROOT), 0), (&top, 0), (&newer, 2), (&older, 1), (&there, 1)];
+    assert_eq!(places, expected);
+    let holds = request.diff[0].holds.expect("a folder");
+    assert_eq!((holds.items, holds.folders, holds.partly), (1, 1, false));
+    assert!(request.diff[1..].iter().all(|delta| delta.holds.is_none()));
+    assert_eq!(crate::mcp::place_name(&t.world, &older), "My Inventory");
+
+    t.answer(job, true);
+    t.wait(10);
+    let result = t.result(job);
+    assert_eq!((&result["done"], &result["left_as_they_are"]), (&json!(7), &json!(0)));
+    let made = Test::made(&result);
+    assert_eq!(made.iter().map(|id| t.name(*id)).collect::<Vec<_>>(), ["2024", "2023", "Backlog"]);
+    let inv = &t.world.inventory;
+    assert_eq!(
+        made.iter().map(|id| parent(inv, *id)).collect::<Vec<_>>(),
+        [Some(made[2]), Some(made[2]), Some(ROOT)]
+    );
+    assert_eq!((parent(inv, BOXES), t.at(100), t.at(102)), (Some(made[1]), made[0], HATS));
+    // the folders first, the outer one before the others, then all the moves
+    let order: Vec<&str> = t.sent[..3]
+        .iter()
+        .map(|change| match change {
+            Change::CreateFolder { name, .. } => name.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(order, ["Backlog", "2024", "2023"]);
+    assert_eq!(t.sent[3..].iter().map(Change::things).collect::<Vec<_>>(), [4]);
+
+    // the log tells each thing, by the folder it is really in
+    let change = t.last_change();
+    assert_eq!(change["did"], json!({ "folder_made": 3, "moved": 4 }));
+    let rows = change["things"].as_array().expect("rows");
+    let told = |id: Uuid, name: &str, to: Uuid, at: &str| json!({ "did": "folder_made", "folder": told_folder(id, name), "to": told_folder(to, at) });
+    assert_eq!(rows[0], told(made[2], "Backlog", ROOT, "My Inventory"));
+    assert_eq!(rows[2], told(made[1], "2023", made[2], "Backlog"));
+    assert_eq!(rows[3]["to"], told_folder(made[1], "2023"));
+    assert_eq!(rows[4]["to"], told_folder(made[0], "2024"));
+
+    assert_eq!(t.core.can_undo(), Some(7));
+    let undo = t.undo();
+    t.wait(10);
+    assert_eq!(t.result(undo)[0], json!({ "put_back": 7, "left_as_they_are": 0 }));
+    let mut after = t.arrangement();
+    let trashed: Vec<_> = made.iter().map(|id| after.remove(id).flatten()).collect();
+    assert_eq!(trashed, [Some(TRASH); 3]);
+    assert_eq!(after, before);
+    assert_eq!(t.last_change()["did"], json!({ "moved": 4, "folder_trashed": 3 }));
+    assert_eq!(t.core.can_undo(), None);
+}
+
+#[test]
+fn a_plan_that_contradicts_itself_is_refused_with_the_reason() {
+    use plan::{ENTRY, ITSELF, KEY, MAX_FOLDERS, NOWHERE, RING, SAME_NAME, TANGLED, TOO_MANY_FOLDERS, TWICE};
+    let mut t = Test::new();
+    folder(&mut t.world, Uuid::from_u128(0x400), ROOT, "Shelf", -1);
+    let shelf = Uuid::from_u128(0x400);
+    let id = |id: Uuid| id.to_string();
+    let (root, hats, boxes, inner, on_shelf) = (id(ROOT), id(HATS), id(BOXES), id(INNER), id(shelf));
+    let gone = id(Uuid::from_u128(0xDEAD));
+    let both = |a: Uuid, to: &str, b: Uuid, other: &str| plan_of([], vec![go("folder", [a], to), go("folder", [b], other)]);
+    for (args, why) in [
+        // the same thing twice, whatever the destinations
+        (plan_of([], vec![go_items([100, 101], &hats), go_items([101], &boxes)]), TWICE),
+        (plan_of([], vec![go_items([100], &hats), go_items([100], &hats)]), TWICE),
+        // into itself, into one it holds, and by way of a new folder
+        (plan_of([], vec![go("folder", [BOXES], &boxes)]), ITSELF),
+        (plan_of([], vec![go("folder", [BOXES], &inner)]), ITSELF),
+        (plan_of([("n", "New", &inner)], vec![go("folder", [BOXES], "n")]), ITSELF),
+        // into each other; and only possible in one order
+        (both(HATS, &boxes, BOXES, &hats), TANGLED),
+        (both(HATS, &inner, BOXES, &hats), TANGLED),
+        (both(INNER, &root, BOXES, &inner), ITSELF),
+        (
+            plan_of(
+                [("n", "New", &hats)],
+                vec![go("folder", [shelf], "n"), go("folder", [HATS], &on_shelf)],
+            ),
+            TANGLED,
+        ),
+        // folders in one that does not exist, or in each other
+        (plan_of([("a", "One", "z")], vec![]), NOWHERE),
+        (
+            plan_of([("a", "One", &gone)], vec![]),
+            Refusal::BadArguments("There is no such folder."),
+        ),
+        (plan_of([("a", "One", "a")], vec![]), RING),
+        (plan_of([("c", "Three", &root), ("a", "One", "b"), ("b", "Two", "a")], vec![]), RING),
+        (plan_of([], vec![go_items([100], "nowhere")]), NOWHERE),
+        // names and keys
+        (plan_of([("a", "One", &root), ("b", "one", &root)], vec![]), SAME_NAME),
+        (plan_of([("a", "One", &root), ("a", "Two", &root)], vec![]), KEY),
+        (plan_of([(&hats, "One", &root)], vec![]), KEY),
+        (plan_of([("", "One", &root)], vec![]), KEY),
+        (json!({ "new_folders": [{ "key": "a", "name": "One" }] }), ENTRY),
+        (
+            json!({ "new_folders": [{ "key": "a", "name": "One", "in": root, "color": 1 }] }),
+            ENTRY,
+        ),
+        (json!({ "new_folders": ["One"] }), ENTRY),
+        // kept for a use
+        (plan_of([("a", "One", &id(OUTFITS))], vec![]), CLOSED),
+        (plan_of([], vec![go_items([100], &id(LISTINGS))]), CLOSED),
+    ] {
+        assert_eq!(t.refused("inventory_organize", args.clone()), why, "{args}");
+    }
+    let many: Vec<Value> = (0..=MAX_FOLDERS)
+        .map(|n| json!({ "key": format!("k{n}"), "name": format!("Folder {n}"), "in": root }))
+        .collect();
+    assert_eq!(t.refused("inventory_organize", json!({ "new_folders": many })), TOO_MANY_FOLDERS);
+    for args in [
+        json!({}),
+        json!({ "new_folders": [], "moves": [] }),
+        plan_of([("a", "#RLV", &root)], vec![]),
+        plan_of([("a", &"a".repeat(QUOTE + 1), &root)], vec![]),
+    ] {
+        assert!(matches!(t.refused("inventory_organize", args), Refusal::BadArguments(_)));
+    }
+    // a name that is there already, whatever its case
+    let again = plan_of([("a", "hats", &root)], vec![]);
+    assert!(matches!(t.refused("inventory_organize", again), Refusal::Tool(_)));
+    // the same name in two folders is two folders
+    let same = plan_of([("a", "Old", &hats), ("b", "Old", &boxes)], vec![]);
+    let result = t.approved("inventory_organize", same);
+    assert_eq!(Test::made(&result).len(), 2);
+}
+
+#[test]
+fn a_plan_follows_the_rules_of_a_move() {
+    let mut t = Test::new();
+    t.around.protected.insert(CLOTHING);
+    item(&mut t.world, 0x200, HATS);
+    item(&mut t.world, 0x201, OUTFIT);
+    let card = item(&mut t.world, 0x202, ROOT);
+    t.world.inventory.items.get_mut(&card).expect("it").asset_type = 2;
+    let (root, hats) = (ROOT.to_string(), HATS.to_string());
+    let args = plan_of(
+        [("n", "New", &root)],
+        vec![
+            go_items([100, 0x201, 0x202, 0x999, HATS.as_u128()], "n"),
+            go("folder", KEPT.into_iter().chain([CLOTHING, ROOT]), "n"),
+            go_items([0x200], &hats),
+        ],
+    );
+    let job = t.asked("inventory_organize", args);
+    assert_eq!((t.prompt().count, t.prompt().given), (1, Some(15)));
+    for (reason, count) in [
+        ("left_already_there", 1),
+        ("left_protected", 11),
+        ("left_unknown", 1),
+        ("left_wrong_kind", 1),
+    ] {
+        assert_eq!(t.left(reason), Some(Shown::Number(count)), "{reason}");
+    }
+    t.answer(job, true);
+    t.wait(5);
+    let new = Test::made(&t.result(job))[0];
+    assert_eq!((t.at(100), t.at(0x201), t.at(0x202), t.at(0x200)), (new, OUTFIT, ROOT, HATS));
+    // nothing that may move: refused, the folder is not made either
+    let nothing = plan_of([("m", "More", &root)], vec![go_items([0x201], "m")]);
+    assert_eq!(t.refused("inventory_organize", nothing), Refusal::NothingToChange);
+    // always asked when it makes a folder, small or not
+    t.core.choose(Choice::SmallChanges, true, t.now());
+    let job = t.asked("inventory_organize", plan_of([("m", "More", &root)], vec![go_items([101], "m")]));
+    assert_eq!(*t.state(job), State::Asking);
+    t.answer(job, false);
+    // and as any small move when it makes none
+    let small = plan_of([], vec![go_items([101], &hats), go_items([102], &BOXES.to_string())]);
+    let job = t.asked("inventory_organize", small);
+    t.wait(3);
+    assert_eq!(t.result(job)["done"], json!(2));
+    t.around.attended = Attended::Away;
+    let away = plan_of([], vec![go_items([103], &hats)]);
+    assert_eq!(t.refused("inventory_organize", away), Refusal::Away);
+}
+
+#[test]
+fn what_leaves_a_folder_that_moves_does_not_count_as_coming_along() {
+    let mut t = Test::new();
+    for n in 0..4 {
+        item(&mut t.world, 0x300 + n, INNER);
+    }
+    let (root, hats) = (ROOT.to_string(), HATS.to_string());
+    // BOXES goes, INNER with it; one thing of INNER goes elsewhere, one is
+    // sent where it goes anyway
+    let args = plan_of(
+        [("n", "New", &root)],
+        vec![go("folder", [BOXES], "n"), go_items([0x300], &hats), go_items([0x301], "n")],
+    );
+    let job = t.asked("inventory_organize", args);
+    assert_eq!((t.prompt().count, t.left("left_inside")), (2, Some(Shown::Number(1))));
+    let holds = t.prompt().diff[0].holds.expect("a folder");
+    assert_eq!((holds.items, holds.folders), (3, 1));
+    t.answer(job, true);
+    t.wait(5);
+    assert_eq!((t.at(0x300), t.at(0x301)), (HATS, INNER));
+    t.undo();
+    t.wait(5);
+    assert_eq!((t.at(0x300), parent(&t.world.inventory, BOXES)), (INNER, Some(ROOT)));
+}
+
+#[test]
+fn folders_alone_can_be_a_plan() {
+    let mut t = Test::new();
+    let root = ROOT.to_string();
+    let args = plan_of([("a", "Work", &root), ("b", "Done", "a"), ("c", "Older", "b")], vec![]);
+    let job = t.asked("inventory_organize", args);
+    assert_eq!((t.prompt().count, t.prompt().places.len(), t.prompt().given), (3, 3, None));
+    t.answer(job, true);
+    t.wait(8);
+    let made = Test::made(&t.result(job));
+    assert_eq!(parent(&t.world.inventory, made[2]), Some(made[1]));
+    // the user puts something in the inner one: it stays, and so do those
+    // that hold it
+    let change = rules::move_selection(
+        &t.world.inventory,
+        &[Uuid::from_u128(100)],
+        made[2],
+        &HashSet::new(),
+        &HashSet::new(),
+    );
+    demo_mutate(&mut t.world.inventory, ME, change.expect("allowed")).expect("done");
+    let undo = t.undo();
+    t.wait(8);
+    assert_eq!(t.result(undo)[0], json!({ "put_back": 0, "left_as_they_are": 3 }));
+    assert_eq!(parent(&t.world.inventory, made[0]), Some(ROOT));
+}
+
+#[test]
+fn a_plan_stopped_midway_goes_back_whole() {
+    // refused at each step in turn: the folders, then each group of moves
+    for (accepted, done) in [(0, 0), (1, 1), (2, 2), (3, 53)] {
+        let mut t = Test::new();
+        for n in 0..90 {
+            item(&mut t.world, 0x3000 + n, if n % 3 == 0 { BOXES } else { ROOT });
+        }
+        let before = t.arrangement();
+        let root = ROOT.to_string();
+        let args = plan_of(
+            [("a", "Work", &root), ("b", "Done", "a"), ("c", "Older", "a")],
+            vec![
+                go_items((0..45).map(|n| 0x3000 + n), "b"),
+                go_items((45..90).map(|n| 0x3000 + n), "c"),
+            ],
+        );
+        let job = t.asked("inventory_organize", args);
+        t.answer(job, true);
+        for _ in 0..200 {
+            if t.sent.len() == accepted + usize::from(accepted == 3) {
+                break;
+            }
+            t.milliseconds += 50;
+            t.with(|core, viewer, now| core.poll(viewer, now));
+        }
+        t.answers.push_back(Answer::Refuses);
+        t.wait(6);
+        assert_eq!(*t.state(job), State::Failed(REFUSED), "{accepted}");
+        assert_eq!(
+            t.core.can_undo(),
+            (done > 0).then_some(if accepted == 3 { 93 } else { done }),
+            "{accepted}"
+        );
+        if done == 0 {
+            assert_eq!(t.arrangement(), before);
+            continue;
+        }
+        t.undo();
+        t.wait(12);
+        let after = t.arrangement();
+        assert!(before.iter().all(|(id, at)| after[id] == *at), "{accepted}");
+        let made = after.iter().filter(|(id, _)| !before.contains_key(id));
+        assert!(made.map(|(_, at)| *at).all(|at| at == Some(TRASH)), "{accepted}");
+    }
+}
+
+#[test]
+fn a_plan_moves_a_thousand_things_and_takes_the_set_of_a_search() {
+    let mut t = Test::new();
+    for n in 0..1001 {
+        item(&mut t.world, 0x2000 + n, if n < 500 { BOXES } else { INNER });
+    }
+    let set = |t: &mut Test, folder: Uuid| {
+        let found = t
+            .call("inventory_search", json!({ "folder": folder.to_string(), "limit": 1 }))
+            .body();
+        found["set"]["id"].clone()
+    };
+    let (all, inner) = (set(&mut t, BOXES), set(&mut t, INNER));
+    let root = ROOT.to_string();
+    let new = [("a", "Most", root.as_str()), ("b", "Rest", root.as_str())];
+    let args = plan_of(new, vec![json!({ "set": all, "to": "a" })]);
+    assert_eq!(t.refused("inventory_organize", args), Refusal::TooManyIds);
+    let rest = go_items((0..499).map(|n| 0x2000 + n), "b");
+    let args = plan_of(new, vec![json!({ "set": inner, "to": "a" }), rest]);
+    let job = t.asked("inventory_organize", args);
+    assert_eq!(t.prompt().count, 1000);
+    assert!(
+        t.prompt()
+            .query
+            .iter()
+            .any(|line| line.label == "search_found" && line.value == Shown::Number(501))
+    );
+    t.answer(job, true);
+    t.wait(40);
+    let result = t.result(job);
+    assert_eq!(result["done"], json!(1002));
+    let made = Test::made(&result);
+    assert_eq!((t.at(0x2000), t.at(0x2000 + 499), t.at(0x2000 + 1000)), (made[1], BOXES, made[0]));
+    assert!(t.sent.iter().all(|change| change.things() <= 50));
 }

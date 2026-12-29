@@ -149,6 +149,10 @@ pub struct ToolSpec {
     pub requires: &'static [Requirement],
     /// The kinds of ids it takes, as `ids` or `set`; none: it takes neither.
     pub accepts: &'static [EntityKind],
+    /// Its list argument whose entries each name their own things, for a call
+    /// that does not do the same to all of them: the core then reads `ids`,
+    /// `set` and `kind` in each entry. None: once, beside the arguments.
+    pub each: Option<&'static str>,
 }
 
 /// The arguments the core reads and checks: a tool never declares them.
@@ -204,7 +208,16 @@ impl ToolSpec {
         let Some(properties) = schema["properties"].as_object() else {
             return Err(SpecError::Schema);
         };
-        if CORE_ARGUMENTS.iter().any(|name| properties.contains_key(*name)) {
+        let mut own = vec![properties];
+        if let Some(list) = self.each {
+            own.push(
+                schema["properties"][list]["items"]["properties"]
+                    .as_object()
+                    .ok_or(SpecError::Schema)?,
+            );
+        }
+        let core = |own: &serde_json::Map<String, Value>| CORE_ARGUMENTS.iter().any(|name| own.contains_key(*name));
+        if own.into_iter().any(core) {
             return Err(SpecError::CoreArgument);
         }
         let has = |flag| self.flags.has(flag);
@@ -242,7 +255,15 @@ impl ToolSpec {
         if self.coverage().is_some() {
             properties.insert("target".into(), crate::land::Target::schema());
         }
-        if !self.accepts.is_empty() {
+        // where the things are named: beside the arguments, or in each entry
+        let named = match self.each {
+            None => Some(&mut *properties),
+            Some(list) => properties.get_mut(list).and_then(|list| {
+                list["items"]["additionalProperties"] = json!(false);
+                list["items"]["properties"].as_object_mut()
+            }),
+        };
+        if let Some(properties) = named.filter(|_| !self.accepts.is_empty()) {
             let kinds: Vec<&str> = self.accepts.iter().map(|k| k.name()).collect();
             properties.insert(
                 "ids".into(),
@@ -317,6 +338,7 @@ mod tests {
             flags: Flags::of(flags),
             requires,
             accepts: &[],
+            each: None,
         }
     }
 
@@ -379,6 +401,15 @@ mod tests {
             ..tool(&[], CLIP)
         };
         assert_eq!(own_target.check(), Err(SpecError::CoreArgument));
+        // nor in the entries of a list, which must be one of entries
+        let listed = |schema| ToolSpec {
+            schema,
+            each: Some("moves"),
+            ..tool(&[], &[])
+        };
+        let own_ids = listed(|| json!({ "type": "object", "properties": { "moves": { "items": { "properties": { "ids": {} } } } } }));
+        assert_eq!(own_ids.check(), Err(SpecError::CoreArgument));
+        assert_eq!(listed(no_arguments).check(), Err(SpecError::Schema));
     }
 
     #[test]
@@ -390,6 +421,7 @@ mod tests {
         }
         let full = ToolSpec {
             accepts: &[EntityKind::Item, EntityKind::Folder],
+            each: None,
             schema: || json!({ "type": "object", "properties": { "tag": {} }, "required": ["tag"] }),
             ..tool(&[], CLIP)
         };
@@ -399,6 +431,27 @@ mod tests {
         }
         assert!(full.check_arguments(&json!({ "tag": 1, "set": "s1" })).is_ok());
         assert!(full.check_arguments(&json!({ "set": "s1" })).is_err());
+    }
+
+    #[test]
+    fn a_list_names_its_things_entry_by_entry() {
+        let list = ToolSpec {
+            accepts: &[EntityKind::Item, EntityKind::Folder],
+            each: Some("moves"),
+            schema: || {
+                let entry = json!({ "type": "object", "properties": { "to": {} }, "required": ["to"] });
+                json!({ "type": "object", "properties": { "moves": { "type": "array", "items": entry } } })
+            },
+            ..tool(&[], &[])
+        };
+        assert_eq!(list.check(), Ok(()));
+        let schema = list.full_schema();
+        assert!(schema["properties"].get("ids").is_none(), "not for the whole call");
+        let entry = &schema["properties"]["moves"]["items"];
+        for name in ["to", "ids", "set", "kind"] {
+            assert!(entry["properties"].get(name).is_some(), "{name}");
+        }
+        assert_eq!(entry["additionalProperties"], json!(false));
     }
 
     #[test]

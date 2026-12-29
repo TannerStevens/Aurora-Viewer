@@ -99,6 +99,7 @@ left out unless asked for. `incomplete` means some folders are not loaded yet.",
         flags: Flags::NONE,
         requires: &[],
         accepts: &[],
+        each: None,
     },
     ToolSpec {
         name: "inventory_items",
@@ -109,6 +110,7 @@ rights of the user, owner, asset. Use `offset` to read further.",
         flags: Flags::NONE,
         requires: &[],
         accepts: &[EntityKind::Item],
+        each: None,
     },
     ToolSpec {
         name: "inventory_folder",
@@ -119,6 +121,7 @@ user's inventory.",
         flags: Flags::NONE,
         requires: &[],
         accepts: &[],
+        each: None,
     },
 ];
 
@@ -217,7 +220,7 @@ impl Provider for InventoryProvider {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         let answer = match call.tool() {
-            "inventory_search" => Search::read(call.arguments()).and_then(|search| look.search(&search, time)),
+            "inventory_search" => Search::read(call.arguments(), time).and_then(|search| look.search(&search, time)),
             "inventory_items" => {
                 let ids = call.selection().map(|s| &s.ids[..]).unwrap_or_default();
                 look.items(ids, call.arguments())
@@ -307,7 +310,8 @@ struct Search {
 }
 
 impl Search {
-    fn read(args: &Value) -> Read<Search> {
+    /// `time`: now, in seconds since 1970.
+    fn read(args: &Value, time: i64) -> Read<Search> {
         let mut nodes = Vec::new();
         let mut conditions = Vec::new();
         let mut note = |field, value| conditions.push(Condition { field, value });
@@ -359,14 +363,17 @@ impl Search {
             }));
             note("worn", ConditionValue::Label(if worn { "yes" } else { "no" }));
         }
-        for (name, age) in [("newer_than_days", Age::Newer), ("older_than_days", Age::Older)] {
+        for (name, field, age) in [
+            ("newer_than_days", "acquired_after", Age::Newer),
+            ("older_than_days", "acquired_before", Age::Older),
+        ] {
             if let Some(days) = number(args, name, 1..=36_500)? {
                 nodes.push(Node::Rule(Rule {
                     age,
                     hours: days as u32 * 24,
                     ..Rule::of(Field::Date)
                 }));
-                note(name, ConditionValue::Number(days));
+                note(field, ConditionValue::Day(acquired(time, days)));
             }
         }
         let (links_name, links) = word(args, "links", &LINKS)?.unwrap_or(LINKS[0]);
@@ -392,6 +399,11 @@ impl Search {
             conditions,
         })
     }
+}
+
+/// The moment an age in days goes back to, to the hour as the search takes it.
+fn acquired(time: i64, days: i64) -> i64 {
+    time / 3600 * 3600 - days * 86_400
 }
 
 /// The inventory as one call sees it.

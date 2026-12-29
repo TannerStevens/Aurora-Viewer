@@ -3565,7 +3565,8 @@ read before the first use; Turn on opens the link for the run. The log says
 logs. Asset ids follow the rule of a real session, unlike the demo's windows.
 
 `move`: the demo assistant asks to move the objects it finds into a new
-folder. The request opens with "Move 9 items to a new folder", then shows the
+folder. The request opens with "Move 9 items to a new folder “Tidied
+objects”", then shows the
 folders they leave (red minus) and the new one with all of them (green plus).
 Approve it, look at the inventory window (the folder "Tidied
 objects"), then press "Undo its changes": all goes back and the folder is in
@@ -3603,19 +3604,23 @@ the lines `"event":"changed"` in the log's folder ("Open the log"). Press
 `log-auto` approves both requests (at frame 900, then every 600 frames).
 
 `organize`: a folder "Current products" is added to the demo inventory, with
-eight product folders of about ten things each. The assistant asks three times
-in a row: to make the folder "Backlog", to move the three products of 2023 into
-a new folder "2023" in it, then the three of 2024 into "2024". Each folder that
-moves says what goes with it ("12 items"; "Willow Bench (2023)" has a folder
-inside too), and the line under the title adds them up. Add
+eight product folders of about ten things each. The assistant asks once, for a
+whole plan: a new folder "Backlog", "2023" and "2024" in it, and the three
+products of each year into them. The request opens with "Reorganize: 6 folders
+into 3 new folders", then shows "From Current products", which opens on the
+six, and the new folders as a tree, each with what arrives in it. Each folder
+that moves says what goes with it ("12 items"; "Willow Bench (2023)" has a
+folder inside too), and the line under the title adds them up. Approved, "Undo
+its changes" puts the six back and the three new folders in the Trash. Add
 `AURORA_DEMO_INVENTORY=aurora-creator` to do it among 2,000 folders.
-Click Allow first, then answer each.
-`organize-auto` allows it and approves the three (frames 900, 1500 and 2100).
+Click Allow first, then answer.
+`organize-auto` allows it, approves it at frame 900 and undoes it at frame 2100.
 
 `bulk`: on the inventory of `AURORA_DEMO_INVENTORY=creator`, which it seeds by
 itself when the variable is not there. The assistant searches the objects older
 than a number of days, goes back in time until it finds 1,000 or less, and asks
-to move them all into one new folder. The request says how many they are, "From
+to move them all into one new folder. The request says how many they are, the
+day the search went back to ("Acquired before: 12 Jul 2012"), "From
 … folders" (opens on each folder and what leaves it), and the new folder with
 the first six. Both lists scroll, and the buttons stay in the window. Approved,
 the move takes about 20 seconds, 50 things a second. With `AURORA_PROFILE=1`,
