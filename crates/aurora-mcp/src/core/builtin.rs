@@ -2,7 +2,7 @@
 //! undo. They follow the same rules as the others.
 
 use super::{ApprovedCall, Core, Host, Reply};
-use crate::approval::{Line, Proposal, Shown};
+use crate::approval::Proposal;
 use crate::job::JobId;
 use crate::policy::{AreaState, Attended};
 use crate::spec::{Flag, Flags, Scope, ToolSpec};
@@ -82,10 +82,7 @@ Small changes made without asking are undone together.",
 
 pub(super) fn undo_proposal(things: u32) -> Proposal {
     Proposal {
-        lines: vec![Line {
-            label: "operation",
-            value: Shown::Label("undo"),
-        }],
+        action: "undo",
         count: things as usize,
         grid_actions: things,
         ..Proposal::default()

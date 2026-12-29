@@ -872,7 +872,9 @@ impl Core {
         if kind == Kind::Plan && !proposal.preview {
             return Err(Refusal::NoPreview);
         }
-        if let Some(things) = &proposal.things {
+        let named = proposal.changed();
+        // (a tool that is given nothing may still make something)
+        if let Some(things) = named.filter(|things| ready.call.selection.is_some() || !things.is_empty()) {
             // what will change is some of what the call gave, or nothing
             let given: HashSet<Uuid> = ready.call.selection.iter().flat_map(|s| s.ids.iter().copied()).collect();
             if things.is_empty() || !things.iter().all(|id| given.contains(id)) {

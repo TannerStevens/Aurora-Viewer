@@ -18501,12 +18501,10 @@ agent-link-is-off = AI assistants cannot connect
 agent-link-is-off-hint = The link is off in Preferences › Privacy, or could not start.
 agent-link-open-preferences = Preferences
 agent-link-failed = The link for AI assistants could not start
-agent-link-change = It asks to make a change
 agent-link-change-things = { $count ->
     [one] { $count } thing will change
    *[other] { $count } things will change
     }
-agent-link-change-among = Among them: { $names }
 agent-link-change-irreversible = This cannot be undone.
 agent-link-chosen-by-assistant = chosen by the assistant:
 agent-link-quoted = “{ $text }”
@@ -18551,10 +18549,6 @@ agent-link-small-changes-left = { $count ->
     }
 agent-link-change-given = Out of { $count } it named; the others stay where they are.
 agent-link-change-all = See them all
-agent-link-line-operation = It wants to:
-agent-link-line-destination = Into:
-agent-link-line-new-folder = New folder:
-agent-link-line-made-in = Made in:
 agent-link-line-with-contents = With all they hold:
 agent-link-line-left-there = Left out, there already:
 agent-link-line-left-protected = Left out, protected:
@@ -18571,10 +18565,6 @@ agent-link-line-links = Links:
 agent-link-line-trash = Trash:
 agent-link-line-library = Library:
 agent-link-line-folder = In the folder:
-agent-link-value-move-items = Move items
-agent-link-value-move-folders = Move folders
-agent-link-value-create-folder = Make a folder
-agent-link-value-undo = Undo its last change
 agent-link-value-not-loaded = Not all loaded yet
 agent-link-value-included = Included
 agent-link-value-only = Only these
@@ -18588,15 +18578,8 @@ agent-link-undo-scope = { $count ->
 agent-link-log-unasked = Changed without asking: { $tool }, { $count }
 agent-link-log-put-back-except = A change was put back, except { $count } left as they are
 agent-link-disclosure-can-change = It can also move your inventory items and folders, make folders, and put on or take off your clothes and attachments, which others see. You approve each change in the viewer, unless you let small inventory ones run for a connection: a change of outfit always asks. You can undo what it did.
-agent-link-comes-off = This comes off:
-agent-link-moves = This moves to another place:
-agent-link-temporary-attachment = Worn for an experience ({ $point }), cannot come back
-agent-link-line-attach-to = On:
 agent-link-line-left-worn = Left out, worn already:
 agent-link-line-left-not-worn = Left out, not worn:
-agent-link-value-wear = Wear, added to your outfit
-agent-link-value-wear-replacing = Wear, replacing what is there
-agent-link-value-take-off = Take off
 agent-link-disclosure-pictures = It can ask for pictures of your avatar, alone: nobody else and nothing of the place is in them. You are asked every time, for one picture or several angles at once, and the activity shows each picture sent.
 agent-link-look = It asks to see your avatar
 agent-link-look-count = { $count ->
@@ -18611,4 +18594,67 @@ agent-link-value-left = Its left
 agent-link-value-right = Its right
 agent-link-value-face = The front, face only
 agent-link-taking-pictures = Taking the pictures: { $done } of { $total }
+agent-link-new-request = A new request
+agent-link-do-move-items = { $count ->
+    [one] Move { $count } item to { $place }
+   *[other] Move { $count } items to { $place }
+    }
+agent-link-do-move-items-new = { $count ->
+    [one] Move { $count } item to a new folder
+   *[other] Move { $count } items to a new folder
+    }
+agent-link-do-move-folders = { $count ->
+    [one] Move { $count } folder to { $place }
+   *[other] Move { $count } folders to { $place }
+    }
+agent-link-do-move-folders-new = { $count ->
+    [one] Move { $count } folder to a new folder
+   *[other] Move { $count } folders to a new folder
+    }
+agent-link-do-create-folder = Make a new folder in { $place }
+agent-link-do-wear = { $count ->
+    [one] Put on { $count } item
+   *[other] Put on { $count } items
+    }
+agent-link-do-wear-replacing = { $count ->
+    [one] Put on { $count } item, replacing what is there
+   *[other] Put on { $count } items, replacing what is there
+    }
+agent-link-do-take-off = { $count ->
+    [one] Take off { $count } item
+   *[other] Take off { $count } items
+    }
+agent-link-do-undo = { $count ->
+    [one] Undo its last change: { $count } thing goes back
+   *[other] Undo its last change: { $count } things go back
+    }
+agent-link-diff-new = new
+agent-link-diff-within = in { $place }
+agent-link-diff-more = and { $count } more
+agent-link-diff-more-places = { $count ->
+    [one] and { $count } more place
+   *[other] and { $count } more places
+    }
+agent-link-diff-from-folders = { $count ->
+    [one] From { $count } folder
+   *[other] From { $count } folders
+    }
+agent-link-diff-from-places = { $count ->
+    [one] From { $count } place
+   *[other] From { $count } places
+    }
+agent-link-holds-items = { $count ->
+    [one] { $count } item
+   *[other] { $count } items
+    }
+agent-link-holds-folders = { $count ->
+    [one] { $count } folder inside
+   *[other] { $count } folders inside
+    }
+agent-link-holds-both = { $items }, { $folders }
+agent-link-holds-nothing = empty
+agent-link-diff-comes-off-too = comes off too
+agent-link-diff-moves-too = moves too
+agent-link-where-last-worn = Where it was last worn
+agent-link-value-temporary = Worn for an experience, cannot come back
 cli-mcp-stdio-terminal = --mcp-stdio is for an AI assistant: it starts this program as its MCP server. See docs/AGENT_LINK.md.

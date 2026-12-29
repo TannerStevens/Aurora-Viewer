@@ -2457,7 +2457,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_SCRIPTS=<mode>` | Editing and saving scripts offline |
 | `AURORA_DEMO_SCRIPT_RECOVERY=1\|recover\|edit` | Copies of unsaved scripts and their recovery at login |
 | `AURORA_DEMO_EDITOR_SYNC=1\|<port>` | External script editor sync with a local demo editor |
-| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|wear\|look\|log\|small` | Agent Link: a local demo assistant connects, reads or tidies the demo inventory, changes the outfit, asks to see the avatar, or reads back what it changed |
+| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|wear\|look\|log\|small\|organize\|bulk` | Agent Link: a local demo assistant connects, reads or tidies the demo inventory (`organize`, `bulk`: large moves), changes the outfit, asks to see the avatar, or reads back what it changed |
 | `AURORA_DEMO_AGENT_PRESENT=1\|0` | Agent Link in the demo: somebody is (1) or is not (0) at the computer, whatever is true |
 | `AURORA_AGENT_LINK=1\|0` | Agent Link on or off for this launch, the setting untouched |
 | `AURORA_AGENT_LINK_PORT=<port>` | Agent Link on this port of 127.0.0.1 (1024 or above) instead of one the system picks |
@@ -3544,7 +3544,7 @@ line 6."; the demo compiler says `(5, 9)`, counted from 0). The log says `demo e
 the computer. A port already in use shows "Could not start external editor
 server on port …" instead.
 
-**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small`**: Agent Link
+**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small|organize|bulk`**: Agent Link
 ([AGENT_LINK.md](AGENT_LINK.md)) in the demo, which never follows the
 user's own setting: the scenario turns the switch of Preferences › Privacy
 on in the demo's own settings at frame 280, and the link follows that switch
@@ -3565,7 +3565,9 @@ read before the first use; Turn on opens the link for the run. The log says
 logs. Asset ids follow the rule of a real session, unlike the demo's windows.
 
 `move`: the demo assistant asks to move the objects it finds into a new
-folder. Approve it, look at the inventory window (the folder "Tidied
+folder. The request opens with "Move 9 items to a new folder", then shows the
+folders they leave (red minus) and the new one with all of them (green plus).
+Approve it, look at the inventory window (the folder "Tidied
 objects"), then press "Undo its changes": all goes back and the folder is in
 the Trash. `small`: it asks for a folder, then moves 4 things at a time into
 it. With "Small inventory changes without asking" turned on, the moves run
@@ -3573,8 +3575,9 @@ until 25 things have changed, then it asks again.
 
 `wear`: the avatar wears the demo outfit and a two-prim backpack on the spine.
 The assistant reads the attachment points and the outfit, then asks to put the
-backpack where the mesh hair is, replacing it: the request says that the hair
-comes off and that the backpack moves. Approve it: the backpack jumps to the
+backpack where the mesh hair is, replacing it: the request ("Put on 1 item,
+replacing what is there") shows the backpack leaving the spine, then the skull
+with the hair, which "comes off too", and the backpack. Approve it: the backpack jumps to the
 head. It then asks to take the backpack off. "Undo its changes" puts back the
 last approved change: before the second request is answered, the backpack goes
 to the spine again and the hair comes back (it is invisible in the demo: look
@@ -3592,11 +3595,32 @@ nothing is remembered. The pictures sent are also files, in the log's folder
 `log`: the assistant asks for the same move as `move`. Approved, it calls
 `activity_log`, which shows in the activity, and asks to move back the things
 that came from the same folder as the first, from what the log says of them
-(no Undo). Approve that too: they are in their folder again, and it reads the
+(no Undo). That second request says "A new request" above it, lit for a
+moment, and its Approve button wakes up after 1.5 s instead of 0.7. Approve that too: they are in their folder again, and it reads the
 log once more. The answers are in the viewer's log (`demo agent link:`), and
 the lines `"event":"changed"` in the log's folder ("Open the log"). Press
 "Delete the log" and the next `activity_log` has nothing from before.
 `log-auto` approves both requests (at frame 900, then every 600 frames).
+
+`organize`: a folder "Current products" is added to the demo inventory, with
+eight product folders of about ten things each. The assistant asks three times
+in a row: to make the folder "Backlog", to move the three products of 2023 into
+a new folder "2023" in it, then the three of 2024 into "2024". Each folder that
+moves says what goes with it ("12 items"; "Willow Bench (2023)" has a folder
+inside too), and the line under the title adds them up. Add
+`AURORA_DEMO_INVENTORY=aurora-creator` to do it among 2,000 folders.
+Click Allow first, then answer each.
+`organize-auto` allows it and approves the three (frames 900, 1500 and 2100).
+
+`bulk`: on the inventory of `AURORA_DEMO_INVENTORY=creator`, which it seeds by
+itself when the variable is not there. The assistant searches the objects older
+than a number of days, goes back in time until it finds 1,000 or less, and asks
+to move them all into one new folder. The request says how many they are, "From
+… folders" (opens on each folder and what leaves it), and the new folder with
+the first six. Both lists scroll, and the buttons stay in the window. Approved,
+the move takes about 20 seconds, 50 things a second. With `AURORA_PROFILE=1`,
+`ui` must not grow with the request open, its lists open or not.
+`bulk-auto` approves it (frame 900, or 600 frames later).
 
 `move-auto` and `small-auto` click in the user's place, for captures: the connection accepted
 after frame 420, the first request approved at frame 900 and, for
@@ -15318,6 +15342,14 @@ separate searches enabled and disabled; that preference controls only the text.
   and close one by one, and only the rows in sight are drawn; `-open`
   expands them all. With `AURORA_PROFILE=1`, `ui` stays under 1 ms (it was
   about 17 ms, all open, before the tab used the result tree).
+- `creator` (`aurora-creator`: in Aurora's window): a creator who never sorted
+  anything since 2012: 2,000 folders directly under My Inventory, 1 to 40
+  things in each (10 on average, about 20,000 in all, most of them objects,
+  some without copy or without transfer), 50 of them with folders inside, two
+  or three deep. A quarter of the things are older than their folder, so that
+  the oldest are in hundreds of folders. The same names in every run. The log
+  says how long it took (`demo inventory of a creator: …`). `big` is the
+  other way round: few folders at the top, many things in them.
 - `big[:<items>]`: a long-time resident's inventory, 30,000 items by
   default in about a tenth as many folders, five levels deep (store
   brands, products, extras, fit packs) and a loose folder of 2,000 objects,

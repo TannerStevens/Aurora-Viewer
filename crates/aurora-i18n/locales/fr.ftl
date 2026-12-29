@@ -18516,12 +18516,10 @@ agent-link-is-off = Les assistants IA ne peuvent pas se connecter
 agent-link-is-off-hint = Le lien est désactivé dans Préférences › Confidentialité, ou n’a pas pu démarrer.
 agent-link-open-preferences = Préférences
 agent-link-failed = Le lien pour les assistants IA n’a pas pu démarrer
-agent-link-change = Il demande à faire une modification
 agent-link-change-things = { $count ->
     [one] { $count } élément sera modifié
    *[other] { $count } éléments seront modifiés
     }
-agent-link-change-among = Parmi eux : { $names }
 agent-link-change-irreversible = C’est irréversible.
 agent-link-chosen-by-assistant = choisi par l’assistant :
 agent-link-quoted = « { $text } »
@@ -18566,10 +18564,6 @@ agent-link-small-changes-left = { $count ->
     }
 agent-link-change-given = Sur { $count } qu’il a désignés ; les autres restent où ils sont.
 agent-link-change-all = Tout voir
-agent-link-line-operation = Il veut :
-agent-link-line-destination = Vers :
-agent-link-line-new-folder = Nouveau dossier :
-agent-link-line-made-in = Créé dans :
 agent-link-line-with-contents = Avec tout leur contenu :
 agent-link-line-left-there = Laissés, déjà sur place :
 agent-link-line-left-protected = Laissés, protégés :
@@ -18586,10 +18580,6 @@ agent-link-line-links = Liens :
 agent-link-line-trash = Corbeille :
 agent-link-line-library = Bibliothèque :
 agent-link-line-folder = Dans le dossier :
-agent-link-value-move-items = Déplacer des objets
-agent-link-value-move-folders = Déplacer des dossiers
-agent-link-value-create-folder = Créer un dossier
-agent-link-value-undo = Annuler sa dernière modification
 agent-link-value-not-loaded = Pas encore tout chargé
 agent-link-value-included = Inclus
 agent-link-value-only = Seulement ceux-ci
@@ -18603,15 +18593,8 @@ agent-link-undo-scope = { $count ->
 agent-link-log-unasked = Modifié sans demander : { $tool }, { $count }
 agent-link-log-put-back-except = Une modification a été annulée, sauf { $count } laissés tels quels
 agent-link-disclosure-can-change = Il peut aussi déplacer les objets et les dossiers de votre inventaire, créer des dossiers, et mettre ou enlever vos vêtements et vos accessoires, ce que les autres voient. Vous approuvez chaque modification dans le viewer, sauf si vous laissez passer les petites de l’inventaire pour une connexion : un changement de tenue demande toujours. Vous pouvez annuler ce qu’il a fait.
-agent-link-comes-off = Ceci sera enlevé :
-agent-link-moves = Ceci changera de place :
-agent-link-temporary-attachment = Porté pour une expérience ({ $point }), ne pourra pas revenir
-agent-link-line-attach-to = Sur :
 agent-link-line-left-worn = Laissés, déjà portés :
 agent-link-line-left-not-worn = Laissés, non portés :
-agent-link-value-wear = Porter, en plus de votre tenue
-agent-link-value-wear-replacing = Porter, à la place de ce qui s’y trouve
-agent-link-value-take-off = Enlever
 agent-link-disclosure-pictures = Il peut demander des images de votre avatar, seul : personne d’autre et rien du lieu n’y figure. La question vous est posée à chaque fois, pour une image ou plusieurs angles à la fois, et l’activité montre chaque image envoyée.
 agent-link-look = Il demande à voir votre avatar
 agent-link-look-count = { $count ->
@@ -18626,4 +18609,70 @@ agent-link-value-left = De sa gauche
 agent-link-value-right = De sa droite
 agent-link-value-face = De face, le visage seul
 agent-link-taking-pictures = Prise des images : { $done } sur { $total }
+agent-link-new-request = Une nouvelle demande
+agent-link-do-move-items = { $count ->
+    [one] Déplacer { $count } objet vers { $place }
+   *[other] Déplacer { $count } objets vers { $place }
+    }
+agent-link-do-move-items-new = { $count ->
+    [one] Déplacer { $count } objet vers un nouveau dossier
+   *[other] Déplacer { $count } objets vers un nouveau dossier
+    }
+agent-link-do-move-folders = { $count ->
+    [one] Déplacer { $count } dossier vers { $place }
+   *[other] Déplacer { $count } dossiers vers { $place }
+    }
+agent-link-do-move-folders-new = { $count ->
+    [one] Déplacer { $count } dossier vers un nouveau dossier
+   *[other] Déplacer { $count } dossiers vers un nouveau dossier
+    }
+agent-link-do-create-folder = Créer un nouveau dossier dans { $place }
+agent-link-do-wear = { $count ->
+    [one] Porter { $count } objet
+   *[other] Porter { $count } objets
+    }
+agent-link-do-wear-replacing = { $count ->
+    [one] Porter { $count } objet, à la place de ce qui s’y trouve
+   *[other] Porter { $count } objets, à la place de ce qui s’y trouve
+    }
+agent-link-do-take-off = { $count ->
+    [one] Enlever { $count } objet
+   *[other] Enlever { $count } objets
+    }
+agent-link-do-undo = { $count ->
+    [one] Annuler sa dernière modification : { $count } élément revient en place
+   *[other] Annuler sa dernière modification : { $count } éléments reviennent en place
+    }
+agent-link-diff-new = nouveau
+agent-link-diff-within = dans { $place }
+agent-link-diff-more = { $count ->
+    [one] et { $count } autre
+   *[other] et { $count } autres
+    }
+agent-link-diff-more-places = { $count ->
+    [one] et { $count } autre emplacement
+   *[other] et { $count } autres emplacements
+    }
+agent-link-diff-from-folders = { $count ->
+    [one] Depuis { $count } dossier
+   *[other] Depuis { $count } dossiers
+    }
+agent-link-diff-from-places = { $count ->
+    [one] Depuis { $count } emplacement
+   *[other] Depuis { $count } emplacements
+    }
+agent-link-holds-items = { $count ->
+    [one] { $count } objet
+   *[other] { $count } objets
+    }
+agent-link-holds-folders = { $count ->
+    [one] { $count } dossier à l’intérieur
+   *[other] { $count } dossiers à l’intérieur
+    }
+agent-link-holds-both = { $items }, { $folders }
+agent-link-holds-nothing = vide
+agent-link-diff-comes-off-too = enlevé aussi
+agent-link-diff-moves-too = déplacé aussi
+agent-link-where-last-worn = Là où il a été porté en dernier
+agent-link-value-temporary = Porté pour une expérience, ne pourra pas revenir
 cli-mcp-stdio-terminal = --mcp-stdio est destiné à un assistant IA, qui lance ce programme comme serveur MCP. Voir docs/AGENT_LINK.md.

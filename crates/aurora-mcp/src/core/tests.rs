@@ -3,8 +3,9 @@
 mod activity;
 
 use super::*;
-use crate::approval::{Also, Consequence, Line, Shown};
+use crate::approval::{Line, Shown};
 use crate::budget::ObjectRoom;
+use crate::diff::{Delta, Place as Spot, Worn};
 use crate::job::MAX_KEPT;
 use crate::land::tests::{REGION, cells};
 use crate::output::tests::{ME, PROTECTED, Rules, STRANGER, picture};
@@ -559,7 +560,6 @@ fn a_change_waits_for_the_user_and_takes_the_frozen_list() {
     for line in prompt.lines.iter().chain(&prompt.query) {
         assert!(matches!(line.value, Shown::FromAssistant { .. }), "{line:?}");
     }
-    assert!(prompt.samples.is_empty());
     let status = t.done("job_status", json!({ "job": job.to_string() }));
     assert_eq!(status["state"], "waiting_for_the_user");
 
@@ -885,7 +885,11 @@ fn arranging(t: &mut Test, count: u32) -> Value {
         grid_actions: count,
         ..Proposal::default()
     };
-    let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+    arguments_of(count)
+}
+
+fn arguments_of(count: u32) -> Value {
+    let ids: Vec<String> = (0..u128::from(count)).map(|n| Uuid::from_u128(n).to_string()).collect();
     json!({ "ids": ids })
 }
 
@@ -1044,10 +1048,14 @@ fn no_small_change_while_the_user_is_away() {
 fn wearing(t: &mut Test, count: u32) -> JobId {
     let arguments = arranging(t, count);
     t.viewer.proposal.grid_actions = 1;
-    t.viewer.proposal.also = vec![Consequence {
-        what: Also::ComesOff,
-        name: "Old hat".into(),
-    }];
+    let point = |n| Spot::Worn(Worn::Point(n));
+    let ids = (0..u128::from(count)).map(Uuid::from_u128);
+    let mut diff: Vec<Delta> = ids.map(|id| Delta::own(id, Spot::Nowhere, point(2))).collect();
+    diff.push(Delta {
+        along: true,
+        ..Delta::own(Uuid::from_u128(500), point(2), Spot::Nowhere)
+    });
+    t.viewer.proposal.diff = Some(diff);
     t.viewer.applied.push_back(Applied::Later(TEN_MINUTES));
     t.pending("wear", arguments)
 }
@@ -1059,7 +1067,7 @@ fn an_outfit_is_asked_every_time_and_counts_as_one_action() {
     let job = wearing(&mut t, 12);
     assert_eq!(*t.state(job), State::Asking, "the choice for small changes is not for it");
     let (_, prompt) = t.core.prompts().next().expect("a request");
-    assert_eq!((prompt.kind, prompt.count, prompt.also.len()), (Kind::Batch, 12, 1));
+    assert_eq!((prompt.kind, prompt.count, prompt.diff.len()), (Kind::Batch, 12, 13));
     t.answer(job, true);
     for _ in 0..3 {
         t.poll(1000);
@@ -1098,7 +1106,24 @@ fn a_change_of_nothing_or_of_other_things_is_refused() {
     // the request says both numbers
     t.viewer.proposal.things = Some([Uuid::from_u128(1)].into());
     t.pending("arrange", arguments);
-    assert_eq!(t.core.prompts().next().map(|(_, p)| (p.count, p.given)), Some((1, Some(3))));
+    let asked = t.core.prompts().next().map(|(job, p)| (job, p.count, p.given)).expect("a request");
+    assert_eq!((asked.1, asked.2), (1, Some(3)));
+    t.answer(asked.0, false);
+    // the same of what a diff names; what comes along was not given
+    let to = |n| Delta::own(Uuid::from_u128(n), Spot::Nowhere, Spot::Worn(Worn::Point(1)));
+    t.viewer.proposal.diff = Some(Vec::new());
+    assert_eq!(
+        t.refused("arrange", arguments_of(3)),
+        Refusal::NothingToChange,
+        "whatever `things` says"
+    );
+    let mut diff = vec![to(1), to(99)];
+    t.viewer.proposal.diff = Some(diff.clone());
+    assert_eq!(t.refused("arrange", arguments_of(3)), Refusal::NothingToChange);
+    diff[1].along = true;
+    t.viewer.proposal.diff = Some(diff);
+    let job = t.pending("arrange", arguments_of(3));
+    assert_eq!(t.core.prompts().next().map(|(asked, p)| (asked, p.count)), Some((job, 1)));
 }
 
 /// A change of `count` things that runs, 50 at a time.

@@ -30,6 +30,7 @@ use crate::world::land::BuildRight;
 use aurora_mcp::approval::Proposal;
 use aurora_mcp::audit::{End, Event as Logged};
 use aurora_mcp::budget::{GridToken, Limits, LookupToken};
+use aurora_mcp::diff::{Place as Spot, Worn};
 use aurora_mcp::history::{Described, Earlier};
 use aurora_mcp::job::{JobId, State, Step, Tick, Undoable};
 use aurora_mcp::land::{CellMask, LandFacts, Place, Region};
@@ -209,6 +210,20 @@ impl Providers {
     fn of_job(&mut self, job: JobId) -> Option<&mut dyn Provider> {
         let n = *self.by_job.get(&job)?;
         Some(self.list.get_mut(n)?.as_mut())
+    }
+}
+
+/// A place of a request, for the user, by the names of now.
+pub fn place_name(world: &World, place: &Spot) -> String {
+    match place {
+        Spot::Nowhere => String::new(),
+        Spot::Folder(folder) | Spot::NewFolder { within: folder, .. } => inventory::edit::path(&world.inventory, *folder),
+        Spot::Worn(Worn::Point(point)) => outfit::place_name(world, *point).to_owned(),
+        Spot::Worn(Worn::Layer(kind)) => {
+            let kinds = crate::world::appearance::wearables();
+            kinds.get(usize::from(*kind)).copied().unwrap_or("?").to_owned()
+        }
+        Spot::Worn(Worn::WhereLast) => aurora_i18n::tr!("agent-link-where-last-worn").to_owned(),
     }
 }
 

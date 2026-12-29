@@ -343,10 +343,10 @@ fn the_request_counts_what_moves_and_what_does_not() {
     let job = t.asked("inventory_move", items(ids, HATS));
     let prompt = t.prompt();
     assert_eq!((prompt.count, prompt.given), (5, Some(9)));
-    assert_eq!(prompt.samples.len(), 5);
-    assert_eq!(prompt.ids.as_ref().map(|ids| ids.len()), Some(5));
-    assert_eq!(t.left("operation"), Some(Shown::Label("move_items")));
-    assert_eq!(t.left("destination"), Some(Shown::Name("Hats".into())));
+    assert_eq!(prompt.action, "move_items");
+    // what moves, from where to where, and nothing of what stays
+    let row = |n| Delta::own(Uuid::from_u128(n), Place::Folder(ROOT), Place::Folder(HATS));
+    assert_eq!(prompt.diff, (100..105).map(row).collect::<Vec<_>>());
     for reason in ["left_already_there", "left_protected", "left_unknown", "left_wrong_kind"] {
         assert_eq!(t.left(reason), Some(Shown::Number(1)), "{reason}");
     }
@@ -354,6 +354,41 @@ fn the_request_counts_what_moves_and_what_does_not() {
     t.answer(job, false);
     assert_eq!(t.refused("inventory_move", items([0x200], HATS)), Refusal::NothingToChange);
     assert!(t.sent.is_empty());
+}
+
+#[test]
+fn a_move_into_a_new_folder_says_so_and_the_log_says_the_same_of_each_thing() {
+    let mut t = Test::new();
+    item(&mut t.world, 0x200, BOXES);
+    let job = t.asked("inventory_move", into_new([100, 0x200], HATS, "Tidied"));
+    let request = t.prompt().clone();
+    let new = Place::NewFolder {
+        name: Shown::FromAssistant {
+            quoted: "Tidied".into(),
+            characters: 6,
+        },
+        within: HATS,
+    };
+    assert_eq!((request.action, request.count), ("move_items", 2));
+    assert!(request.diff.iter().all(|delta| delta.to == new));
+    let places: Vec<&Place> = request.places.iter().map(|at| &at.place).collect();
+    assert_eq!(places, [&Place::Folder(ROOT), &Place::Folder(BOXES), &new]);
+    assert_eq!(crate::mcp::place_name(&t.world, &new), "Hats");
+    t.answer(job, true);
+    t.wait(5);
+    let made = t.world.inventory.folders[&HATS].children[0];
+    let body = t.call("activity_log", json!({ "limit": 1 })).body();
+    let rows = body["result"]["changes"][0]["things"].as_array().expect("rows").clone();
+    let moved: Vec<&Value> = rows.iter().filter(|row| row["did"] == "moved").collect();
+    assert_eq!(moved.len(), request.diff.len());
+    for (row, delta) in moved.into_iter().zip(&request.diff) {
+        let (Thing::Own(id), Place::Folder(from)) = (&delta.thing, &delta.from) else {
+            panic!("{delta:?}")
+        };
+        assert_eq!(row["id"]["item"], json!(id.to_string()));
+        assert_eq!(row["from"]["id"]["folder"], json!(from.to_string()));
+        assert_eq!(row["to"]["id"]["folder"], json!(made.to_string()));
+    }
 }
 
 #[test]
@@ -366,7 +401,12 @@ fn a_folder_takes_along_what_it_holds_and_never_goes_into_itself() {
     let job = t.asked("inventory_move", folders([BOXES, INNER], HATS));
     assert_eq!(t.prompt().count, 1);
     assert_eq!(t.left("left_inside"), Some(Shown::Number(1)));
-    assert_eq!(t.left("with_contents"), Some(Shown::Number(31)));
+    let holds = Holds {
+        items: 30,
+        folders: 1,
+        partly: false,
+    };
+    assert_eq!(t.prompt().diff[0].holds, Some(holds), "at any depth");
     t.answer(job, false);
     assert_eq!(t.refused("inventory_move", folders([BOXES], INNER)), Refusal::NothingToChange);
     // one folder, yet no small change
@@ -380,6 +420,7 @@ fn a_folder_takes_along_what_it_holds_and_never_goes_into_itself() {
     inv.folders.get_mut(&INNER).expect("there").state = FetchState::Unknown;
     let job = t.asked("inventory_move", folders([BOXES], HATS));
     assert_eq!(*t.state(job), State::Asking);
+    assert!(t.prompt().diff[0].holds.is_some_and(|holds| holds.partly), "and it says so");
 }
 
 #[test]
@@ -417,8 +458,15 @@ fn a_new_name_is_kept_as_it_was_approved_or_refused() {
         quoted: name.clone(),
         characters: QUOTE,
     };
-    assert_eq!(t.left("new_folder"), Some(quoted));
-    assert_eq!(t.left("made_in"), Some(Shown::Name("Hats".into())));
+    assert_eq!(t.prompt().action, "create_folder");
+    let make = Delta {
+        thing: Thing::Other(quoted),
+        from: Place::Nowhere,
+        to: Place::Folder(HATS),
+        along: false,
+        holds: None,
+    };
+    assert_eq!((t.prompt().count, &t.prompt().diff), (1, &vec![make]));
     t.answer(job, true);
     t.wait(3);
     let made = t.world.inventory.folders[&HATS].children[0];

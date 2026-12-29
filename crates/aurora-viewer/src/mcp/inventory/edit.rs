@@ -17,6 +17,7 @@ use crate::world::inventory::actions as rules;
 use crate::world::inventory::{FetchState, Inventory};
 use aurora_mcp::approval::{Line, Proposal, QUOTE, Shown};
 use aurora_mcp::budget::CHUNK;
+use aurora_mcp::diff::{Delta, Holds, Place, Thing};
 use aurora_mcp::history::Described;
 use aurora_mcp::job::{JobId, JobSpec, Step, Tick, Undoable};
 use aurora_mcp::output::Output;
@@ -290,6 +291,17 @@ impl Destination {
         }
     }
 
+    /// As the request names it.
+    fn place(&self) -> Place {
+        match self {
+            Destination::Folder(id) => Place::Folder(*id),
+            Destination::New { parent, name } => Place::NewFolder {
+                name: Shown::Name(name.clone()),
+                within: *parent,
+            },
+        }
+    }
+
     fn checked(self, inv: &Inventory) -> Result<Destination, Refusal> {
         if !inv.folders.contains_key(&self.existing()) {
             return Err(Refusal::BadArguments("There is no such folder."));
@@ -302,7 +314,7 @@ impl Destination {
 }
 
 /// Where a folder is, for the user: "… / Clothes / Hats".
-fn path(inv: &Inventory, folder: Uuid) -> String {
+pub fn path(inv: &Inventory, folder: Uuid) -> String {
     let mut path = String::new();
     for at in rules::ancestors(inv, folder) {
         let Some(info) = inv.folders.get(&at).map(|f| &f.info) else { break };
@@ -322,18 +334,23 @@ fn path(inv: &Inventory, folder: Uuid) -> String {
     path
 }
 
-/// All that a folder holds, at any depth; None: some of it is not loaded.
-fn contents(inv: &Inventory, folder: Uuid) -> Option<usize> {
-    let (mut todo, mut seen, mut count) = (vec![folder], HashSet::new(), 0);
+/// All that a folder holds, at any depth.
+fn contents(inv: &Inventory, folder: Uuid) -> Holds {
+    let (mut todo, mut seen, mut holds) = (vec![folder], HashSet::new(), Holds::default());
     while let Some(id) = todo.pop() {
         if !seen.insert(id) {
             continue;
         }
-        let folder = inv.folders.get(&id).filter(|f| f.state == FetchState::Fetched)?;
-        count += folder.items.len() + folder.children.len();
+        let Some(folder) = inv.folders.get(&id) else {
+            holds.partly = true;
+            continue;
+        };
+        holds.partly |= folder.state != FetchState::Fetched;
+        holds.items += folder.items.len();
+        holds.folders += folder.children.len();
         todo.extend(&folder.children);
     }
-    Some(count)
+    holds
 }
 
 /// What the user is asked to approve.
@@ -917,38 +934,34 @@ fn plan_move(inv: &Inventory, protected: &HashSet<Uuid>, call: &ApprovedCall) ->
         return Err(Refusal::TooManyIds);
     }
     let folders = selection.kind == EntityKind::Folder;
-    let label = if folders { "move_folders" } else { "move_items" };
-    let mut lines = vec![line("operation", Shown::Label(label))];
-    lines.extend(destination_lines(inv, &to));
-    // a folder takes along all it holds: that counts as changed too
-    let inside = if folders {
-        moves.iter().try_fold(0, |sum, (id, _)| Some(sum + contents(inv, *id)?))
-    } else {
-        Some(0)
-    };
-    match inside {
-        Some(0) => {}
-        Some(n) => lines.push(line("with_contents", Shown::Number(n as i64))),
-        None => lines.push(line("with_contents", Shown::Label("not_loaded"))),
-    }
     let reasons = Left::ALL
         .into_iter()
         .filter_map(|(why, label)| Some(line(label, Shown::Number(*left.get(&why)?))));
-    lines.extend(reasons);
+    let lines = reasons.collect();
     let new = matches!(to, Destination::New { .. });
-    let things = moves.len();
+    let place = to.place();
+    // a folder takes along all it holds: that counts as changed too
+    let mut inside = Holds::default();
+    let row = |(id, from): &(Uuid, Uuid)| {
+        let holds = folders.then(|| contents(inv, *id));
+        inside += holds.unwrap_or_default();
+        Delta {
+            holds,
+            ..Delta::own(*id, Place::Folder(*from), place.clone())
+        }
+    };
+    let diff = moves.iter().map(row).collect();
     let proposal = Proposal {
+        action: if folders { "move_folders" } else { "move_items" },
+        diff: Some(diff),
         lines,
-        samples: moves
-            .iter()
-            .take(aurora_mcp::approval::MAX_SAMPLES)
-            .map(|(id, _)| rules::name(inv, *id))
-            .collect(),
-        count: things,
-        things: Some(moves.iter().map(|(id, _)| *id).collect()),
-        ask: new || inside.is_none(),
-        carried: inside.map_or(u32::MAX, |n| u32::try_from(n).unwrap_or(u32::MAX)),
-        grid_actions: things as u32 + u32::from(new),
+        ask: new || inside.partly,
+        carried: if inside.partly {
+            u32::MAX
+        } else {
+            u32::try_from(inside.items + inside.folders).unwrap_or(u32::MAX)
+        },
+        grid_actions: moves.len() as u32 + u32::from(new),
         ..Proposal::default()
     };
     let kind = selection.kind;
@@ -960,12 +973,17 @@ fn plan_folder(inv: &Inventory, args: &Value) -> Result<(Plan, Proposal), Refusa
     let parent = id(args, "in")?.ok_or(BOTH)?;
     Destination::Folder(parent).checked(inv)?;
     let name = new_name(inv, parent, text(args, "name").ok_or(BOTH)?)?;
+    let make = Delta {
+        thing: Thing::Other(Shown::Name(name.clone())),
+        from: Place::Nowhere,
+        to: Place::Folder(parent),
+        along: false,
+        holds: None,
+    };
     let to = Destination::New { parent, name };
-    let mut lines = vec![line("operation", Shown::Label("create_folder"))];
-    lines.extend(destination_lines(inv, &to));
     let proposal = Proposal {
-        lines,
-        count: 1,
+        action: "create_folder",
+        diff: Some(vec![make]),
         ask: true,
         grid_actions: 1,
         ..Proposal::default()
@@ -977,16 +995,6 @@ fn plan_folder(inv: &Inventory, args: &Value) -> Result<(Plan, Proposal), Refusa
 
 fn line(label: &'static str, value: Shown) -> Line {
     Line { label, value }
-}
-
-fn destination_lines(inv: &Inventory, to: &Destination) -> Vec<Line> {
-    match to {
-        Destination::Folder(to) => vec![line("destination", Shown::Name(path(inv, *to)))],
-        Destination::New { parent, name } => vec![
-            line("new_folder", Shown::Name(name.clone())),
-            line("made_in", Shown::Name(path(inv, *parent))),
-        ],
-    }
 }
 
 #[cfg(test)]

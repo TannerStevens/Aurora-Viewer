@@ -339,7 +339,8 @@ and nothing more. Accepting it allows reading the user's own data. There is
 one assistant at a time, and everything granted ends with the session.
 
 **With the mouse only.** A connection, a change or a look is accepted by a click of the
-mouse button, 0.7 seconds after it appears at the earliest, never by a key.
+mouse button, 0.7 seconds after it appears at the earliest (1.5 for a request
+that follows an answer), never by a key.
 The drawback is known: a screen reader or another program that presses
 buttons for the user cannot accept either.
 
@@ -356,9 +357,10 @@ buttons for the user cannot accept either.
 and the viewer shows the request. One choice of the user's, below, lets small
 ones run.
 
-- A **batch** of local changes shows the operation, the number of things (the
-  frozen list's own count), a few names and the whole list. A change of outfit
-  is a batch too, and shows all that comes off or moves.
+- A **batch** of local changes shows what it does, to how many things (the
+  frozen list's own count), and each of them where it is and where it goes
+  ("How a request reads", below). A change of outfit is a batch too, and shows
+  all that comes off or moves.
 - A **plan** others would see also needs a preview in the world.
 - A **look** changes nothing, and is asked all the same: it names the angles,
   and is refused while nobody is at the computer.
@@ -379,6 +381,42 @@ ones run.
   since stays where they put it. A folder the change made goes to the Trash,
   only if it is empty and still as it was made. It is not the inventory's own
   Undo (Ctrl+Z): that one undoes what the user did.
+
+**How a request reads.** Two requests in a row stand in the same place, so
+each opens with its own action and count, in the viewer's words: "Move 6 items
+to Hats", "Make a new folder in Clothes", "Put on 2 items", "Take off 1 item".
+Then what changes, as a diff **by place**: first the places that lose things,
+then those that gain some. A place is a folder (with where it is), a folder to
+make, marked "new", an attachment point, or a type of clothing. Under it, each
+thing that leaves has a red minus and each one that arrives a green plus. What
+the call did not name says so ("comes off too", "moves too").
+
+- Six things at most are in sight on each side of a place, twelve or so in
+  all. The rest is under "and 44 more", which opens a list that scrolls, and
+  the place then says how many there are ("+50").
+- Up to seven places that only lose things are each in sight. More than that
+  are one line, "From 312 folders", which opens on every one of them with what
+  leaves it: the first six of hundreds would tell nothing. Six places that
+  gain things are in sight, the others under "and 3 more places".
+- What the user could not know is never under such a line: what comes off or
+  moves along, and a new folder's name.
+- **A folder that moves says what goes with it**, at any depth ("12 items, 1
+  folder inside"), and the line under the title adds them up: moving 6 folders
+  is moving the 60 things in them. When some of it is not loaded, it says so
+  instead of a number that would be too small.
+- What the request does, how many things and the buttons stay in the window.
+  What is between them scrolls when it is long.
+- The names of the user's things and folders are looked up by their ids when
+  the request is drawn, never taken from the call. A name that exists nowhere
+  yet, such as a new folder's, is quoted as the assistant's words.
+- A request that comes within a minute of the user's last answer says "A new
+  request" above it, lit for a moment, and can be approved after 1.5 seconds
+  instead of 0.7. It asks for no other click.
+- A request to undo says how many things go back, not which ones.
+- The text is what every tool gets. A tool can add a drawing of its own in the
+  viewer (`InPlace`: rows drawn in the inventory window where the things would
+  go, for example), which the request would then offer to show. None has one
+  yet, so there is no button for it.
 
 **Small changes.** "Small inventory changes without asking" is off at each
 connection. On, a move runs without a request while all of this holds:
@@ -480,8 +518,18 @@ A part of the viewer that has something to offer implements `Provider`
 declares its tools (`ToolSpec`: name, description, arguments, group, flags,
 requirements), and answers with an `Output`. The core and the transport know
 no tool by name and do not change. A tool that changes something also gives
-what the user is asked (`prepare`), the work (`apply`, `step`), the way back
+what the user is asked (`prepare`: a word for its `action`, and a `diff`, each
+thing with the place it is in and the one it goes to), the work (`apply`, `step`), the way back
 (`undoable`, `undo`), and what it did for the log: `changes` gives a row for
 each thing (ids and facts, no name, and a word `did`), `describe` tells such
 rows again under the rules of the moment, and `kind` names them for
 `activity_log`.
+
+The `diff` (`aurora_mcp::diff`) says before what the rows of the log say
+after: the thing, from where, to where, and whether it came along. A tool
+makes both from the same facts. Its action gets a sentence in
+`ui/agent_link.rs` (`title`); without one the request says how many things
+will change. A place of another kind (a tag, by its path) is one more entry of
+`Place`, with its name in `mcp::place_name` and its icon in
+`ui/agent_link/diff.rs`. The text drawing is then there. A drawing in place is
+one more entry of `InPlace`: the compiler shows where its button goes.
