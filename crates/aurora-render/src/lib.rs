@@ -281,7 +281,7 @@ mod xr_device;
 mod xr_frame;
 pub use water_effects::{RAIN_GROUND_SIZE, RainGround, WaterEffects, WaterEvent, WaterGround};
 
-pub use arena::MeshAlloc;
+pub use arena::{Compaction, MeshAlloc, Owners, Relocation};
 // What a tile of a photo draws around what it keeps, for the bloom, the
 // depth of field and the contact shadows (snapshot tiles in the viewer).
 pub use bloom::tile_reach as bloom_tile_reach;

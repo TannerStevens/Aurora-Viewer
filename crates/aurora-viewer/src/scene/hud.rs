@@ -388,7 +388,7 @@ mod tests {
                 refs: 2,
                 zero_since: 0,
                 state: GeomState::Ready(Arc::new(GpuGeom {
-                    faces: vec![],
+                    faces: vec![].into(),
                     min: Vec3::splat(-1.0),
                     max: Vec3::ONE,
                     joint_bounds: vec![],

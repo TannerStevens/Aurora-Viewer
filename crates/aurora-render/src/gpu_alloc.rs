@@ -1027,6 +1027,14 @@ pub fn ahead_allowance(budget: u64, usage: u64) -> u64 {
     budget.saturating_sub(usage).saturating_sub(margin)
 }
 
+/// Bytes of the budget a growth ahead of need leaves to the textures: what
+/// their pages lack to hold a quarter of it. A reservation made before the
+/// textures load must not take the room they are about to need; once they
+/// hold their quarter, nothing more is kept aside.
+pub fn texture_share(budget: u64, pages: u64) -> u64 {
+    (budget / 4).saturating_sub(pages)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1505,6 +1513,10 @@ pub(crate) mod tests {
         // a small card keeps at least 512 MB
         assert_eq!(ahead_allowance(2_000 * MB, 1_000 * MB), 488 * MB);
         assert_eq!(ahead_allowance(1_000 * MB, 2_000 * MB), 0);
+        // the textures' quarter, less what their pages already hold
+        assert_eq!(texture_share(2_800 * MB, 0), 700 * MB);
+        assert_eq!(texture_share(2_800 * MB, 500 * MB), 200 * MB);
+        assert_eq!(texture_share(2_800 * MB, 900 * MB), 0);
     }
 
     /// A buffer the device cannot make comes back as an error, not as an

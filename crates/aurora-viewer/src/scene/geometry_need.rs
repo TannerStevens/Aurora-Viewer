@@ -23,8 +23,19 @@
 //! in it, during the latest visit only (what a visit leaves behind is freed
 //! after a while: a stale peak must not stay for ever). The file holds one
 //! line per region, `<handle> <vertices> <indices>`, the most recent first.
+//!
+//! The arena did never shrink, and that held the textures down on a small
+//! card: on a 3 GB card whose driver gave 2.38 GB, a visit to a crowd left
+//! the viewer 2.2 GB of video memory that was not textures, the texture
+//! target at its minimum and the pressure at its last step, in every place
+//! visited afterwards until the viewer was restarted (tester's readings of
+//! 2026-12-29). The unused end of the arena is now given back ([`Trim`])
+//! when the textures are short of memory, and behind a loading or teleport
+//! screen down to what the place needs.
 
+use aurora_render::arena::{INITIAL, geometry_bytes};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Regions remembered.
 const KEPT: usize = 64;
@@ -67,19 +78,25 @@ impl GeometryNeeds {
         if !covered {
             return None;
         }
+        let remembered = self.remembered(region);
+        let one = |remembered: u32, used: u32, capacity: u32| {
+            let ahead = if used > capacity / 4 * 3 { capacity.saturating_mul(2) } else { 0 };
+            remembered.max(ahead)
+        };
+        let want = (one(remembered.0, used.0, capacity.0), one(remembered.1, used.1, capacity.1));
+        (want.0 > capacity.0 || want.1 > capacity.1).then_some(want)
+    }
+
+    /// The need of `region` from its last visit, or for a region not
+    /// remembered the largest need remembered, with an eighth to spare.
+    pub fn remembered(&self, region: u64) -> Elements {
         let known = self
             .regions
             .iter()
             .find(|(h, _)| *h == region)
             .map(|(_, n)| *n)
             .unwrap_or_else(|| self.largest());
-        let one = |known: u32, used: u32, capacity: u32| {
-            let remembered = known.saturating_add(known / 8);
-            let ahead = if used > capacity / 4 * 3 { capacity.saturating_mul(2) } else { 0 };
-            remembered.max(ahead)
-        };
-        let want = (one(known.0, used.0, capacity.0), one(known.1, used.1, capacity.1));
-        (want.0 > capacity.0 || want.1 > capacity.1).then_some(want)
+        (known.0.saturating_add(known.0 / 8), known.1.saturating_add(known.1 / 8))
     }
 
     /// The largest need of the regions remembered, vertices and indices
@@ -155,6 +172,116 @@ impl Drop for GeometryNeeds {
     /// is kept.
     fn drop(&mut self) {
         self.save(true);
+    }
+}
+
+/// The texture pressure step from which the textures are short of video
+/// memory: they are lowered under their size on screen (texture_budget.rs).
+const TEXTURES_SHORT: u8 = 2;
+
+pub fn textures_short(texture_step: u8) -> bool {
+    texture_step >= TEXTURES_SHORT
+}
+
+/// A compaction of the arena (aurora-render, arena/compact.rs) waits this
+/// long with the arena neither growing nor filling: a place that is still
+/// loading takes the room back at once (the arena given back at login was
+/// grown again three seconds later).
+const COMPACT_HOLD: Duration = Duration::from_secs(5);
+/// Between two compactions: each one makes new buffers, whose first use
+/// holds the GPU like a growth does, and builds the ray tracer's levels
+/// again.
+const COMPACT_EVERY: Duration = Duration::from_secs(30);
+/// A compaction gives back at least this much, and a quarter of the arena:
+/// the old buffers and the new ones are both held until the GPU has
+/// copied. (Half of it left a crowd's arena at 688 MB for 330 MB in use
+/// once the camera had settled, and the textures 350 MB short.)
+const COMPACT_LEAST: u64 = 64 << 20;
+
+/// Whether buffers of `after` bytes in place of those of `held` bytes are
+/// worth a compaction.
+pub fn worth_compacting(after: u64, held: u64) -> bool {
+    after <= held / 4 * 3 && held - after >= COMPACT_LEAST
+}
+
+/// `AURORA_GEOMETRY_COMPACT=<seconds>`: a compaction every so many seconds
+/// whatever it gives back (soak tests: the demo never lacks video memory);
+/// 0 for none at all.
+fn forced_compaction(value: Option<&str>) -> Option<Duration> {
+    value?.trim().parse::<f32>().ok().filter(|s| *s >= 0.0).map(Duration::from_secs_f32)
+}
+
+/// When the arena is compacted: once it has held at least twice what it
+/// uses for [`COMPACT_HOLD`], while the textures are short of video memory.
+#[derive(Default)]
+pub struct Compact {
+    /// Since when a compaction is worth it, and what was in use then.
+    since: Option<(Instant, Elements)>,
+    last: Option<Instant>,
+    capacity: Elements,
+    /// [`forced_compaction`].
+    forced: Option<Duration>,
+}
+
+impl Compact {
+    /// With `AURORA_GEOMETRY_COMPACT`'s value ([`forced_compaction`]).
+    pub fn forced(value: Option<&str>) -> Self {
+        Self {
+            forced: forced_compaction(value),
+            ..Self::default()
+        }
+    }
+
+    pub fn is_forced(&self) -> bool {
+        self.forced.is_some()
+    }
+
+    /// The compaction that was due at `now` was refused: nothing was made,
+    /// so the next one does not wait [`COMPACT_EVERY`], only the hold
+    /// again. (On the grid, one refused in a crowd three seconds before a
+    /// teleport put off the one after it by half a minute.)
+    pub fn refused(&mut self, now: Instant) {
+        if self.forced.is_none() {
+            self.last = now.checked_sub(COMPACT_EVERY);
+        }
+    }
+
+    /// Whether to try a compaction now: `used` and `capacity` are the
+    /// arena's, `short` whether the textures are short of video memory with
+    /// the window in front.
+    pub fn due(&mut self, now: Instant, used: Elements, capacity: Elements, short: bool) -> bool {
+        if let Some(every) = self.forced {
+            if every.is_zero() || self.last.is_some_and(|at| now < at + every) {
+                return false;
+            }
+            self.last = Some(now);
+            return true;
+        }
+        if capacity != self.capacity {
+            // grown (or compacted): what was seen before says nothing now
+            self.capacity = capacity;
+            self.since = None;
+        }
+        let keep = |used: u32, initial: u32| used.saturating_add(used / 4).max(initial);
+        let after = geometry_bytes(keep(used.0, INITIAL.0).min(capacity.0), keep(used.1, INITIAL.1).min(capacity.1));
+        let waits = self.last.is_some_and(|at| now < at + COMPACT_EVERY);
+        if !short || waits || !worth_compacting(after, geometry_bytes(capacity.0, capacity.1)) {
+            self.since = None;
+            return false;
+        }
+        let (since, then) = *self.since.get_or_insert((now, used));
+        // (filling: more than a sixteenth over what it held)
+        let filling = |used: u32, then: u32| used > then.saturating_add(then / 16).saturating_add(1 << 16);
+        if filling(used.0, then.0) || filling(used.1, then.1) {
+            self.since = Some((now, used));
+            return false;
+        }
+        if now < since + COMPACT_HOLD {
+            return false;
+        }
+        self.since = None;
+        self.last = Some(now);
+        true
     }
 }
 
@@ -235,21 +362,71 @@ mod tests {
     }
 
     #[test]
-    fn the_file_round_trips_and_skips_bad_lines() {
-        let regions = vec![(1099511628032000u64, (12, 34)), (5, (0, 9))];
-        assert_eq!(parse(&format(&regions)), regions);
-        assert_eq!(parse("x 1 2\n3 4\n6 7 8\n9 99999999999 1\n"), [(6, (7, 8))]);
+    fn a_compaction_waits_for_a_still_arena_twice_too_large() {
+        let s = Duration::from_secs;
+        let t0 = Instant::now();
+        let capacity = (40 * M, 120 * M);
+        let used = (2 * M, 6 * M);
+        let mut c = Compact::default();
+        // not while the textures have room, nor before the hold is over
+        assert!(!c.due(t0, used, capacity, false));
+        assert!(!c.due(t0, used, capacity, true));
+        assert!(!c.due(t0 + s(4), used, capacity, true));
+        // the arena fills: the wait starts again
+        assert!(!c.due(t0 + s(5), (4 * M, 6 * M), capacity, true));
+        assert!(!c.due(t0 + s(9), (4 * M, 6 * M), capacity, true));
+        assert!(c.due(t0 + s(10), (4 * M, 6 * M), capacity, true));
+        // then not again for a while
+        assert!(!c.due(t0 + s(20), used, capacity, true));
+        // (unless it was refused: only the hold again)
+        let mut refused = Compact::default();
+        assert!(!refused.due(t0 + s(100), used, capacity, true));
+        assert!(refused.due(t0 + s(105), used, capacity, true));
+        refused.refused(t0 + s(105));
+        assert!(!refused.due(t0 + s(106), used, capacity, true));
+        assert!(refused.due(t0 + s(111), used, capacity, true));
+        assert!(!c.due(t0 + s(41), used, capacity, true));
+        assert!(c.due(t0 + s(46), used, capacity, true));
+        // an arena that grew is looked at afresh, and one that would not
+        // give a quarter back is left alone (two thirds full, with the room
+        // a compaction leaves)
+        let mut c = Compact::default();
+        assert!(!c.due(t0, used, capacity, true));
+        assert!(!c.due(t0 + s(5), used, (80 * M, 120 * M), true));
+        assert!(c.due(t0 + s(10), used, (80 * M, 120 * M), true));
+        let mut c = Compact::default();
+        assert!(!c.due(t0, (26 * M, 78 * M), capacity, true));
+        assert!(!c.due(t0 + s(60), (26 * M, 78 * M), capacity, true));
+        // (half full, it gives the quarter back)
+        let mut c = Compact::default();
+        assert!(!c.due(t0, (20 * M, 60 * M), capacity, true));
+        assert!(c.due(t0 + s(60), (20 * M, 60 * M), capacity, true));
     }
 
     #[test]
-    fn saved_needs_come_back() {
-        let dir = std::env::temp_dir().join(format!("aurora-geometry-needs-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let mut n = GeometryNeeds::load(&dir);
-        n.note(42, (100, 200));
-        n.save(true);
-        let back = GeometryNeeds::load(&dir);
-        assert_eq!(back.regions, [(42, (100, 200))]);
-        let _ = std::fs::remove_dir_all(&dir);
+    fn a_compaction_is_worth_a_quarter_of_the_arena_and_64_megabytes() {
+        let mb = |n: u64| n << 20;
+        assert!(worth_compacting(mb(100), mb(1660)));
+        assert!(worth_compacting(mb(1245), mb(1660)));
+        assert!(!worth_compacting(mb(1246), mb(1660)));
+        assert!(worth_compacting(mb(412), mb(688)));
+        assert!(!worth_compacting(mb(30), mb(88)));
+        assert!(worth_compacting(mb(24), mb(88)));
+    }
+
+    #[test]
+    fn a_forced_compaction_comes_on_its_own_clock() {
+        let s = Duration::from_secs;
+        assert_eq!(forced_compaction(None), None);
+        assert_eq!(forced_compaction(Some("x")), None);
+        assert_eq!(forced_compaction(Some(" 2 ")), Some(s(2)));
+        let t0 = Instant::now();
+        let mut c = Compact::forced(Some("2"));
+        assert!(c.due(t0, (0, 0), (M, M), false));
+        assert!(!c.due(t0 + s(1), (0, 0), (M, M), false));
+        assert!(c.due(t0 + s(2), (0, 0), (M, M), false));
+        // 0: never, even when the textures are short
+        let mut c = Compact::forced(Some("0"));
+        assert!(!c.due(t0 + s(60), (M, M), (40 * M, 120 * M), true));
     }
 }

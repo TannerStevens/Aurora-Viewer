@@ -1598,7 +1598,7 @@ mod tests {
         let quad = |corners: [[f32; 3]; 4]| Some(PickFace::new(corners.to_vec(), vec![[0.0, 0.0]; 4], vec![0, 1, 2, 0, 2, 3]));
         let (l, h) = (-0.5, 0.5);
         let cube = GpuGeom {
-            faces: Vec::new(),
+            faces: Default::default(),
             min: Vec3::splat(l),
             max: Vec3::splat(h),
             joint_bounds: Vec::new(),
@@ -1705,7 +1705,7 @@ mod tests {
         let quad = |c: [[f32; 3]; 4]| Some(PickFace::new(c.to_vec(), vec![[0.0, 0.0]; 4], vec![0, 2, 1, 0, 3, 2]));
         let (l, h) = (-0.5, 0.5);
         GpuGeom {
-            faces: Vec::new(),
+            faces: Default::default(),
             min: Vec3::splat(l),
             max: Vec3::splat(h),
             joint_bounds: Vec::new(),

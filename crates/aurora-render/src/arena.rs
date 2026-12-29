@@ -9,6 +9,9 @@ use crate::writes::GpuWrites;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+mod compact;
+pub use compact::{Compaction, Owners, Relocation, StreamMap};
+
 /// Best-fit range allocator with coalescing (units are elements): the
 /// smallest free range that fits, the lowest one among equals, found
 /// through an index by length. First fit walked the free ranges in address
@@ -112,6 +115,17 @@ impl RangeAllocator {
         self.used += extra_len; // free() subtracts it again
         self.free(extra_off, extra_len);
     }
+
+    /// Where the last live range ends: what a smaller buffer must keep.
+    pub fn live_end(&self) -> u32 {
+        self.capacity - self.free_tail()
+    }
+}
+
+/// Bytes the arena's buffers hold for that many vertices (with their skin
+/// stream) and indices.
+pub fn geometry_bytes(vertices: u32, indices: u32) -> u64 {
+    u64::from(vertices) * (VERTEX_SIZE + SKIN_SIZE) + u64::from(indices) * 2
 }
 
 /// A mesh living in the geometry arena.
@@ -250,6 +264,9 @@ const INDICES: Stream = Stream {
     ahead_limit: 40 << 20,
     align: 2,
 };
+
+/// The (vertices, indices) the arena starts with, and never trims under.
+pub const INITIAL: (u32, u32) = (VERTICES.initial, INDICES.initial);
 
 /// On a crowded small card, replacing 450 MiB of vertices and skin to add
 /// one face can exhaust the new space before the first copy even runs.
@@ -407,6 +424,10 @@ pub struct GeometryArena {
     /// Bytes of the buffers made larger since the last
     /// [`Self::take_grown`] (AURORA_PROFILE): fresh video memory.
     grown: u64,
+    /// Compactions done (arena/compact.rs).
+    generation: u64,
+    /// Times a buffer was replaced (a growth, a compaction).
+    replaced: u64,
 }
 
 const VERTEX_SIZE: u64 = std::mem::size_of::<Vertex>() as u64;
@@ -432,12 +453,15 @@ impl GeometryArena {
             loading_region: None,
             ahead_refused: false,
             grown: 0,
+            generation: 0,
+            replaced: 0,
         }
     }
 
     /// 0 keeps normal growth, 1 limits preallocation on a modest device,
     /// 2 grows only on demand while the video memory budget is tight.
-    /// Existing meshes and draw offsets never move when the level changes.
+    /// Existing meshes and draw offsets do not move when the level changes
+    /// (only a compaction moves them, arena/compact.rs).
     pub fn set_pressure(&mut self, pressure: u8) {
         self.pressure = pressure;
         if pressure == 0 {
@@ -647,12 +671,14 @@ impl GeometryArena {
         if let Some(buffer) = vertices {
             self.grown += buffer.size();
             self.vertex_buffer = buffer;
+            self.replaced += 1;
         }
         let skin = skin.inspect_err(|_| {
             log::info!("vertex arena copied ahead of skin, keeping {old} usable vertices until the next growth");
         })?;
         self.grown += skin.size();
         self.skin_buffer = skin;
+        self.replaced += 1;
         self.vertices.grow(new_cap);
         self.vertex_delay = GrowthDelay::default();
         log::info!("vertex arena grown to {} MB", bytes / (1024 * 1024));
@@ -710,6 +736,7 @@ impl GeometryArena {
         uploads.flush(writes, Some(enc));
         self.grown += nb.size();
         self.index_buffer = nb;
+        self.replaced += 1;
         self.indices.grow(new_cap);
         self.index_delay = GrowthDelay::default();
         log::info!("index arena grown to {} MB", new_cap as u64 * 2 / (1024 * 1024));
@@ -772,6 +799,11 @@ impl GeometryArena {
             }
         }
         grown
+    }
+
+    /// Where the last live vertex and index end.
+    pub fn live_end(&self) -> (u32, u32) {
+        (self.vertices.live_end(), self.indices.live_end())
     }
 
     /// Vertex and index ranges for a mesh, growing the arena when full.
@@ -1665,28 +1697,70 @@ mod tests {
             device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
             out.get_mapped_range(..size).expect("mapped payload").to_vec()
         };
-        for (i, m, skinned) in live {
-            let (v, sk, idx) = mesh(i, m.vertex_count, m.index_count);
-            let got = read(
-                &arena.vertex_buffer,
-                m.vertex_offset as u64 * VERTEX_SIZE,
-                m.vertex_count as u64 * VERTEX_SIZE,
-            );
-            assert!(got == bytemuck::cast_slice::<_, u8>(&v), "mesh {i} vertices");
-            if skinned {
+        let verify = |arena: &GeometryArena, live: &[(u32, MeshAlloc, bool)]| {
+            for &(i, m, skinned) in live {
+                let (v, sk, idx) = mesh(i, m.vertex_count, m.index_count);
                 let got = read(
-                    &arena.skin_buffer,
-                    m.vertex_offset as u64 * SKIN_SIZE,
-                    m.vertex_count as u64 * SKIN_SIZE,
+                    &arena.vertex_buffer,
+                    m.vertex_offset as u64 * VERTEX_SIZE,
+                    m.vertex_count as u64 * VERTEX_SIZE,
                 );
-                assert!(got == bytemuck::cast_slice::<_, u8>(&sk), "mesh {i} skin");
+                assert!(got == bytemuck::cast_slice::<_, u8>(&v), "mesh {i} vertices");
+                if skinned {
+                    let got = read(
+                        &arena.skin_buffer,
+                        m.vertex_offset as u64 * SKIN_SIZE,
+                        m.vertex_count as u64 * SKIN_SIZE,
+                    );
+                    assert!(got == bytemuck::cast_slice::<_, u8>(&sk), "mesh {i} skin");
+                }
+                // the padded allocation: an odd count repeats its last index
+                let got = read(&arena.index_buffer, m.index_offset as u64 * 2, m.index_alloc_len() as u64 * 2);
+                let mut padded = idx.clone();
+                padded.resize(m.index_alloc_len() as usize, idx[idx.len() - 1]);
+                assert!(got == bytemuck::cast_slice::<_, u8>(&padded), "mesh {i} indices");
             }
-            // the padded allocation: an odd count repeats its last index
-            let got = read(&arena.index_buffer, m.index_offset as u64 * 2, m.index_alloc_len() as u64 * 2);
-            let mut padded = idx.clone();
-            padded.resize(m.index_alloc_len() as usize, idx[idx.len() - 1]);
-            assert!(got == bytemuck::cast_slice::<_, u8>(&padded), "mesh {i} indices");
+        };
+        verify(&arena, &live);
+        // the crowd leaves: every other mesh is freed, and the ones that
+        // stay slide down over the holes into smaller buffers
+        let mut stay = Vec::new();
+        for (n, (i, m, skinned)) in live.into_iter().enumerate() {
+            if n % 2 == 0 {
+                arena.free(m);
+            } else {
+                stay.push((i, m, skinned));
+            }
         }
+        let before = arena.bytes();
+        let owners: Vec<MeshAlloc> = stay.iter().map(|s| s.1).collect();
+        arena.audit(&owners).expect("every mesh has its owner");
+        assert!(arena.audit(&owners[1..]).is_err());
+        let plan = arena.plan_compaction((0, 0)).expect("worth it");
+        let freed = arena.compact(&device, &mut writes, &mut uploads, &plan).expect("room");
+        frame(&mut writes, &mut uploads);
+        assert!(freed > 0 && freed == before - arena.bytes(), "{freed} of {before}");
+        assert_eq!(arena.generation(), 1);
+        assert!(arena.audit(&owners).is_err());
+        for s in &mut stay {
+            s.1 = plan.map.mesh(s.1).expect("a live mesh moves whole");
+        }
+        let owners: Vec<MeshAlloc> = stay.iter().map(|s| s.1).collect();
+        arena.audit(&owners).expect("the owners followed");
+        assert_eq!(arena.live_end().0, owners.iter().map(|m| m.vertex_count).sum::<u32>());
+        verify(&arena, &stay);
+        // nothing more to give back, and the arena fills and grows again
+        assert!(arena.plan_compaction((0, 0)).is_none());
+        let mut again = stay;
+        for i in 100..140u32 {
+            let (v, sk, idx) = mesh(i, 60_000, 300_000);
+            let alloc = arena
+                .alloc(&device, &mut writes, &mut uploads, &v, Some(&sk[..]), &idx)
+                .expect("room again");
+            again.push((i, alloc, true));
+        }
+        frame(&mut writes, &mut uploads);
+        verify(&arena, &again);
     }
 
     /// The budget must cover the rounded allocation and the old buffers

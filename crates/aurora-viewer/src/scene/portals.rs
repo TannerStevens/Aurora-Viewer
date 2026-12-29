@@ -30,6 +30,15 @@ pub struct Portals {
 }
 
 impl Portals {
+    /// The meshes it owns in the arena (geometry_move.rs).
+    pub(super) fn walk_meshes(&mut self, f: super::geometry_move::MeshWalk) {
+        if let Some(quad) = &mut self.quad {
+            super::geometry_move::walk(quad, f);
+        }
+    }
+}
+
+impl Portals {
     pub fn clear(&mut self, renderer: &mut Renderer) {
         self.planes.clear();
         self.clipped.clear();

@@ -369,6 +369,16 @@ fn ground_grid(origin: Vec2, extent: f32, sample: impl Fn(Vec2) -> [f32; 2] + Sy
 }
 
 impl Effects {
+    /// The draw commands of a shore map asked for and not yet handed over
+    /// (geometry_move.rs).
+    pub(super) fn walk_loose_draws(&mut self, f: super::geometry_move::DrawWalk) {
+        if let Some(request) = &mut self.shore_request {
+            request.draws.iter_mut().for_each(f);
+        }
+    }
+}
+
+impl Effects {
     /// Bakes the sea grid of `inputs` on a worker (the marching takes a few
     /// milliseconds; the old grid shows meanwhile), with the meshes by
     /// their shape when `shore` is the map of its meshes.

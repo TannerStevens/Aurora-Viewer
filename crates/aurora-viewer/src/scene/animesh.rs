@@ -467,8 +467,8 @@ impl super::Scene {
     fn pin_demo_shirt(&mut self, key: super::GeomKey, mut free: impl FnMut(aurora_render::MeshAlloc)) {
         let Some(entry) = self.geoms.get_mut(&key) else { return };
         let super::GeomState::Ready(geom) = &entry.state else { return };
-        if geom.faces.len() != 3 || geom.faces.iter().any(Option::is_none) {
-            for &face in geom.faces.iter().flatten() {
+        if geom.faces.len() != 3 || geom.faces.iter().any(|face| face.is_none()) {
+            for face in geom.faces.meshes() {
                 free(face);
             }
             entry.state = super::GeomState::Failed;
@@ -1100,8 +1100,8 @@ mod tests {
                 pick_faces: vec![],
             }))
         };
-        scene.geom_insert(key(1), ready(vec![Some(face(0)), Some(face(1)), Some(face(2))]));
-        scene.geom_insert(key(2), ready(vec![Some(face(3)), None, Some(face(4))]));
+        scene.geom_insert(key(1), ready(vec![Some(face(0)), Some(face(1)), Some(face(2))].into()));
+        scene.geom_insert(key(2), ready(vec![Some(face(3)), None, Some(face(4))].into()));
         let mut freed = vec![];
         for lod in [1, 2, 2] {
             scene.pin_demo_shirt(key(lod), |f| freed.push(f));
@@ -1133,14 +1133,14 @@ mod tests {
         assert_eq!(scene.geoms[&key(2)].refs, 1);
         // A retry inherits the existing pin. A second partial upload must
         // still be discarded, without losing the complete fallback.
-        scene.geoms.get_mut(&key(2)).unwrap().state = ready(vec![None, Some(face(5)), Some(face(6))]);
+        scene.geoms.get_mut(&key(2)).unwrap().state = ready(vec![None, Some(face(5)), Some(face(6))].into());
         scene.pin_demo_shirt(key(2), |f| freed.push(f));
         assert_eq!(freed, [face(3), face(4), face(5), face(6)]);
         assert_eq!(scene.geoms[&key(2)].refs, 1);
         assert!(scene.geom_failed(&key(2)));
         assert_eq!(scene.stand_in(key(2), shirt.geom), Some(key(1)));
         // A complete upload of the requested level takes priority.
-        scene.geoms.get_mut(&key(2)).unwrap().state = ready(vec![Some(face(7)), Some(face(8)), Some(face(9))]);
+        scene.geoms.get_mut(&key(2)).unwrap().state = ready(vec![Some(face(7)), Some(face(8)), Some(face(9))].into());
         scene.pin_demo_shirt(key(2), |_| panic!("freed a complete shirt level"));
         assert_eq!(scene.geoms[&key(2)].refs, 1);
         assert_eq!(scene.stand_in(key(2), shirt.geom), None);

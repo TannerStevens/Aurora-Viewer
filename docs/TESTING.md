@@ -6622,7 +6622,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
 | `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
 | `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
-| `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
+| `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>[,<seconds>]]` | Geometry load: meshes filling the geometry arena, and the crowd leaving after that many seconds |
 | `AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]` | Video memory full: every growth of a GPU buffer or texture page of at least that size fails, for the whole run or that long, from the start or `after` seconds |
 | `AURORA_GPU_OOM_TARGETS=<seconds>` | Video memory full for the render targets, that long after the start |
 | `AURORA_STAGING_OOM=<KB>` | Video memory full for the staging buffers of the journal's writes of at least that size (`0`: all of them) |
@@ -7327,7 +7327,7 @@ both open states and the selection count. Capture at frame 620.
   centre of the hair. The ball must not show through the strands; with
   `AURORA_RIGGED_BLEND=sorted` it does (the bug of before). Capture at frame
   620 and look at the back of the head.
-- **`AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]`**: after the loading fade,
+- **`AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>[,<seconds>]]`**: after the loading fade,
   meshes of 60,000 vertices keep entering the geometry arena until it
   holds `mb` megabytes of them (800 if the value is not a number), at 25 MB
   a second unless told otherwise (KB loads about 22 MB a second
@@ -7337,6 +7337,14 @@ both open states and the selection count. Capture at frame 620.
   meshes, … MB in the arena after … s`). With `AURORA_PROFILE=1`, read
   `max=` and `r_acquire` in `max:` on the seconds of a growth; with
   `AURORA_PROFILE_FRAMES=1`, the `render profile` line of the slow frame.
+  With `seconds`, the crowd leaves that long after the last mesh: all the
+  meshes are freed but one in sixteen, which stay scattered over the arena
+  (`demo geometry: the crowd left`). Add `AURORA_VRAM_BUDGET_MB=2800` and
+  `AURORA_DEMO_STREAM=3000`: the texture pressure rises while the arena is
+  full, the log says `geometry arena compacted: … → … MB` a few seconds
+  after the crowd left, and the pressure falls again (`pressure=` of the
+  `memory summary` lines, or N3). With `AURORA_GEOMETRY_COMPACT=0` the
+  arena keeps its size and the pressure stays.
   What a growth costs is the first use of the new buffer, about 21 µs per
   MB (`aurora-render/src/arena.rs`). The arena's peak use is remembered
   for the region (`geometry-needs.txt` of the cache, that of the demo for
@@ -16354,6 +16362,8 @@ What the inventory must show with these scenarios:
 | `AURORA_CHAT_TEXT_SIZE=<size>` | Chat text size for this launch, without changing the Preferences |
 | `AURORA_TEXTURE_BUDGET_MB=<n>` | Forces the texture memory budget |
 | `AURORA_VRAM_BUDGET_MB=<n>` | The driver's video memory budget taken as n MB, a smaller card on a large one |
+| `AURORA_GEOMETRY_IDLE_MB=<mb>` | Megabytes of geometry nothing draws that are kept ten seconds while the video memory is short (96 without it; `0` keeps none): the `geometry rebuilds` lines of the log say what was built again |
+| `AURORA_GEOMETRY_COMPACT=<seconds>` | Compacts the geometry arena every so many seconds whatever it gives back (it otherwise waits for textures short of video memory), `0` never: the log says `geometry arena compacted` or why not, and N3 counts them |
 | `AURORA_MAPPABLE_MB=<n>` | The video memory the CPU can map taken as n MB, a card with no Resizable BAR on one that has it |
 | `AURORA_TEXTURE_SIZING=screen` | Textures sized by their object's diameter on screen times the repeats, as before the Legacy Viewer's sizing |
 | `AURORA_TEXTURE_SLOTS=<n>` | Size of the texture table, to test a full one |

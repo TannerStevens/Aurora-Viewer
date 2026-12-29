@@ -353,6 +353,7 @@ fn scene_gpu(
         vertices: geometry.vertex_buffer.clone(),
         skin: geometry.skin_buffer.clone(),
         indices: geometry.index_buffer.clone(),
+        geometry_key: geometry.buffers_key(),
     }
 }
 
@@ -1811,12 +1812,73 @@ impl Renderer {
     /// the growth costs the GPU, and within what the video memory budget
     /// leaves free (another program or viewer may hold the rest).
     pub fn grow_geometry_ahead(&mut self, vertices: u32, indices: u32) -> bool {
+        // (less the share kept for the textures: at login their pages are
+        // empty, and the whole free budget went to the arena, 1.37 GB of a
+        // 2.8 GB budget with no mesh loaded yet)
+        let pages = self.textures.page_bytes();
         let allowance = self
             .video_memory
             .read(&self.device)
-            .map(|m| crate::gpu_alloc::ahead_allowance(m.budget, m.usage));
+            .map(|m| crate::gpu_alloc::ahead_allowance(m.budget, m.usage).saturating_sub(crate::gpu_alloc::texture_share(m.budget, pages)));
         self.geometry
             .grow_ahead(&self.device, &mut self.writes, &mut self.uploads, vertices, indices, allowance)
+    }
+
+    /// The compaction of the geometry arena as it stands, keeping at least
+    /// `floor` (vertices, indices) of capacity (arena/compact.rs). None
+    /// when there is nothing to move or to give back.
+    pub fn plan_geometry_compaction(&self, floor: (u32, u32)) -> Option<crate::arena::Compaction> {
+        self.geometry.plan_compaction(floor)
+    }
+
+    /// Whether the arena can be compacted now: `owners`, every mesh the
+    /// caller holds, to which the renderer adds its own, must cover the
+    /// live ranges exactly, and each offset the renderer keeps (the faces
+    /// of the GPU culling, the morphed parts' first vertices) must lie
+    /// inside one of them. The owners come back for the caller's own
+    /// views; an error says what does not match.
+    pub fn audit_geometry(&self, owners: &mut Vec<MeshAlloc>) -> Result<crate::arena::Owners, String> {
+        owners.extend_from_slice(&self.cancelled_meshes);
+        let owners = self.geometry.audit(owners)?;
+        self.records.audit(&owners)?;
+        Ok(owners)
+    }
+
+    /// Compact the geometry arena as `plan` says and move the renderer's
+    /// own offsets. The caller then moves every mesh and draw command it
+    /// holds with `plan.map`, before it draws or frees anything. Nothing
+    /// has changed on an error. Returns the bytes given back.
+    pub fn compact_geometry(&mut self, plan: &crate::arena::Compaction) -> Result<u64, String> {
+        // The old buffers stay until the GPU has run the copies: both
+        // sizes are held for a frame or two. New buffers that are small,
+        // or three quarters of the old ones at the most, are made whatever the
+        // budget says: a full video memory is what a compaction is for.
+        // On the grid a quarter was not enough: 350 MB of them, for 250 MB
+        // in use, were refused every five seconds while the arena held
+        // 992 MB over the budget. Larger ones only in what the budget
+        // leaves.
+        const ALWAYS: u64 = 256 << 20;
+        let held = self.geometry.bytes();
+        let room = self
+            .video_memory
+            .read(&self.device)
+            .map(|m| crate::gpu_alloc::ahead_allowance(m.budget, m.usage));
+        if plan.bytes() > ALWAYS.max(held / 4 * 3) && room.is_some_and(|room| plan.bytes() > room) {
+            return Err(format!("{} MB of new buffers do not fit the video memory left", plan.bytes() >> 20));
+        }
+        let freed = self.geometry.compact(&self.device, &mut self.writes, &mut self.uploads, plan)?;
+        self.cancelled_meshes.retain_mut(|m| match plan.map.mesh(*m) {
+            Some(moved) => {
+                *m = moved;
+                true
+            }
+            None => false,
+        });
+        let lost = self.records.relocate(&plan.map);
+        if lost > 0 {
+            log::error!("geometry compaction: {lost} faces were outside the meshes moved, they are no longer drawn");
+        }
+        Ok(freed)
     }
 
     /// Deform an existing allocation without touching indices or draw records.
@@ -2429,6 +2491,7 @@ impl Renderer {
                     rt_far,
                     rt_shifted,
                     crate::rt_shadows::posed_ceiling(&self.device.limits()),
+                    self.geometry.generation(),
                     &mut self.rt_poses,
                     &mut faces,
                 );

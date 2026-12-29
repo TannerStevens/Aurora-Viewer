@@ -109,6 +109,9 @@ pub(crate) struct SceneGpu {
     pub vertices: wgpu::Buffer,
     pub skin: wgpu::Buffer,
     pub indices: wgpu::Buffer,
+    /// Changes when one of the three is replaced
+    /// (`GeometryArena::buffers_key`).
+    pub geometry_key: u64,
 }
 
 /// Buffers of a packet that keep their memory from frame to frame.

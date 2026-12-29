@@ -61,6 +61,15 @@ pub struct Tumbleweeds {
 }
 
 impl Tumbleweeds {
+    /// The meshes it owns in the arena (geometry_move.rs).
+    pub(super) fn walk_meshes(&mut self, f: super::geometry_move::MeshWalk) {
+        for mesh in &mut self.meshes {
+            super::geometry_move::walk(mesh, f);
+        }
+    }
+}
+
+impl Tumbleweeds {
     fn rand(&mut self) -> f32 {
         // xorshift64*
         let mut x = self.rng.max(1);

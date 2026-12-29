@@ -666,7 +666,7 @@ impl Scene {
                 faces.push((fi, self.drawn_face(world, renderer, o, fi, &tf, f, a, pass, ids)));
                 continue;
             }
-            let why = match geom.map(|geom| geom.faces[fi].is_some()) {
+            let why = match geom.map(|geom| geom.faces.has(fi)) {
                 None => "no geometry",
                 Some(false) => {
                     none += 1;

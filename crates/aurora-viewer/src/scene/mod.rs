@@ -85,8 +85,10 @@ pub(crate) mod flexible;
 mod fog_ground;
 mod foot_scope;
 mod foot_support;
-mod geometry_budget;
+pub mod geometry_budget;
 mod geometry_cache;
+pub mod geometry_census;
+pub mod geometry_move;
 pub mod geometry_need;
 mod grounding;
 mod hand_ik;
@@ -291,7 +293,7 @@ impl SystemPart {
 }
 
 pub struct GpuGeom {
-    pub faces: Vec<Option<MeshAlloc>>,
+    pub faces: geometry_move::GeomFaces,
     pub min: Vec3,
     pub max: Vec3,
     pub joint_bounds: Vec<animesh::JointBounds>,
@@ -1247,6 +1249,8 @@ pub struct Scene {
     geom_zero: VecDeque<(GeomKey, u32)>,
     /// Already drawn and now unbound, on cards with a smaller cache.
     idle_geometry: geometry_cache::IdleGeometry,
+    pub geom_rebuilds: geometry_census::Rebuilds,
+    pub geom_flips: geometry_census::Flips,
     /// Geometries still being built or downloaded.
     geom_pending: usize,
     retired_preview_meshes: HashSet<Uuid>,
@@ -1474,6 +1478,11 @@ pub struct Scene {
     pub lod_factor: f32,
     /// 0 for ordinary detail, 1 for modest hardware, 2 under VRAM pressure.
     pub(crate) geometry_pressure: u8,
+    /// The video memory is short (1) or at its budget (2), on any card
+    /// (`geometry_budget::idle_level`): the geometries nothing draws are
+    /// given back as under that pressure, and nothing else of it applies.
+    pub(crate) geometry_idle: u8,
+    pub refine: geometry_budget::Refine,
     geometry_guard_until: Option<Instant>,
     geometry_watch_distance: f32,
     /// Keep glTF colour and coverage when its lighting and extra maps are off.
@@ -2493,6 +2502,8 @@ impl Scene {
             mat_changed_tmp: Vec::new(),
             geom_zero: VecDeque::new(),
             idle_geometry: geometry_cache::IdleGeometry::new(),
+            geom_rebuilds: Default::default(),
+            geom_flips: Default::default(),
             geom_pending: 0,
             retired_preview_meshes: HashSet::new(),
             preview_appearances: HashMap::new(),
@@ -2598,6 +2609,8 @@ impl Scene {
             frame: 0,
             lod_factor: 2.0,
             geometry_pressure: 0,
+            geometry_idle: 0,
+            refine: Default::default(),
             geometry_guard_until: None,
             geometry_watch_distance: 0.0,
             pbr_enabled: true,
@@ -2687,6 +2700,7 @@ impl Scene {
     }
 
     fn geom_ref(&mut self, key: GeomKey) {
+        self.geom_rebuilds.drawn(key);
         if let Some(e) = self.geoms.get_mut(&key) {
             if e.refs == 0 && self.idle_geometry.reuse(&key) && e.zero_since != self.frame {
                 // A reference changing hands in this frame is not a
@@ -2699,13 +2713,14 @@ impl Scene {
     }
 
     fn geom_unref(&mut self, key: GeomKey) {
+        let pressure = self.idle_pressure();
         if let Some(e) = self.geoms.get_mut(&key)
             && e.refs > 0
         {
             e.refs -= 1;
             if e.refs == 0 && !matches!(e.state, GeomState::Refused) {
                 e.zero_since = self.frame;
-                if self.geometry_pressure > 0
+                if pressure > 0
                     && let GeomState::Ready(g) = &e.state
                 {
                     self.idle_geometry.keep(key, self.frame, g, self.meshes.level_history(&key));
@@ -2738,6 +2753,12 @@ impl Scene {
         self.geom_zero.push_back((key, self.frame));
     }
 
+    /// The pressure the unused geometries are kept under: the policy's, or
+    /// the shortage of video memory of any card.
+    fn idle_pressure(&self) -> u8 {
+        self.geometry_pressure.max(self.geometry_idle)
+    }
+
     fn geom_gc(&mut self, renderer: &mut Renderer) {
         self.cancel_superseded_meshes();
         self.collect_preview_meshes(renderer);
@@ -2752,16 +2773,18 @@ impl Scene {
     }
 
     fn remove_unused_geometry(&mut self, key: GeomKey, mut free: impl FnMut(MeshAlloc)) {
-        match self.geoms.remove(&key).map(|e| e.state) {
-            Some(GeomState::Ready(g)) => {
+        match self.geoms.remove(&key).map(|e| (e.state, e.zero_since)) {
+            Some((GeomState::Ready(g), unused_since)) => {
+                self.geom_rebuilds
+                    .released(key, unused_since, geometry_census::bytes_of(&g), self.frame);
                 self.idle_geometry.retire(&key);
-                for f in g.faces.iter().flatten() {
-                    free(*f);
+                for f in g.faces.meshes() {
+                    free(f);
                 }
                 self.joint_boxes.release(&key);
                 self.geom_trash.push(g);
             }
-            Some(GeomState::Pending) => self.geom_pending = self.geom_pending.saturating_sub(1),
+            Some((GeomState::Pending, _)) => self.geom_pending = self.geom_pending.saturating_sub(1),
             _ => {}
         }
         // (what waited for it asks for it again)
@@ -2772,14 +2795,19 @@ impl Scene {
     /// Both queues share the work limit. A teleport can release the
     /// previous region's geometries in a single frame.
     fn collect_geometry(&mut self, now: Instant, mut room: Option<MeshSpace>, mut free: impl FnMut(MeshAlloc)) {
+        let pressure = self.idle_pressure();
+        // What was left before the video memory ran short, or never bound,
+        // waits in the plain queue: it does not keep its ten seconds then
+        // (a crowd held 575 MB of 882 this way on a 2.8 GB budget).
+        let keep = geometry_budget::idle_keep_frames(self.geometry_idle);
         for _ in 0..self.idle_geometry.remaining_checks() {
             let retry = self.idle_geometry.retry_in_room(now, &mut room, &self.geoms);
             let Some((key, since)) = retry
-                .or_else(|| {
-                    self.geom_zero
-                        .pop_front_if(|(_, since)| self.frame.wrapping_sub(*since) > GEOM_KEEP_FRAMES)
+                .or_else(|| self.geom_zero.pop_front_if(|(_, since)| self.frame.wrapping_sub(*since) > keep))
+                .or_else(|| match geometry_budget::idle_cap(self.geometry_pressure, self.geometry_idle) {
+                    Some(cap) => self.idle_geometry.pop_capped(self.frame, cap),
+                    None => self.idle_geometry.pop_due(self.frame, pressure),
                 })
-                .or_else(|| self.idle_geometry.pop_due(self.frame, self.geometry_pressure))
             else {
                 break;
             };
@@ -2816,9 +2844,20 @@ impl Scene {
                 self.geom_zero.push_back((key, self.frame));
                 continue;
             }
+            // Given back early, a level an object still asks for (built,
+            // waiting its turn to bind) would only be built again.
+            if retry.is_none()
+                && self.idle_geometry.wanted(&key)
+                && self.frame.wrapping_sub(since) <= GEOM_KEEP_FRAMES
+                && let Some(e) = self.geoms.get_mut(&key)
+            {
+                e.zero_since = self.frame;
+                self.geom_zero.push_back((key, self.frame));
+                continue;
+            }
             self.remove_unused_geometry(key, &mut free);
         }
-        self.idle_geometry.report(self.geometry_pressure);
+        self.idle_geometry.report(pressure);
         self.geom_trash.empty(&self.jobs);
         debug_assert!(
             !self.frame.is_multiple_of(600)
@@ -3051,7 +3090,7 @@ impl Scene {
             return;
         }
         let g = Arc::new(GpuGeom {
-            faces: gfaces,
+            faces: gfaces.into(),
             min: geom.min,
             max: geom.max,
             joint_bounds: geom.joint_bounds,
@@ -3061,6 +3100,7 @@ impl Scene {
     }
 
     fn install_uploaded_geometry(&mut self, key: GeomKey, g: Arc<GpuGeom>) {
+        self.geom_rebuilds.uploaded(&key, geometry_census::bytes_of(&g), self.frame);
         match self.geoms.get_mut(&key) {
             Some(e) => {
                 if matches!(std::mem::replace(&mut e.state, GeomState::Ready(g)), GeomState::Pending) {
@@ -3323,7 +3363,9 @@ impl Scene {
         for t in g.tex_ids.drain(..) {
             self.textures.release(&t);
         }
+        self.refine.forget(idx);
         if let Some(k) = g.geom.take() {
+            self.geom_flips.released(idx, k, self.frame);
             self.geom_unref(k);
         }
         for k in g.morph_geoms.drain(..) {
@@ -5150,6 +5192,10 @@ impl Scene {
             self.sync_ctx(world, &renderer.records, view.eye, now)
                 .level_for(idx, o, lod_radius, lod_dist),
         );
+        if self.geometry_idle > 0 && !hud {
+            let asks = self.sync_ctx(world, &renderer.records, view.eye, now).asks_finer(idx, o, metrics);
+            self.refine.note(idx, asks, self.frame);
+        }
         // (whatever comes of this sync; what the GPU places leaves below)
         self.watch_lod(world, idx, false, lod_radius, lod_dist);
         let Some(o) = world.objects.get(idx) else {
@@ -5304,6 +5350,19 @@ impl Scene {
                 && !self.start_lod_fade(renderer, idx, (old, k), hud, now)
             {
                 self.geom_unref(old);
+            }
+            {
+                let g = &self.gpu[idx];
+                let wearer = g.owner_avatar.filter(|_| !g.is_avatar && !g.hud);
+                let state = wearer.and_then(|w| self.gpu.get(w)).map(|a| a.cull_state);
+                let distance = g.center.distance(self.loading.pose_eye);
+                let (old, frame) = (g.geom, self.frame);
+                self.geom_flips.changed(idx, old, k, wearer.is_some(), frame, || {
+                    format!(
+                        "wanted {wanted:?} stand_in {stand_in:?} lod {lod} distance {distance:.1} wearer state {state:?} fading {}",
+                        old.is_some_and(|o| o != k)
+                    )
+                });
             }
             self.gpu[idx].geom = Some(k);
             self.geom_ref(k);
@@ -5579,7 +5638,7 @@ impl Scene {
         // of those slots (a new slot is not drawable while the records'
         // buffer cannot grow)
         had.retain(|&(te, record)| {
-            let drawn = geom.faces.get(te as usize).is_some_and(Option::is_some) && look(te as usize).is_some();
+            let drawn = geom.faces.has(te as usize) && look(te as usize).is_some();
             if !drawn {
                 renderer.records.free(record);
             }
@@ -6312,7 +6371,7 @@ impl Scene {
                 let Some(geom) = self.geom_ready(&key) else {
                     continue;
                 };
-                let Some(Some(alloc)) = geom.faces.first().copied() else {
+                let Some(alloc) = geom.faces.get(0) else {
                     continue;
                 };
                 let minimum_alpha = if part.name == "skirt" {
@@ -9347,7 +9406,7 @@ mod tests {
             max: Vec3::ONE,
         };
         let mut geom = GpuGeom {
-            faces: vec![face(32768), None],
+            faces: vec![face(32768), None].into(),
             min: Vec3::ZERO,
             max: Vec3::ONE,
             joint_bounds: vec![bound(2)],
@@ -9364,12 +9423,12 @@ mod tests {
         assert_eq!(geom.prepared_joints(257), None);
         geom.joint_bounds = vec![bound(0), bound(10), bound(6)];
         assert_eq!(geom.prepared_joints(206), Some(11));
-        geom.faces = vec![face(1024)];
+        geom.faces = vec![face(1024)].into();
         assert_eq!(geom.prepared_joints(206), Some(11));
         assert_eq!(geom.prepared_joints(12), Some(11));
         geom.joint_bounds.push(bound(205));
         assert_eq!(geom.prepared_joints(206), None);
-        geom.faces = vec![face(206 * 48)];
+        geom.faces = vec![face(206 * 48)].into();
         assert_eq!(geom.prepared_joints(206), Some(206));
         geom.joint_bounds.clear();
         assert_eq!(geom.prepared_joints(12), None);
@@ -9381,7 +9440,7 @@ mod tests {
     fn the_scene_lets_go_of_its_geometries_at_exit() {
         let mut scene = Scene::new(std::env::temp_dir(), Arc::new(AvatarLibrary::load()));
         let geom = Arc::new(GpuGeom {
-            faces: vec![None],
+            faces: vec![None].into(),
             min: Vec3::ZERO,
             max: Vec3::ONE,
             joint_bounds: Vec::new(),
@@ -9658,7 +9717,7 @@ mod tests {
         scene.geom_insert(
             key,
             GeomState::Ready(Arc::new(GpuGeom {
-                faces: vec![Some(drawn)],
+                faces: vec![Some(drawn)].into(),
                 min: Vec3::ZERO,
                 max: Vec3::ONE,
                 joint_bounds: Vec::new(),
@@ -9671,7 +9730,7 @@ mod tests {
         assert_eq!(scene.geom_pending, other_pending);
         let kept = scene.geom_ready(&key).expect("the geometry drawn stays");
         assert!(Arc::ptr_eq(&ready, &kept));
-        assert_eq!(kept.faces, vec![Some(drawn)]);
+        assert_eq!(kept.faces.to_vec(), vec![Some(drawn)]);
     }
 
     #[test]

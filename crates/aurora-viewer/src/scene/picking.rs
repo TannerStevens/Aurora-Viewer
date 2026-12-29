@@ -1138,7 +1138,6 @@ impl Scene {
                 let draw = geom
                     .faces
                     .get(face)
-                    .and_then(Option::as_ref)
                     .and_then(|a| g.faces.iter().find(|f| f.cmd.first_index == a.index_offset));
                 if draw.is_none_or(|f| matches!(f.pass, Pass::Hidden)) {
                     return None;
@@ -1286,7 +1285,6 @@ impl Scene {
                 let draw = geom
                     .faces
                     .get(hit.face)
-                    .and_then(Option::as_ref)
                     .and_then(|a| g.faces.iter().find(|f| f.cmd.first_index == a.index_offset));
                 let kept = if g.hud && matches!(mode, FacePick::Surface | FacePick::HudClick) {
                     Some(hit)
@@ -3704,7 +3702,8 @@ pub(crate) mod tests {
                         vertex_count: 4,
                         index_offset: 0,
                         index_count: 6,
-                    })],
+                    })]
+                    .into(),
                     min: -Vec3::splat(0.5),
                     max: Vec3::splat(0.5),
                     joint_bounds: Vec::new(),
@@ -5289,7 +5288,8 @@ pub(crate) mod tests {
                             vertex_count: 0,
                             index_offset: 0,
                             index_count: 0,
-                        })],
+                        })]
+                        .into(),
                         min: -Vec3::splat(0.5),
                         max: Vec3::splat(0.5),
                         joint_bounds: Vec::new(),
@@ -5446,7 +5446,8 @@ pub(crate) mod tests {
                             vertex_count: 0,
                             index_offset: 0,
                             index_count: 0,
-                        })],
+                        })]
+                        .into(),
                         min: -Vec3::splat(0.5),
                         max: Vec3::splat(0.5),
                         joint_bounds: Vec::new(),
@@ -5594,7 +5595,8 @@ pub(crate) mod tests {
                         vertex_count: 0,
                         index_offset: 0,
                         index_count: 0,
-                    })],
+                    })]
+                    .into(),
                     min: -Vec3::splat(0.5),
                     max: Vec3::splat(0.5),
                     joint_bounds: Vec::new(),
@@ -5908,7 +5910,7 @@ pub(crate) mod tests {
             .insert(hole, super::super::textures::PickMask::from_rgba(1, 1, &[0; 4]).unwrap());
         scene.textures.alpha_by_slot = vec![AlphaKind::Blend];
         let mut geometry = GpuGeom {
-            faces: Vec::new(),
+            faces: Default::default(),
             min: -Vec3::splat(0.5),
             max: Vec3::splat(0.5),
             joint_bounds: Vec::new(),
@@ -6007,12 +6009,13 @@ pub(crate) mod tests {
         let source = scene.geom_ready(&scene.gpu[front].geom.unwrap()).unwrap();
         let geometry = GpuGeom {
             faces: vec![
-                source.faces[0],
+                source.faces.get(0),
                 Some(aurora_render::MeshAlloc {
                     index_offset: 6,
-                    ..source.faces[0].unwrap()
+                    ..source.faces.get(0).unwrap()
                 }),
-            ],
+            ]
+            .into(),
             min: source.min,
             max: source.max,
             joint_bounds: Vec::new(),
@@ -6232,7 +6235,7 @@ pub(crate) mod tests {
                 refs: 1,
                 zero_since: 0,
                 state: GeomState::Ready(Arc::new(GpuGeom {
-                    faces: vec![None],
+                    faces: vec![None].into(),
                     min: -Vec3::splat(0.5),
                     max: Vec3::splat(0.5),
                     joint_bounds: Vec::new(),
@@ -6288,7 +6291,7 @@ pub(crate) mod tests {
                     refs: 1,
                     zero_since: 0,
                     state: GeomState::Ready(Arc::new(GpuGeom {
-                        faces: vec![None],
+                        faces: vec![None].into(),
                         min: Vec3::new(2.0, -0.5, -0.5),
                         max: Vec3::new(2.0, 0.5, 0.5),
                         joint_bounds: Vec::new(),
@@ -6334,7 +6337,7 @@ pub(crate) mod tests {
                 refs: 1,
                 zero_since: 0,
                 state: GeomState::Ready(Arc::new(GpuGeom {
-                    faces: vec![None],
+                    faces: vec![None].into(),
                     min: Vec3::new(2.0, -0.5, -0.5),
                     max: Vec3::new(2.0, 0.5, 0.5),
                     joint_bounds: Vec::new(),

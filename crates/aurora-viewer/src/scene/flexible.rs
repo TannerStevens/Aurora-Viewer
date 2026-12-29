@@ -412,7 +412,7 @@ impl Scene {
             }
             for (alloc, face) in geom.faces.iter().zip(prepared.faces) {
                 if let (Some(alloc), Some(jobs::FaceUpload::Memory(face))) = (alloc, face) {
-                    renderer.update_mesh_vertices(*alloc, &face.vertices);
+                    renderer.update_mesh_vertices(alloc, &face.vertices);
                 }
             }
             geom.min = prepared.min;

@@ -2728,7 +2728,7 @@ mod tests {
             scene.geom_insert(
                 key,
                 GeomState::Ready(Arc::new(GpuGeom {
-                    faces: Vec::new(),
+                    faces: Default::default(),
                     min,
                     max,
                     joint_bounds: prepared.joint_bounds,
@@ -3164,7 +3164,7 @@ mod tests {
             scene.geom_insert(
                 key,
                 GeomState::Ready(Arc::new(GpuGeom {
-                    faces: Vec::new(),
+                    faces: Default::default(),
                     min: Vec3::splat(-0.5),
                     max: Vec3::splat(0.5),
                     joint_bounds: Vec::new(),

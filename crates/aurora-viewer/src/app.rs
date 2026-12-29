@@ -1516,6 +1516,9 @@ pub struct App {
     /// Geometry each region needed at its last visit: the arena grows to
     /// it behind the loading screen.
     geometry_needs: crate::scene::geometry_need::GeometryNeeds,
+    /// When the arena is compacted, and what the compactions did.
+    geometry_compact: crate::scene::geometry_need::Compact,
+    pub(crate) geometry_moves: crate::scene::geometry_move::Moves,
     /// AURORA_DEMO_TURN: fast camera turns.
     turn_demo: Option<crate::demo::turn::TurnDemo>,
     /// Detail levels of the objects around the camera, while the debug
@@ -2976,6 +2979,8 @@ impl App {
             away_coarse: Vec::new(),
             geometry_demo: None,
             geometry_needs,
+            geometry_compact: crate::scene::geometry_need::Compact::forced(std::env::var("AURORA_GEOMETRY_COMPACT").ok().as_deref()),
+            geometry_moves: Default::default(),
             turn_demo: None,
             lod_infos: Vec::new(),
             place_groups: Default::default(),
@@ -8563,6 +8568,65 @@ impl App {
         }
     }
 
+    /// Compacts the geometry arena when it holds much more than it uses
+    /// and the textures are short of video memory (geometry_need::Compact,
+    /// scene/geometry_move.rs): a visit to a crowd left the arena at the
+    /// crowd's size for the session, and on a 3 GB card every texture at
+    /// its lowest level. At the start of the frame: nothing of it is listed
+    /// or drawn yet.
+    fn compact_geometry(&mut self, renderer: &mut Renderer) {
+        use crate::scene::geometry_move::Outcome;
+        let textures = &self.scene.textures;
+        // (or the video memory is at its budget with no texture lowered
+        // yet: the demo of 2026-12-29 held 2,554 MB of arena for 143 MB of
+        // meshes, 660 MB over a 2.8 GB budget, with its few textures under
+        // their minimum and a pressure of 0)
+        let tight = renderer
+            .video_memory
+            .read(&renderer.device)
+            .is_some_and(|m| aurora_render::gpu_alloc::ahead_allowance(m.budget, m.usage) == 0);
+        let lowered = crate::scene::geometry_need::textures_short(textures.stats.pressure) && !textures.pressure_held();
+        let short = tight || lowered;
+        self.scene
+            .set_geometry_idle(crate::scene::geometry_budget::idle_level(lowered, tight));
+        let (v, i) = renderer.geometry.used();
+        let used = (v.min(u32::MAX as u64) as u32, i.min(u32::MAX as u64) as u32);
+        let now = Instant::now();
+        if !self.geometry_compact.due(now, used, renderer.geometry.capacity(), short) {
+            return;
+        }
+        let forced = self.geometry_compact.is_forced();
+        let held = renderer.geometry.bytes();
+        let started = Instant::now();
+        let mut none = [];
+        let outside = self.geometry_demo.as_mut().map_or(&mut none[..], |demo| demo.held_mut());
+        let worth = |after: u64, held: u64| forced || crate::scene::geometry_need::worth_compacting(after, held);
+        let moves = &mut self.geometry_moves;
+        match crate::scene::geometry_move::compact(&mut self.scene, outside, renderer, (0, 0), worth) {
+            Outcome::Nothing if forced => log::info!("geometry arena not compacted: nothing to move"),
+            Outcome::Nothing => {}
+            Outcome::Refused(why) => {
+                self.geometry_compact.refused(now);
+                moves.refused += 1;
+                if moves.why != why {
+                    log::warn!("geometry arena not compacted: {why}");
+                }
+                moves.why = why;
+            }
+            Outcome::Done { freed, copies } => {
+                moves.done += 1;
+                moves.freed += freed;
+                log::info!(
+                    "geometry arena compacted: {} → {} MB, {} MB in use, {copies} copies, {:.1} ms",
+                    held >> 20,
+                    renderer.geometry.bytes() >> 20,
+                    (v * aurora_render::arena::geometry_bytes(1, 0) + i * aurora_render::arena::geometry_bytes(0, 1)) >> 20,
+                    started.elapsed().as_secs_f32() * 1000.0
+                );
+            }
+        }
+    }
+
     fn request_exit(&mut self) {
         if self
             .gfx
@@ -13827,6 +13891,7 @@ impl App {
                 focus,
             );
             self.grow_geometry_ahead(&mut gfx.renderer, covered);
+            self.compact_geometry(&mut gfx.renderer);
             self.scene.process_results(&mut gfx.renderer, &self.net, results_budget);
             self.frame_profile.lap(Lap::Results);
             if self.demo

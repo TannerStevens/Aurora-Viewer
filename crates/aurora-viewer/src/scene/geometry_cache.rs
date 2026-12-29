@@ -202,6 +202,21 @@ impl IdleGeometry {
             .or_else(|| self.repeated.pop_front_if(|(_, since)| frame.wrapping_sub(*since) > repeated))
     }
 
+    /// The release for a shortage of video memory alone
+    /// (`geometry_budget::idle_level`): every level keeps its ten seconds,
+    /// what a moving camera asks for again within them (a crowd rebuilt
+    /// 65 MB of geometry a second with half a second of keep, nothing with
+    /// the camera still), and only within `cap` bytes: beyond, the level
+    /// unused the longest goes, this frame's uploads excepted.
+    pub(super) fn pop_capped(&mut self, frame: u32, cap: u64) -> Option<(GeomKey, u32)> {
+        let age = |q: &VecDeque<(GeomKey, u32)>| q.front().map(|(_, since)| frame.wrapping_sub(*since));
+        let over = self.idle > cap;
+        let keep = if over { 4 } else { GEOM_KEEP_FRAMES };
+        let ages = [age(&self.queue), age(&self.compact), age(&self.repeated)];
+        let oldest = (0..3).filter(|&i| ages[i].is_some_and(|a| a > keep)).max_by_key(|&i| ages[i])?;
+        [&mut self.queue, &mut self.compact, &mut self.repeated][oldest].pop_front()
+    }
+
     /// An upload about to grow the buffers may use a few of the
     /// ordinary eviction checks early. Spend at most an eighth of
     /// this frame's budget here, including discarded stale tickets.
@@ -440,6 +455,24 @@ impl super::Scene {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_capped_cache_keeps_ten_seconds_and_lets_the_oldest_go_beyond_the_cap() {
+        let key = |hash| GeomKey::Prim { hash, lod: 3 };
+        let mut idle = IdleGeometry::default();
+        idle.queue.extend([(key(1), 100), (key(2), 300)]);
+        idle.repeated.push_back((key(3), 50));
+        idle.idle = 10 << 20;
+        // under the cap: nothing before its ten seconds
+        assert_eq!(idle.pop_capped(400, 64 << 20), None);
+        assert_eq!(idle.pop_capped(50 + GEOM_KEEP_FRAMES + 1, 64 << 20), Some((key(3), 50)));
+        // over it: the level unused the longest first, not this frame's
+        idle.repeated.push_back((key(3), 50));
+        assert_eq!(idle.pop_capped(302, 1 << 20), Some((key(3), 50)));
+        assert_eq!(idle.pop_capped(302, 1 << 20), Some((key(1), 100)));
+        assert_eq!(idle.pop_capped(302, 1 << 20), None);
+        assert_eq!(idle.pop_capped(305, 1 << 20), Some((key(2), 300)));
+    }
+
     use super::*;
     use crate::scene::{AvatarLibrary, GeomState, Scene};
     use aurora_render::MeshAlloc;
@@ -469,7 +502,8 @@ mod tests {
                     index_offset: 0,
                     index_count: 3,
                 }),
-            ],
+            ]
+            .into(),
             min: Vec3::ZERO,
             max: Vec3::ONE,
             joint_bounds: vec![],
@@ -923,7 +957,7 @@ mod tests {
         scene.geom_insert(key, GeomState::Pending);
         let GeomState::Ready(first) = ready(9) else { unreachable!() };
         let mut released = 0;
-        scene.refuse_mesh(key, first.faces.clone(), MeshSpace::default(), |f| released += f.vertex_count);
+        scene.refuse_mesh(key, first.faces.to_vec(), MeshSpace::default(), |f| released += f.vertex_count);
         assert_eq!(released, 9);
         assert!(!scene.geom_failed(&key));
         assert_eq!(scene.stand_in(key, None), Some(lesser));

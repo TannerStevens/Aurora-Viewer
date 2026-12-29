@@ -52,6 +52,15 @@ pub(super) struct LoadingLogos {
 }
 
 impl LoadingLogos {
+    /// The meshes it owns in the arena (geometry_move.rs).
+    pub(super) fn walk_meshes(&mut self, f: super::geometry_move::MeshWalk) {
+        if let Some(mesh) = &mut self.mesh {
+            super::geometry_move::walk(mesh, f);
+        }
+    }
+}
+
+impl LoadingLogos {
     /// Reuse the slot referenced by every billboard. If memory is still
     /// tight, let the normal lost texture backoff schedule the next try.
     pub(super) fn texture_lost(&self, lost: &mut Vec<u32>, refused: &mut Vec<u32>, replace: impl FnOnce(u32, &[MipLevel]) -> bool) {

@@ -133,6 +133,17 @@ pub struct LodFades {
 }
 
 impl LodFades {
+    /// The draw commands of the old faces still drawn (geometry_move.rs).
+    pub(super) fn walk_draws(&mut self, f: super::geometry_move::DrawWalk) {
+        for fade in self.fading.values_mut() {
+            for face in &mut fade.old_faces {
+                f(&mut face.cmd);
+            }
+        }
+    }
+}
+
+impl LodFades {
     /// Whether object `idx` is fading (its faces are drawn through the
     /// masked passes, `routed`).
     pub fn is_fading(&self, idx: usize) -> bool {

@@ -209,6 +209,7 @@ pub(super) fn available_level(
 impl Scene {
     /// Give the asset streamers first use of the job pool each frame.
     pub(super) fn hold_generated_levels(&mut self, now: Instant, spare_before: bool, pipelines_ready: impl FnOnce() -> bool) {
+        self.tell_geometry_census(now);
         let textures = self.textures.stats.fetching + self.textures.stats.decoding;
         let busy = self.meshes.loading() || textures > TEXTURES_QUIET;
         let calm = self.lod_hold.step(now, busy);
@@ -448,7 +449,7 @@ mod tests {
 
     fn built() -> GeomState {
         GeomState::Ready(Arc::new(GpuGeom {
-            faces: Vec::new(),
+            faces: Default::default(),
             min: glam::Vec3::ZERO,
             max: glam::Vec3::ZERO,
             joint_bounds: Vec::new(),

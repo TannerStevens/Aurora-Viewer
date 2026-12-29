@@ -148,6 +148,15 @@ fn color(reason: Refusal, tint: Tint) -> [f32; 3] {
 }
 
 impl BanLines {
+    /// The meshes it owns in the arena (geometry_move.rs).
+    pub(super) fn walk_meshes(&mut self, f: super::geometry_move::MeshWalk) {
+        if let Some(quad) = &mut self.quad {
+            super::geometry_move::walk(quad, f);
+        }
+    }
+}
+
+impl BanLines {
     pub fn clear(&mut self, renderer: &mut Renderer) {
         for r in self.records.drain(..) {
             renderer.records.free(r);

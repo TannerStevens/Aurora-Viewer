@@ -67,6 +67,19 @@ pub fn selection(tool: &crate::build::BuildTool, world: &World, settings: &crate
 }
 
 impl PhysicsShapes {
+    /// The meshes it owns in the arena (geometry_move.rs).
+    pub(super) fn walk_meshes(&mut self, f: super::geometry_move::MeshWalk) {
+        for geometry in self.geometry.values_mut() {
+            if let Geometry::Ready(meshes) = geometry {
+                for mesh in meshes {
+                    super::geometry_move::walk(mesh, f);
+                }
+            }
+        }
+    }
+}
+
+impl PhysicsShapes {
     pub fn update(&mut self, renderer: &mut Renderer, world: &World, meshes: &mut MeshStreamer, selected: &[(usize, u8)]) {
         self.active.clear();
         let mut records = HashSet::new();

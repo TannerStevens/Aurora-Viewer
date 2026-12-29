@@ -264,6 +264,15 @@ fn ocean() -> (Vec<Vertex>, Vec<u16>) {
 }
 
 impl Stage {
+    /// The meshes it owns in the arena (geometry_move.rs).
+    pub(super) fn walk_meshes(&mut self, f: super::geometry_move::MeshWalk) {
+        for (mesh, _) in &mut self.parts {
+            super::geometry_move::walk(mesh, f);
+        }
+    }
+}
+
+impl Stage {
     pub fn append(&mut self, renderer: &mut Renderer, lists: &mut DrawLists, floor: Vec3, yaw: f32) {
         if self.parts.is_empty() {
             for (vertices, indices) in [podium(), ocean()] {

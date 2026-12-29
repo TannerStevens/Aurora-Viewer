@@ -5567,6 +5567,12 @@ impl TextureStreamer {
 
     /// Memory budget, a few times a second: what the textures may hold now
     /// and the pressure step for what they hold (texture_budget.rs).
+    /// The pressure is held at its highest step for a window in the
+    /// background: it says nothing of the video memory then.
+    pub fn pressure_held(&self) -> bool {
+        self.pressure.held()
+    }
+
     fn press(&mut self, renderer: &mut Renderer, now: Instant, setting: u64) {
         if now.duration_since(self.last_budget) < BUDGET_EVERY {
             return;

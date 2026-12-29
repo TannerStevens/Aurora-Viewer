@@ -772,7 +772,7 @@ mod tests {
 
     fn geometry(face: PickFace) -> Arc<GpuGeom> {
         Arc::new(GpuGeom {
-            faces: vec![None],
+            faces: vec![None].into(),
             min: Vec3::splat(-0.5),
             max: Vec3::splat(0.5),
             joint_bounds: Vec::new(),

@@ -376,7 +376,8 @@ mod tests {
                         vertex_count: 0,
                         index_offset: 0,
                         index_count: triangles * 3,
-                    })],
+                    })]
+                    .into(),
                     min: Vec3::splat(-0.5),
                     max: Vec3::splat(0.5),
                     joint_bounds: Vec::new(),

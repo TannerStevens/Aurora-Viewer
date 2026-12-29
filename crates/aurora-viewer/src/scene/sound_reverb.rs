@@ -950,7 +950,7 @@ mod tests {
         let quad = |c: [[f32; 3]; 4]| Some(PickFace::new(c.to_vec(), vec![[0.0, 0.0]; 4], order.to_vec()));
         let (l, h) = (-0.5, 0.5);
         let geom = GpuGeom {
-            faces: Vec::new(),
+            faces: Default::default(),
             min: Vec3::splat(l),
             max: Vec3::splat(h),
             joint_bounds: Vec::new(),

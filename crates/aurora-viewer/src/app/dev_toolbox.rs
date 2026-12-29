@@ -877,6 +877,35 @@ impl App {
             t.pressure,
             t.reduced
         );
+        // what else holds the video memory: a texture target at its minimum
+        // says the rest is full, and nothing else here said by what
+        let (vertices, indices) = renderer.geometry.used();
+        let used = vertices * aurora_render::arena::geometry_bytes(1, 0) + indices * aurora_render::arena::geometry_bytes(0, 1);
+        // (and what the compactions did: one an audit refuses leaves the
+        // arena at its largest, with one line in the log)
+        let moves = &self.geometry_moves;
+        let _ = write!(
+            out,
+            "geometry {} / {} MB (compacted {}, {} MB back; refused {}{}{})",
+            mb(used),
+            mb(renderer.geometry.bytes()),
+            moves.done,
+            mb(moves.freed),
+            moves.refused,
+            if moves.why.is_empty() { "" } else { ": " },
+            moves.why
+        );
+        match renderer.video_memory.read(&renderer.device) {
+            Some(v) => {
+                let _ = writeln!(out, ", video memory {} / {} MB", mb(v.usage.max(v.allocated)), mb(v.budget));
+            }
+            None => {
+                let _ = writeln!(out);
+            }
+        }
+        // (and what the geometry is: megabytes by kind, level and user)
+        let _ = writeln!(out, "geometry census: {}", self.scene.geometry_census().line());
+        let _ = writeln!(out, "geometry rebuilds: {}", self.scene.geom_rebuilds.line());
         let _ = writeln!(
             out,
             "textures {} in use: {} loaded, {} downloading, {} decoding, {} to upload, {} failing",

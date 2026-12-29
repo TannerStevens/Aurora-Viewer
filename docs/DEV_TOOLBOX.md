@@ -136,7 +136,7 @@ text in Send a diagnostic), **live** (a text kept up to date there),
 | L1 | Under the cursor | live | The prim last pointed at, every face; its button shows the face's pass and alpha |
 | L2 | Worn items of the target | live | Each attachment of the target's avatar (nearest, mine, or the wearer of the selection): prims, faces drawn and left out |
 | L3 | Live problems | live | The last 20 warnings |
-| N3 | Loading | live | Texture memory and pressure, textures, meshes, materials, downloads |
+| N3 | Loading | live | Texture memory and pressure, geometry and video memory (compactions and why one was refused), the geometry census (megabytes by kind, level, user and distance) and what was built again, textures, meshes, materials, downloads |
 | R1 | Show transparency | toggle | Blended, masked and invisible faces in red, material masks in blue (Ctrl+Alt+T) |
 | R2 | … rigged objects too | toggle | R1 on rigged meshes and avatars too |
 | R3 | Pass and alpha per face | toggle | Every face tinted by its pass: green opaque, blue masked, red blended, yellow hidden |

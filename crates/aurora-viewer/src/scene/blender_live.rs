@@ -177,7 +177,7 @@ impl Scene {
                 {
                     self.idle_geometry.retire(&key);
                     for face in geometry.faces.iter().flatten() {
-                        renderer.free_mesh(*face);
+                        renderer.free_mesh(face);
                     }
                     self.joint_boxes.release(&key);
                     self.geom_trash.push(geometry);

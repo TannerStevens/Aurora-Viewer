@@ -168,6 +168,19 @@ pub struct CreationPreview {
 }
 
 impl CreationPreview {
+    /// The meshes it owns in the arena (geometry_move.rs).
+    pub(super) fn walk_meshes(&mut self, f: super::geometry_move::MeshWalk) {
+        for shape in self.shapes.values_mut() {
+            if let Geometry::Ready(meshes) = shape {
+                for mesh in meshes {
+                    super::geometry_move::walk(mesh, f);
+                }
+            }
+        }
+    }
+}
+
+impl CreationPreview {
     /// `mesh`: the bytes of the placement's mesh, when it shows one (a
     /// placement whose mesh is not held yet shows its shape meanwhile).
     pub fn update(&mut self, renderer: &mut Renderer, placement: Option<Placement>, mesh: Option<super::meshes::MeshView>) {

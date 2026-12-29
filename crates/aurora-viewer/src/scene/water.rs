@@ -118,6 +118,24 @@ pub struct WaterGpu {
 }
 
 impl WaterGpu {
+    /// The meshes it owns (geometry_move.rs). A tile holds a copy of its
+    /// slab's, which follows it.
+    pub(super) fn walk_meshes(&mut self, f: super::geometry_move::MeshWalk) {
+        let lods = self.lod.iter_mut().chain(&mut self.lod_sub).flatten();
+        for mesh in self.quad.iter_mut().chain(lods) {
+            super::geometry_move::walk(mesh, f);
+        }
+        for slab in &mut self.slabs {
+            let was = *slab;
+            super::geometry_move::walk(slab, f);
+            for tile in &mut self.tiles {
+                if tile.mesh == Some(was) {
+                    tile.mesh = Some(*slab);
+                }
+            }
+        }
+    }
+
     /// Where the void water lies at its own height, and that height, for
     /// the shading of what is seen under it (`FrameParams::void_water`);
     /// None while it is the agent region's.

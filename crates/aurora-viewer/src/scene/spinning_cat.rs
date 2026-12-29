@@ -226,6 +226,22 @@ impl Default for SpinningCat {
 }
 
 impl SpinningCat {
+    /// The meshes it owns in the arena (geometry_move.rs).
+    pub(super) fn walk_meshes(&mut self, f: super::geometry_move::MeshWalk) {
+        if let State::Ready(gpu) = &mut self.state {
+            super::geometry_move::walk(&mut gpu.cat, f);
+            super::geometry_move::walk(&mut gpu.circle, f);
+        }
+    }
+
+    /// The draw commands it keeps (geometry_move.rs).
+    pub(super) fn walk_loose_draws(&mut self, f: super::geometry_move::DrawWalk) {
+        self.cats.iter_mut().for_each(|(cmd, ..)| f(cmd));
+        self.cmds.iter_mut().for_each(|(_, cmd)| f(cmd));
+    }
+}
+
+impl SpinningCat {
     /// Frees everything: the show is over.
     pub fn clear(&mut self, renderer: &mut Renderer) {
         for record in self.records.drain(..).chain(self.circle_record.take()) {

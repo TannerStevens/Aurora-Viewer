@@ -76,6 +76,13 @@ pub struct BuildHologram {
 }
 
 impl BuildHologram {
+    /// The draw commands it keeps (geometry_move.rs).
+    pub(super) fn walk_loose_draws(&mut self, f: super::geometry_move::DrawWalk) {
+        self.cmds.iter_mut().for_each(f);
+    }
+}
+
+impl BuildHologram {
     /// Frees the copies past the first `keep`.
     fn release(&mut self, renderer: &mut Renderer, keep: usize) {
         for record in self.records.drain(keep.min(self.records.len())..) {

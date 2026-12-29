@@ -347,6 +347,10 @@ pub(super) struct SyncCtx<'a> {
     /// `Scene::worn_near`.
     worn_near: Option<f32>,
     geometry_pressure: u8,
+    /// The wait before a finer geometry (`geometry_budget::Refine`): None
+    /// without a shortage of video memory.
+    refine: Option<&'a super::geometry_budget::Refine>,
+    frame: u32,
     draw_distance: f32,
     focused_wearer: Option<usize>,
     /// A level is kept within the margin of lod_fade.rs (its setting).
@@ -426,6 +430,31 @@ impl SyncCtx<'_> {
     /// lod_fade.rs while its setting is on (from the level the object asked
     /// for last, `ObjGpu::level`).
     pub(super) fn level_for(&self, idx: usize, o: &Object, radius: f32, distance: f32) -> u8 {
+        let level = self.level_asked(idx, o, radius, distance);
+        match self.gpu.get(idx).and_then(ObjGpu::level) {
+            Some(shown) if level > shown && self.refining_waits(idx, distance) => shown,
+            _ => level,
+        }
+    }
+
+    /// Whether object `idx` keeps what it draws in place of something
+    /// finer, for now (`geometry_budget::Refine`).
+    fn refining_waits(&self, idx: usize, distance: f32) -> bool {
+        self.refine.is_some_and(|r| r.waits(idx, distance, self.frame))
+    }
+
+    /// Whether the object asks for a finer geometry than the one it asked
+    /// for last, whatever the wait: a finer level, or a heavier version of
+    /// its high level.
+    pub(super) fn asks_finer(&self, idx: usize, o: &Object, frame: LodFrame) -> bool {
+        let Some(g) = self.gpu.get(idx) else { return false };
+        let Some(shown) = g.level() else { return false };
+        let level = self.level_asked(idx, o, frame.radius, frame.level_distance);
+        level > shown || (level == 3 && g.high_variant().is_some_and(|v| self.band_asked(idx, frame) < v))
+    }
+
+    /// The level the object asks for, before the wait of `level_for`.
+    fn level_asked(&self, idx: usize, o: &Object, radius: f32, distance: f32) -> u8 {
         let shown = if self.lod_margin {
             self.gpu.get(idx).and_then(ObjGpu::level)
         } else {
@@ -464,6 +493,14 @@ impl SyncCtx<'_> {
     }
 
     pub(super) fn band_for(&self, idx: usize, frame: LodFrame) -> u8 {
+        let band = self.band_asked(idx, frame);
+        match self.gpu.get(idx).and_then(ObjGpu::high_variant) {
+            Some(shown) if band < shown && self.refining_waits(idx, frame.level_distance) => shown,
+            _ => band,
+        }
+    }
+
+    fn band_asked(&self, idx: usize, frame: LodFrame) -> u8 {
         let shown = self.gpu.get(idx).and_then(ObjGpu::high_variant).filter(|_| self.lod_margin);
         frame.band(self.lod_factor, self.fov_y, self.worn_near, self.geometry_pressure, shown)
     }
@@ -702,6 +739,14 @@ impl SyncCtx<'_> {
         }
         let (pos, _, hud) = xf;
         let metrics = if hud { LodFrame::default() } else { self.lod_frame(idx, o, pos) };
+        // (the full sync starts and ends the wait before a finer geometry:
+        // without it an object that keeps its level would wait for ever)
+        if !hud
+            && let Some(refine) = self.refine
+            && refine.out_of_step(idx, self.asks_finer(idx, o, metrics))
+        {
+            return full();
+        }
         let lod = super::mesh_inspection::effective_lod(
             self.mesh_lod_overrides,
             self.mesh_lod_resets,
@@ -883,6 +928,8 @@ impl Scene {
             lod_lighten: self.lod_lighten,
             worn_near: self.worn_near,
             geometry_pressure: self.geometry_pressure,
+            refine: (self.geometry_idle > 0).then_some(&self.refine),
+            frame: self.frame,
             draw_distance: self.draw_distance,
             focused_wearer: self.impostors.focus,
             lod_margin: self.lod_fade.enabled,
@@ -1241,7 +1288,7 @@ mod tests {
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Waits(wait_token(&sculpt)));
         assert_ne!(wait_token(&sculpt), wait_token(&placeholder));
         let built = GpuGeom {
-            faces: Vec::new(),
+            faces: Default::default(),
             min: Vec3::ZERO,
             max: Vec3::ZERO,
             joint_bounds: Vec::new(),
@@ -1287,7 +1334,7 @@ mod tests {
         };
         let built = || {
             GeomState::Ready(std::sync::Arc::new(GpuGeom {
-                faces: Vec::new(),
+                faces: Default::default(),
                 min: Vec3::ZERO,
                 max: Vec3::ZERO,
                 joint_bounds: Vec::new(),

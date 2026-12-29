@@ -1504,6 +1504,9 @@ pub(crate) struct PoseTracker {
     cells: Arc<Vec<Cell>>,
     small: Vec<Small>,
     set: u64,
+    /// The compactions of the arena the last set was made after
+    /// ([`gather`]).
+    arena: u64,
     /// [`Faces::rebased`].
     rebases: u64,
     /// The records and the objects that changed since the last frame.
@@ -2315,6 +2318,7 @@ pub(crate) fn gather(
     far: f32,
     shifted: bool,
     ceiling: u64,
+    arena: u64,
     tracker: &mut PoseTracker,
     out: &mut Faces,
 ) {
@@ -2385,6 +2389,15 @@ pub(crate) fn gather(
         }
     }
     let records = world.records;
+    // The arena was compacted since the last frame gathered (`arena`
+    // counts them, arena/compact.rs): the set holds its faces where they
+    // were in the old buffers, and the levels built for it from the new
+    // ones would be of other meshes. A new set now, from the face table,
+    // which already says where they are; the faces that moved were looked
+    // at above as changed ones, and their skeletons are read again.
+    if std::mem::replace(&mut tracker.arena, arena) != arena {
+        tracker.placed.tally.urgent = true;
+    }
     // the still set, on the frames it changes
     if tracker.placed.decide(frame) {
         let set_started = std::time::Instant::now();
@@ -4426,9 +4439,10 @@ pub(crate) struct RtShadows {
     /// The bottom levels nothing uses any more, with the frame each was
     /// retired on, the oldest first ([`RETIRE_FRAMES`]).
     retired: VecDeque<(u64, wgpu::Blas)>,
-    /// The arena buffers the bottom levels were built from: a new one
-    /// (the arena grew) builds them all again.
-    arena: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    /// The arena buffers the bottom levels were built from
+    /// (`SceneGpu::geometry_key`): a new one (the arena grew, or was
+    /// compacted) builds them all again.
+    arena: Option<u64>,
     tlas: Option<wgpu::Tlas>,
     /// The still faces the top level is made of (`Faces::still`), and
     /// their set's number: it stands, with no build, until another comes.
@@ -6212,10 +6226,10 @@ impl RtShadows {
             timer.mark(encoder, "rt shadows posed", 1);
         }
         part(0);
-        let same_arena = self.arena.as_ref().is_some_and(|(v, i)| v == vertices && i == indices);
+        let same_arena = self.arena == Some(scene.geometry_key);
         if !same_arena {
             self.retired.extend(self.bottoms.drain().map(|(_, b)| (frame, b.blas)));
-            self.arena = Some((vertices.clone(), indices.clone()));
+            self.arena = Some(scene.geometry_key);
         }
         let arena_vertices = vertices.size() / VERTEX_BYTES;
         let arena_indices = indices.size() / 2;
