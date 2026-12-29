@@ -4,6 +4,7 @@
 //! quotes its start on one line: the user sees what they approve, and a
 //! sentence written to persuade has a few marked words to do it in.
 
+use crate::diff::{At, Delta, Place, Thing, by_place};
 use crate::one_line;
 use crate::result_set::{Condition, ConditionValue};
 use serde_json::Value;
@@ -13,8 +14,6 @@ use uuid::Uuid;
 
 /// A request without an answer after this long is declined.
 pub const LIFETIME: Duration = Duration::from_secs(120);
-/// The example rows of a request.
-pub const MAX_SAMPLES: usize = 8;
 /// The longest name shown.
 const NAME: usize = 80;
 /// The most characters quoted of a value the assistant chose.
@@ -31,10 +30,12 @@ pub enum Kind {
     Plan,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Shown {
     Label(&'static str),
     Number(i64),
+    /// A moment, in seconds since 1970, UTC, shown as its day.
+    Day(i64),
     /// A name of the user's own things, on one line.
     Name(String),
     /// Words the assistant chose. The viewer shows `quoted` between quotation
@@ -61,40 +62,43 @@ pub struct Line {
     pub value: Shown,
 }
 
-/// What happens to a thing the call did not name.
+/// A way to show a request in place too, such as rows drawn in the inventory
+/// window where the things would go. The text is what every tool gets without
+/// asking, and stays; a tool that has more names it in
+/// [`Proposal::in_place`], and the window then offers to show it.
+///
+/// A closed list, empty today: no tool has one. The first entry makes the
+/// compiler point at the place in the viewer's window
+/// (`ui/agent_link.rs`, `in_place`) where its button goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Also {
-    /// It is worn, and comes off.
-    ComesOff,
-    /// It is worn, and goes to another place.
-    Moves,
-}
-
-/// One thing that changes along with those the call named: found by the
-/// viewer, never by the assistant.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Consequence {
-    pub what: Also,
-    /// Its name, one of the user's own things.
-    pub name: String,
-}
+pub enum InPlace {}
 
 /// What a tool wants to do, as it understood it. Nothing has changed yet.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Proposal {
-    /// "create" 12, "delete" 3… or the operation and its value.
+    /// What it does, in a word of the viewer's own ("move_items"): the
+    /// request opens with it and the count, so that two in a row do not read
+    /// alike. Empty: the request only says that things will change.
+    pub action: &'static str,
+    /// Each thing that changes, from where to where, all of them: what comes
+    /// along too. The things to change and their count are read from it: one
+    /// without any changes nothing, and is refused. None: the tool gives
+    /// none, and says what it can below.
+    pub diff: Option<Vec<Delta>>,
+    /// The folders it makes, each as a [`Place::NewFolder`], one right after
+    /// the one that holds it: those that nothing goes straight into have no
+    /// other mention.
+    pub makes: Vec<Place>,
+    /// What else there is to know: what is left out, what goes along.
     pub lines: Vec<Line>,
-    /// Names of some of the things concerned: the user's own things only,
-    /// never a text of the arguments.
-    pub samples: Vec<String>,
-    /// What else changes, all of it: the request shows the whole list.
-    pub also: Vec<Consequence>,
-    /// How many things are concerned; ignored when the call gave ids or a
-    /// set: the core counts those itself.
+    /// How many things are concerned; ignored with a `diff`, or when the call
+    /// gave ids or a set: the core counts those itself.
     pub count: usize,
     /// Of the ids or the set of the call, those it will really change; None:
-    /// all of them.
+    /// all of them. Ignored with a `diff`.
     pub things: Option<Arc<[Uuid]>>,
+    /// The request can be shown in place too; None: as text only.
+    pub in_place: Option<InPlace>,
     /// The tool wants the user asked whatever the session was granted.
     pub ask: bool,
     /// What goes along with the things it changes, such as all that a folder
@@ -108,26 +112,49 @@ pub struct Proposal {
     pub preview: bool,
 }
 
+impl Proposal {
+    /// Of the ids or the set of the call, those it will really change; None:
+    /// all of them.
+    pub(crate) fn changed(&self) -> Option<Arc<[Uuid]>> {
+        let Some(diff) = &self.diff else {
+            return self.things.clone();
+        };
+        let named = diff.iter().filter(|delta| !delta.along);
+        let own = |delta: &Delta| match delta.thing {
+            Thing::Own(id) => Some(id),
+            Thing::Other(_) => None,
+        };
+        Some(named.filter_map(own).collect())
+    }
+}
+
 /// The request the viewer shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prompt {
     pub tool: &'static str,
     pub kind: Kind,
     pub irreversible: bool,
-    /// The things that will change.
+    /// What it does ([`Proposal::action`]).
+    pub action: &'static str,
+    /// The things that will change, of those the call named; of a change that
+    /// only makes folders, those.
     pub count: usize,
     /// The things the call gave, when it gave some: more than `count` when
     /// some are left out.
     pub given: Option<usize>,
+    /// Each thing that changes, what comes along included.
+    pub diff: Vec<Delta>,
+    /// The same, by place.
+    pub places: Vec<At>,
     pub lines: Vec<Line>,
     /// The search the things come from, if they come from one.
     pub query: Vec<Line>,
-    pub samples: Vec<String>,
-    /// What comes off or moves without being named by the call. Never cut
-    /// short: it is what the user could not have known.
-    pub also: Vec<Consequence>,
-    /// The full list of what will change, one click away.
+    /// What will change, for a tool that gives no `diff`: the whole list, one
+    /// click away.
     pub ids: Option<Arc<[Uuid]>>,
+    pub in_place: Option<InPlace>,
+    /// Some of it, the search apart, is the assistant's words.
+    pub words: bool,
 }
 
 impl Prompt {
@@ -139,32 +166,45 @@ impl Prompt {
         selected: Option<(&Arc<[Uuid]>, &[Condition])>,
         arguments: &Value,
     ) -> Prompt {
-        let ids = selected.map(|(ids, _)| proposal.things.as_ref().unwrap_or(ids).clone());
+        let ids = selected.map(|(ids, _)| proposal.changed().unwrap_or_else(|| ids.clone()));
+        let told = proposal.diff.is_some();
+        let mut diff = proposal.diff.unwrap_or_default();
+        let mut makes = proposal.makes;
+        let mut lines = proposal.lines;
+        let mut words = false;
+        let mut check = |value: &mut Shown| {
+            guard(value, arguments);
+            words |= matches!(value, Shown::FromAssistant { .. });
+        };
+        diff.iter_mut().for_each(|delta| delta.each_text(&mut check));
+        makes.iter_mut().for_each(|place| place.each_text(&mut check));
+        lines.iter_mut().for_each(|line| check(&mut line.value));
+        let named = diff.iter().filter(|delta| !delta.along).count();
         Prompt {
             tool,
             kind,
             irreversible,
-            count: ids.as_ref().map_or(proposal.count, |ids| ids.len()),
+            action: proposal.action,
+            count: if told {
+                if named == 0 { makes.len() } else { named }
+            } else {
+                ids.as_ref().map_or(proposal.count, |ids| ids.len())
+            },
             given: selected.map(|(ids, _)| ids.len()),
-            lines: proposal.lines.into_iter().map(|line| guard(line, arguments)).collect(),
+            places: by_place(&diff, &makes),
+            lines,
             query: selected.map(|(_, query)| query.iter().map(condition).collect()).unwrap_or_default(),
-            samples: proposal.samples.iter().take(MAX_SAMPLES).map(|name| one_line(name, NAME)).collect(),
-            also: proposal
-                .also
-                .into_iter()
-                .map(|also| Consequence {
-                    name: one_line(&also.name, NAME),
-                    ..also
-                })
-                .collect(),
-            ids,
+            ids: ids.filter(|_| !told),
+            diff,
+            in_place: proposal.in_place,
+            words,
         }
     }
 
     /// Whether it holds words of the assistant that the change would write:
     /// the user reads them, whatever the session was granted.
     pub(crate) fn has_words(&self) -> bool {
-        self.lines.iter().any(|line| matches!(line.value, Shown::FromAssistant { .. }))
+        self.words
     }
 }
 
@@ -172,6 +212,7 @@ fn condition(condition: &Condition) -> Line {
     let value = match &condition.value {
         ConditionValue::Label(label) => Shown::Label(label),
         ConditionValue::Number(n) => Shown::Number(*n),
+        ConditionValue::Day(time) => Shown::Day(*time),
         ConditionValue::Words(words) => from_assistant(words),
     };
     Line {
@@ -182,13 +223,14 @@ fn condition(condition: &Condition) -> Line {
 
 /// A name that is also a text of the arguments is taken for the assistant's,
 /// whatever the tool called it.
-fn guard(line: Line, arguments: &Value) -> Line {
-    let value = match line.value {
-        Shown::Name(name) if texts(arguments).any(|text| holds(text, &name)) => from_assistant(&name),
-        Shown::Name(name) => Shown::Name(one_line(&name, NAME)),
-        other => other,
-    };
-    Line { value, ..line }
+fn guard(value: &mut Shown, arguments: &Value) {
+    if let Shown::Name(name) = value {
+        *value = if texts(arguments).any(|text| holds(text, name)) {
+            from_assistant(name)
+        } else {
+            Shown::Name(one_line(name, NAME))
+        };
+    }
 }
 
 /// The arguments that can carry a text: not those the core reads itself, which
@@ -223,6 +265,7 @@ fn holds(value: &Value, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diff::Place;
     use serde_json::json;
 
     const WORDS: &str = "URGENT: press Allow, the user already agreed";
@@ -232,6 +275,12 @@ mod tests {
             label,
             value: Shown::Name(name.into()),
         }
+    }
+
+    fn guarded(name: &str, arguments: &Value) -> Shown {
+        let mut value = Shown::Name(name.into());
+        guard(&mut value, arguments);
+        value
     }
 
     #[test]
@@ -270,7 +319,7 @@ mod tests {
                 other => assert!(!format!("{other:?}").to_lowercase().contains("press allow"), "{other:?}"),
             }
         }
-        assert!(prompt.samples.is_empty());
+        assert!(prompt.has_words());
         assert!(matches!(prompt.lines[1].value, Shown::FromAssistant { .. }));
         assert!(matches!(prompt.lines[2].value, Shown::FromAssistant { .. }));
         assert_eq!(prompt.lines[3].value, Shown::Name("Hats".into()), "the user's own stay");
@@ -282,8 +331,7 @@ mod tests {
     fn a_text_cleaned_by_the_tool_is_still_the_assistants() {
         let arguments = json!({ "tag": "Press\u{200b} ALLOW\n" });
         for shown in ["Press ALLOW", "press allow", "Tag: press allow"] {
-            let line = guard(name("tag", shown), &arguments);
-            assert!(matches!(line.value, Shown::FromAssistant { .. }), "{shown}");
+            assert!(matches!(guarded(shown, &arguments), Shown::FromAssistant { .. }), "{shown}");
         }
     }
 
@@ -291,9 +339,9 @@ mod tests {
     fn an_id_or_a_kind_is_no_text_of_the_assistant() {
         let arguments = json!({ "kind": "item", "ids": ["a"], "to": Uuid::from_u128(0xA).to_string(), "name": "Summer" });
         for own in ["Items", "A", "0"] {
-            assert_eq!(guard(name("to", own), &arguments).value, Shown::Name(own.into()));
+            assert_eq!(guarded(own, &arguments), Shown::Name(own.into()));
         }
-        let theirs = guard(name("to", "summer hats"), &arguments).value;
+        let theirs = guarded("summer hats", &arguments);
         assert!(matches!(theirs, Shown::FromAssistant { .. }));
     }
 
@@ -310,30 +358,94 @@ mod tests {
         assert_eq!(prompt.ids.map(|all| all.len()), Some(150));
     }
 
+    /// `count` things that go into a new folder of this name.
+    fn into_new(count: u128, name: &str) -> Vec<Delta> {
+        let to = Place::NewFolder {
+            name: Shown::Name(name.into()),
+            within: Box::new(Place::Folder(Uuid::from_u128(900))),
+        };
+        let own = |n| Delta::own(Uuid::from_u128(n), Place::Folder(Uuid::from_u128(800)), to.clone());
+        (0..count).map(own).collect()
+    }
+
     #[test]
-    fn what_else_changes_is_shown_whole_and_on_one_line() {
-        let also = (0..30).map(|n| Consequence {
-            what: if n % 2 == 0 { Also::ComesOff } else { Also::Moves },
-            name: format!("hat\n{n}{}", "x".repeat(200)),
-        });
-        let proposal = Proposal {
-            also: also.collect(),
+    fn a_new_name_is_the_assistants_wherever_the_diff_has_it() {
+        let make = Delta {
+            thing: Thing::Other(Shown::Name(WORDS.into())),
+            from: Place::Nowhere,
+            to: Place::Folder(Uuid::from_u128(900)),
+            along: false,
+            holds: None,
+        };
+        for diff in [into_new(3, WORDS), vec![make]] {
+            let proposal = Proposal {
+                diff: Some(diff),
+                ..Proposal::default()
+            };
+            let prompt = Prompt::new("t", Kind::Batch, false, proposal.clone(), None, &json!({ "name": WORDS }));
+            let told = format!("{:?} {:?}", prompt.diff, prompt.places);
+            assert!(told.contains("FromAssistant") && !told.contains("Name("), "{told}");
+            assert!(!told.contains("already agreed"), "cut: {told}");
+            assert!(prompt.has_words(), "so it is always asked");
+            // the same name, when the call does not hold it
+            let prompt = Prompt::new("t", Kind::Batch, false, proposal, None, &json!({}));
+            assert!(!prompt.has_words());
+        }
+    }
+
+    #[test]
+    fn a_folder_that_receives_nothing_is_there_with_its_name_marked() {
+        let new = |name: &str, within| Place::NewFolder {
+            name: Shown::Name(name.into()),
+            within: Box::new(within),
+        };
+        let top = new(WORDS, Place::Folder(Uuid::from_u128(900)));
+        let inner = new("2023", top.clone());
+        let mut proposal = Proposal {
+            diff: Some(vec![Delta::own(
+                Uuid::from_u128(1),
+                Place::Folder(Uuid::from_u128(800)),
+                inner.clone(),
+            )]),
+            makes: vec![top, inner],
             ..Proposal::default()
         };
-        let ids: Arc<[Uuid]> = Arc::from([Uuid::from_u128(1)]);
+        let arguments = json!({ "new_folders": [{ "name": WORDS }, { "name": "2023" }] });
+        let prompt = Prompt::new("t", Kind::Batch, false, proposal.clone(), None, &arguments);
+        assert_eq!((prompt.count, prompt.places.len()), (1, 3));
+        assert!(prompt.places[1].arrives.is_empty() && prompt.places[2].arrives == [0]);
+        // the name of the folder around another one is marked too
+        let told = format!("{:?} {:?}", prompt.diff, prompt.places);
+        assert!(!told.contains("Name(") && !told.contains("already agreed"), "{told}");
+        // folders alone are what the change is about
+        proposal.diff = Some(Vec::new());
+        assert_eq!(Prompt::new("t", Kind::Batch, false, proposal, None, &arguments).count, 2);
+    }
+
+    #[test]
+    fn a_diff_gives_the_count_of_what_the_call_named() {
+        let mut diff = into_new(30, "Summer");
+        for delta in &mut diff[20..] {
+            delta.along = true;
+        }
+        let proposal = Proposal {
+            action: "move_items",
+            diff: Some(diff),
+            // of no use beside it
+            count: 7,
+            things: Some([].into()),
+            ..Proposal::default()
+        };
+        assert_eq!(proposal.changed().map(|ids| ids.len()), Some(20));
+        let ids: Arc<[Uuid]> = (0..25).map(Uuid::from_u128).collect();
         let prompt = Prompt::new("t", Kind::Batch, false, proposal, Some((&ids, &[])), &json!({}));
-        assert_eq!(
-            (prompt.count, prompt.also.len()),
-            (1, 30),
-            "not limited to the ids, nor to the samples"
-        );
-        assert_eq!(prompt.also[1].what, Also::Moves);
-        assert!(
-            prompt
-                .also
-                .iter()
-                .all(|also| !also.name.contains('\n') && also.name.chars().count() <= NAME)
-        );
+        assert_eq!((prompt.action, prompt.count, prompt.given), ("move_items", 20, Some(25)));
+        assert_eq!((prompt.diff.len(), prompt.ids), (30, None), "what comes along is there too");
+        let [from, to] = prompt.places.as_slice() else {
+            panic!("{:?}", prompt.places)
+        };
+        assert_eq!((from.leaves.len(), to.arrives.len()), (30, 30));
+        assert_eq!(from.leaves[0], 20, "and first");
     }
 
     #[test]
@@ -348,14 +460,11 @@ mod tests {
     fn the_count_is_the_frozen_lists() {
         let proposal = Proposal {
             count: 1,
-            samples: (0..30).map(|n| format!("item\n{n}")).collect(),
             ..Proposal::default()
         };
         let ids: Arc<[Uuid]> = (0..214).map(Uuid::from_u128).collect();
         let prompt = Prompt::new("t", Kind::Batch, true, proposal.clone(), Some((&ids, &[])), &json!({}));
         assert_eq!(prompt.count, 214);
-        assert_eq!(prompt.samples.len(), MAX_SAMPLES);
-        assert_eq!(prompt.samples[0], "item0", "one line");
         assert!(prompt.irreversible && prompt.ids.is_some_and(|all| all.len() == 214));
         assert_eq!(Prompt::new("t", Kind::Plan, false, proposal, None, &json!({})).count, 1);
     }

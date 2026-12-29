@@ -5,6 +5,7 @@
 use super::*;
 use crate::demo::{DEMO_AGENT, HANDLE, action_avatar, outfit_attachment};
 use crate::mcp::{Around, Providers, Viewer, all_providers};
+use crate::world::inventory::actions as rules;
 use aurora_mcp::approval::Prompt;
 use aurora_mcp::budget::Limits;
 use aurora_mcp::job::State;
@@ -183,6 +184,7 @@ impl Test {
             around: &self.around,
             look: &mut crate::mcp::look::Desk::default(),
             sends: &mut sends,
+            log: None,
         };
         let result = act(&mut self.core, &mut viewer, now);
         for send in sends {
@@ -225,9 +227,12 @@ impl Test {
         self.core.prompts().next().expect("a request").1
     }
 
-    fn also(&self, what: Also) -> Vec<String> {
-        let also = self.prompt().also.iter().filter(|also| also.what == what);
-        also.map(|also| also.name.clone()).collect()
+    /// What the change takes along, from where to where.
+    fn along(&self) -> Vec<(Thing, diff::Place, diff::Place)> {
+        let along = self.prompt().diff.iter().filter(|delta| delta.along);
+        along
+            .map(|delta| (delta.thing.clone(), delta.from.clone(), delta.to.clone()))
+            .collect()
     }
 
     fn answer(&mut self, job: JobId, approved: bool) {
@@ -280,6 +285,10 @@ impl Test {
 fn items(ids: &[u128]) -> Value {
     let ids: Vec<String> = ids.iter().map(|n| id(*n).to_string()).collect();
     json!({ "ids": ids })
+}
+
+fn on(worn: Worn) -> diff::Place {
+    diff::Place::Worn(worn)
 }
 
 fn wear(ids: &[u128], replace: bool, point: Option<u8>) -> Value {
@@ -384,7 +393,16 @@ fn adding_is_the_default_and_can_be_undone() {
     let before = t.worn();
     let job = t.asked("outfit_wear", items(&[SPARE_SHIRT, SPARE_OBJECT, JACKET]));
     let prompt = t.prompt();
-    assert_eq!((prompt.count, prompt.also.len()), (2, 0));
+    assert_eq!((prompt.action, prompt.count, prompt.diff.len()), ("wear", 2, 2));
+    // clothing goes among its type; the point of an object that is added is
+    // the one it remembers, which only the simulator knows
+    assert_eq!(
+        prompt.diff,
+        [
+            Delta::own(id(SPARE_SHIRT), diff::Place::Nowhere, on(Worn::Layer(4))),
+            Delta::own(id(SPARE_OBJECT), diff::Place::Nowhere, on(Worn::WhereLast)),
+        ]
+    );
     assert!(prompt.lines.iter().any(|line| line.label == "left_already_worn"));
     assert!(t.sent.is_empty(), "nothing before the answer");
     t.answer(job, true);
@@ -400,17 +418,22 @@ fn the_request_names_what_comes_off_and_what_moves() {
     let mut t = Test::new();
     let before = t.worn();
     t.copy(SHAPE, 60, |_| {});
-    let name = |t: &Test, n| rules::name(&t.world.inventory, id(n));
     let job = t.asked("outfit_wear", wear(&[60], false, None));
-    assert_eq!(t.also(Also::ComesOff), [name(&t, SHAPE)], "even when added");
+    let shape = (Thing::Own(id(SHAPE)), on(Worn::Layer(0)), diff::Place::Nowhere);
+    assert_eq!(t.along(), [shape], "even when added");
     t.answer(job, true);
     t.wait(5);
     t.undo();
     assert_eq!(t.worn(), before, "the first shape again");
     let job = t.asked("outfit_wear", wear(&[BOOTS], true, Some(2)));
-    let (off, moves) = (t.also(Also::ComesOff), t.also(Also::Moves));
-    assert!(off.len() == 1 && off[0].starts_with(&name(&t, HAIR)), "{off:?}");
-    assert!(moves.len() == 1 && moves[0].starts_with(&name(&t, BOOTS)), "{moves:?}");
+    let hair = (Thing::Own(id(HAIR)), on(Worn::Point(2)), diff::Place::Nowhere);
+    assert_eq!(t.along(), [hair]);
+    let prompt = t.prompt();
+    assert_eq!((prompt.action, prompt.count, prompt.given), ("wear_replacing", 1, Some(1)));
+    // the skull loses the hair and gets the boots
+    let skull = prompt.places.iter().find(|at| at.place == on(Worn::Point(2))).expect("the skull");
+    assert_eq!((skull.leaves.len(), skull.arrives.len()), (1, 1));
+    assert_eq!(prompt.places.len(), 2, "and where the boots were");
     t.answer(job, true);
     t.wait(5);
     assert_eq!(t.result(job), json!({ "put_on": 0, "taken_off": 1, "moved": 1 }));
@@ -542,4 +565,116 @@ fn it_asks_every_time_and_only_a_user_who_is_there() {
     ));
     t.wait(5);
     assert!(t.sent.is_empty());
+}
+
+impl Test {
+    /// What the log tells of the last change.
+    fn last_change(&mut self) -> Value {
+        match self.call("activity_log", json!({ "limit": 1, "kind": "outfit" })) {
+            Reply::Done(body) => body["result"]["changes"][0].clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// The row of an item.
+fn row(change: &Value, n: u128) -> Value {
+    let rows = change["things"].as_array().expect("rows");
+    let of = |row: &&Value| row["id"]["item"] == json!(id(n).to_string());
+    rows.iter().find(of).expect("the item").clone()
+}
+
+#[test]
+fn the_log_tells_what_came_off_with_a_change_of_outfit() {
+    let mut t = Test::new();
+    t.approved("outfit_wear", wear(&[BOOTS], true, Some(2)));
+    let change = t.last_change();
+    assert_eq!(change["did"], json!({ "moved": 1, "taken_off": 1 }));
+    let boots = row(&change, BOOTS);
+    assert_eq!((&boots["did"], &boots["to"]["point"]["id"]), (&json!("moved"), &json!(2)));
+    assert_ne!(boots["from"]["point"]["id"], 2);
+    assert_eq!(boots.get("as_a_consequence"), None);
+    let hair = row(&change, HAIR);
+    assert_eq!(hair["name"]["untrusted"], json!(rules::name(&t.world.inventory, id(HAIR))));
+    assert_eq!((&hair["did"], &hair["to"]), (&json!("taken_off"), &json!("not_worn")));
+    assert_eq!((&hair["from"]["point"]["id"], &hair["as_a_consequence"]), (&json!(2), &json!(true)));
+
+    t.undo();
+    let undo = t.last_change();
+    assert_eq!(
+        (&undo["tool"], &undo["undoes"]),
+        (&json!("undo_last_batch"), &json!([change["job"]]))
+    );
+    assert_eq!(undo["did"], json!({ "moved": 1, "put_on": 1 }));
+    assert_eq!(
+        (row(&undo, BOOTS)["to"].clone(), row(&undo, HAIR)["to"].clone()),
+        (boots["from"].clone(), hair["from"].clone())
+    );
+
+    let job = t.asked("outfit_take_off", items(&[JACKET]));
+    let taken = Delta::own(id(JACKET), on(Worn::Layer(8)), diff::Place::Nowhere);
+    assert_eq!((t.prompt().action, &t.prompt().diff), ("take_off", &vec![taken]));
+    t.answer(job, true);
+    t.wait(5);
+    let taken = t.result(job);
+    assert_eq!(taken["taken_off"], 1);
+    let jacket = row(&t.last_change(), JACKET);
+    assert_eq!((&jacket["from"]["type"], &jacket["to"]), (&json!("jacket"), &json!("not_worn")));
+    // its name is that of now, and none once it is gone
+    t.world.inventory.items.remove(&id(JACKET));
+    let jacket = row(&t.last_change(), JACKET);
+    assert_eq!((&jacket["gone"], jacket.get("name")), (&json!(true), None));
+}
+
+#[test]
+fn the_log_tells_what_was_not_seen_and_what_was_never_sent() {
+    let mut t = Test::new();
+    t.answers.push_back(Answer::NoObject);
+    let job = t.asked("outfit_wear", wear(&[SPARE_OBJECT], false, Some(5)));
+    t.answer(job, true);
+    t.wait(120);
+    let change = t.last_change();
+    let spare = row(&change, SPARE_OBJECT);
+    assert_eq!((&spare["did"], &spare["from"]), (&json!("sent_not_seen"), &json!("not_worn")));
+    assert_eq!(spare["to"]["point"]["id"], 5, "where it was to go");
+    t.answers.push_back(Answer::NotSent);
+    let job = t.asked("outfit_take_off", items(&[JACKET]));
+    t.answer(job, true);
+    t.wait(5);
+    let change = t.last_change();
+    assert_eq!((&change["outcome"], &change["things_total"]), (&json!("failed"), &json!(0)));
+}
+
+#[test]
+fn a_temporary_object_that_came_off_is_told_by_its_point() {
+    let mut t = Test::new();
+    let request = AttachRequest {
+        item_id: id(9999),
+        owner_id: DEMO_AGENT,
+        point: 2,
+        add: true,
+        flags: 0,
+        group_mask: 0,
+        everyone_mask: 0,
+        next_owner_mask: 0,
+        name: "Lent by an experience".into(),
+        desc: String::new(),
+    };
+    t.world.apply(NetEvent::ObjectUpdates {
+        handle: HANDLE,
+        objects: vec![outfit_attachment(&request)],
+    });
+    assert_eq!(t.world.temp_attachments().len(), 1);
+    let job = t.asked("outfit_wear", wear(&[BOOTS], true, Some(2)));
+    let lent = (Thing::Other(Shown::Label("temporary")), on(Worn::Point(2)), diff::Place::Nowhere);
+    assert!(t.along().contains(&lent), "{:?}", t.along());
+    t.answer(job, true);
+    t.kill(id(9999));
+    t.wait(5);
+    let change = t.last_change();
+    assert_eq!(change["did"], json!({ "moved": 1, "taken_off": 1, "temporary_came_off": 1 }));
+    let rows = change["things"].as_array().expect("rows");
+    let lent = rows.iter().find(|row| row["did"] == "temporary_came_off").expect("the row");
+    assert_eq!((lent.get("id"), &lent["from"]["point"]["id"]), (None, &json!(2)));
+    assert!(!change.to_string().contains("Lent"));
 }

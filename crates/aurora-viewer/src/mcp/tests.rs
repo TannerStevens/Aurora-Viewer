@@ -85,6 +85,7 @@ fn ask(core: &mut Core, providers: &mut Providers, world: &mut World, tool: &str
         around: &around,
         look: &mut look::Desk::default(),
         sends: &mut Vec::new(),
+        log: None,
     };
     core.call(&mut viewer, 1, tool, args, now()).expect("no tool waits for the land")
 }
@@ -112,6 +113,16 @@ fn every_tool_of_every_provider_registers() {
     let providers = Providers::new(providers, &mut core);
     assert_eq!(providers.by_tool.len(), count);
     assert_eq!(core.tools().as_array().map_or(0, Vec::len), before + count);
+}
+
+#[test]
+fn every_kind_of_change_has_its_name_in_the_log() {
+    let mut core = Core::new(Limits::default(), Default::default(), now());
+    Providers::new(all_providers(), &mut core);
+    let tools = core.tools();
+    let log = tools.as_array().into_iter().flatten().find(|tool| tool["name"] == "activity_log");
+    let kinds = &log.expect("the tool")["inputSchema"]["properties"]["kind"]["enum"];
+    assert_eq!(kinds, &json!(["inventory", "outfit"]));
 }
 
 /// The cases of AGENTS.md, "Creators' permissions", through the whole of
@@ -230,6 +241,7 @@ fn only_known_land_of_the_region_counts() {
         around: &Around::default(),
         look: &mut look::Desk::default(),
         sends: &mut Vec::new(),
+        log: None,
     };
     let facts = viewer.land(&mask);
     assert!(facts.allowed.is_empty() && facts.denied.is_empty());

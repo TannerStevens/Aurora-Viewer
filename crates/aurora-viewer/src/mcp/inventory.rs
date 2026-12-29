@@ -18,6 +18,7 @@ use crate::world::inventory::actions::{self, COPY, MODIFY, TRANSFER};
 use crate::world::inventory::{FetchState, Inventory};
 use aurora_mcp::approval::Proposal;
 use aurora_mcp::core::Answered;
+use aurora_mcp::history::Described;
 use aurora_mcp::job::{JobId, Step, Tick, Undoable};
 use aurora_mcp::output::Output;
 use aurora_mcp::result_set::{Condition, ConditionValue, Found, MAX_IDS};
@@ -98,6 +99,7 @@ left out unless asked for. `incomplete` means some folders are not loaded yet.",
         flags: Flags::NONE,
         requires: &[],
         accepts: &[],
+        each: None,
     },
     ToolSpec {
         name: "inventory_items",
@@ -108,6 +110,7 @@ rights of the user, owner, asset. Use `offset` to read further.",
         flags: Flags::NONE,
         requires: &[],
         accepts: &[EntityKind::Item],
+        each: None,
     },
     ToolSpec {
         name: "inventory_folder",
@@ -118,6 +121,7 @@ user's inventory.",
         flags: Flags::NONE,
         requires: &[],
         accepts: &[],
+        each: None,
     },
 ];
 
@@ -194,6 +198,12 @@ impl Provider for InventoryProvider {
     fn forget(&mut self, job: JobId) {
         self.edits.forget(job);
     }
+    fn changes(&mut self, job: JobId) -> Vec<Value> {
+        self.edits.changes(job)
+    }
+    fn describe(&self, cx: &Context<'_>, things: &[Value], friends_and_places: bool) -> Vec<Described> {
+        edit::describe(&cx.world.inventory, things, friends_and_places)
+    }
     fn edited(&mut self, request: Uuid, accepted: bool, made: Option<Uuid>) {
         self.edits.edited(request, accepted, made);
     }
@@ -210,7 +220,7 @@ impl Provider for InventoryProvider {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         let answer = match call.tool() {
-            "inventory_search" => Search::read(call.arguments()).and_then(|search| look.search(&search, time)),
+            "inventory_search" => Search::read(call.arguments(), time).and_then(|search| look.search(&search, time)),
             "inventory_items" => {
                 let ids = call.selection().map(|s| &s.ids[..]).unwrap_or_default();
                 look.items(ids, call.arguments())
@@ -300,7 +310,8 @@ struct Search {
 }
 
 impl Search {
-    fn read(args: &Value) -> Read<Search> {
+    /// `time`: now, in seconds since 1970.
+    fn read(args: &Value, time: i64) -> Read<Search> {
         let mut nodes = Vec::new();
         let mut conditions = Vec::new();
         let mut note = |field, value| conditions.push(Condition { field, value });
@@ -352,14 +363,17 @@ impl Search {
             }));
             note("worn", ConditionValue::Label(if worn { "yes" } else { "no" }));
         }
-        for (name, age) in [("newer_than_days", Age::Newer), ("older_than_days", Age::Older)] {
+        for (name, field, age) in [
+            ("newer_than_days", "acquired_after", Age::Newer),
+            ("older_than_days", "acquired_before", Age::Older),
+        ] {
             if let Some(days) = number(args, name, 1..=36_500)? {
                 nodes.push(Node::Rule(Rule {
                     age,
                     hours: days as u32 * 24,
                     ..Rule::of(Field::Date)
                 }));
-                note(name, ConditionValue::Number(days));
+                note(field, ConditionValue::Day(acquired(time, days)));
             }
         }
         let (links_name, links) = word(args, "links", &LINKS)?.unwrap_or(LINKS[0]);
@@ -385,6 +399,11 @@ impl Search {
             conditions,
         })
     }
+}
+
+/// The moment an age in days goes back to, to the hour as the search takes it.
+fn acquired(time: i64, days: i64) -> i64 {
+    time / 3600 * 3600 - days * 86_400
 }
 
 /// The inventory as one call sees it.
@@ -703,6 +722,13 @@ fn answered(output: Vec<(&'static str, Output)>, incomplete: bool) -> Answered {
         found: None,
         incomplete,
     }
+}
+
+/// What to say of a thing that is not in the inventory: gone, unless some of
+/// it is not loaded.
+pub(super) fn missing(inv: &Inventory) -> &'static str {
+    let loaded = inv.folders.values().all(|f| f.library || f.state == FetchState::Fetched);
+    if loaded { "gone" } else { "not_loaded" }
 }
 
 fn someone(id: Uuid) -> Output {

@@ -1,13 +1,15 @@
 //! The whole path of a call against a made-up viewer.
 
+mod activity;
+
 use super::*;
-use crate::approval::{Also, Consequence, Line, Shown};
+use crate::approval::{Line, Shown};
 use crate::budget::ObjectRoom;
+use crate::diff::{Delta, Place as Spot, Worn};
 use crate::job::MAX_KEPT;
 use crate::land::tests::{REGION, cells};
 use crate::output::tests::{ME, PROTECTED, Rules, STRANGER, picture};
 use crate::policy::Attended;
-use crate::result_set::ConditionValue;
 use crate::spec::{Flags, Requirement, Scope};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
@@ -37,6 +39,10 @@ struct Viewer {
     undoable: BTreeMap<JobId, u32>,
     /// What an undo comes to; empty: done at once.
     undos: VecDeque<Applied>,
+    /// What each job did, for the log.
+    did: BTreeMap<JobId, Vec<Value>>,
+    /// The other end of the files of the log; None: there are none.
+    files: Option<std::sync::mpsc::Receiver<Earlier>>,
 }
 
 impl Viewer {
@@ -77,6 +83,8 @@ impl Viewer {
             chunk: 0,
             undoable: BTreeMap::new(),
             undos: VecDeque::new(),
+            did: BTreeMap::new(),
+            files: None,
         }
     }
 
@@ -182,6 +190,26 @@ impl Host for Viewer {
         self.undoable.remove(&job);
         self.told.push(format!("forget {job}"));
     }
+    fn changes(&mut self, job: JobId) -> Vec<Value> {
+        self.did.remove(&job).unwrap_or_default()
+    }
+    fn describe(&mut self, tool: &str, things: &[Value], friends_and_places: bool) -> Vec<Described> {
+        self.told.push(format!("describe {} of {tool}", things.len()));
+        let tell = |thing: &Value| match thing["what"].as_str() {
+            Some("friend") if !friends_and_places => Described::FriendOrPlace,
+            Some(name) => Described::Shown(Output::Map(vec![
+                ("name", Output::yours(name)),
+                ("asset", Output::Asset(PROTECTED)),
+                ("whose", Output::Resident(STRANGER)),
+            ])),
+            None => Described::Unreadable,
+        };
+        things.iter().map(tell).collect()
+    }
+    fn earlier(&mut self, since: u64) -> Option<std::sync::mpsc::Receiver<Earlier>> {
+        self.told.push(format!("read since {since}"));
+        self.files.take()
+    }
 }
 
 fn tool(name: &'static str, flags: &[Flag], requires: &'static [Requirement], accepts: &'static [EntityKind]) -> ToolSpec {
@@ -193,6 +221,7 @@ fn tool(name: &'static str, flags: &[Flag], requires: &'static [Requirement], ac
         flags: Flags::of(flags),
         requires,
         accepts,
+        each: None,
     }
 }
 
@@ -235,6 +264,14 @@ impl Test {
             ToolSpec {
                 scope: Scope::INVENTORY,
                 ..tool("arrange", &[Flag::ReachesGrid], &[], &[EntityKind::Item])
+            },
+            ToolSpec {
+                schema: || {
+                    let entry = json!({ "type": "object", "properties": { "to": {} }, "required": ["to"] });
+                    json!({ "type": "object", "properties": { "moves": { "type": "array", "items": entry } } })
+                },
+                each: Some("moves"),
+                ..tool("scatter", &[Flag::ChangesLocal], &[], &[EntityKind::Item, EntityKind::Folder])
             },
             ToolSpec {
                 scope: Scope::INVENTORY,
@@ -328,7 +365,7 @@ impl Test {
 fn nothing_runs_before_the_user_accepts_the_connection() {
     let mut t = Test::connected();
     assert!(
-        t.core.tools().as_array().is_some_and(|tools| tools.len() == 16),
+        t.core.tools().as_array().is_some_and(|tools| tools.len() == 18),
         "the list is no secret"
     );
     assert_eq!(t.call("plain", json!({})), Reply::AwaitingConnection);
@@ -352,7 +389,16 @@ fn a_tool_is_refused_before_the_viewer_hears_of_it() {
     assert_eq!(t.refused("pay", json!({})), Refusal::CostsMoney);
     assert!(matches!(t.refused("plain", json!({ "who": 1 })), Refusal::BadArguments(_)));
     t.viewer.facts.rlva_held = true;
-    for name in ["plain", "look", "tag", "build", "viewer_status", "job_status", "undo_last_batch"] {
+    for name in [
+        "plain",
+        "look",
+        "tag",
+        "build",
+        "viewer_status",
+        "job_status",
+        "undo_last_batch",
+        "activity_log",
+    ] {
         assert_eq!(t.refused(name, json!({})), Refusal::RlvaHeld, "{name}");
     }
     assert!(t.viewer.told().is_empty());
@@ -522,7 +568,6 @@ fn a_change_waits_for_the_user_and_takes_the_frozen_list() {
     for line in prompt.lines.iter().chain(&prompt.query) {
         assert!(matches!(line.value, Shown::FromAssistant { .. }), "{line:?}");
     }
-    assert!(prompt.samples.is_empty());
     let status = t.done("job_status", json!({ "job": job.to_string() }));
     assert_eq!(status["state"], "waiting_for_the_user");
 
@@ -534,6 +579,53 @@ fn a_change_waits_for_the_user_and_takes_the_frozen_list() {
     assert_eq!(status, json!({ "job": "j2", "state": "done", "result": { "result": 3 } }));
     assert!(!t.answer(job, true), "answered once");
     assert!(t.viewer.told().is_empty());
+}
+
+#[test]
+fn each_entry_of_a_list_names_its_own_things() {
+    let mut t = Test::new();
+    t.done("search", json!({}));
+    let folder = Uuid::from_u128(0xF0);
+    let moves = json!({ "moves": [
+        { "to": 1, "set": "s1" },
+        { "to": 2, "kind": "folder", "ids": [folder.to_string()] },
+        { "to": 3, "set": "s1" },
+    ] });
+    t.viewer.proposal.things = Some(vec![folder, Uuid::from_u128(5)].into());
+    let job = t.pending("scatter", moves);
+    let call = t.viewer.seen.take().expect("the call");
+    let read: Vec<_> = call.selections().iter().map(|s| (s.kind, s.ids.len())).collect();
+    assert_eq!(read, [(EntityKind::Item, 214), (EntityKind::Folder, 1), (EntityKind::Item, 214)]);
+    // of all that was given, each once; a search says how many it found
+    let prompt = t.core.prompts().next().expect("a request").1;
+    assert_eq!((prompt.count, prompt.given), (2, Some(215)));
+    let query: Vec<_> = prompt.query.iter().map(|line| line.label).collect();
+    assert_eq!(query, ["search_found", "text"]);
+    assert_eq!(prompt.query[0].value, Shown::Number(214));
+    t.answer(job, false);
+    // what changes is among what was given
+    t.viewer.proposal.things = Some(vec![Uuid::from_u128(0xF1)].into());
+    let one = |entry: Value| json!({ "moves": [entry] });
+    let given = one(json!({ "to": 1, "set": "s1" }));
+    assert_eq!(t.refused("scatter", given), Refusal::NothingToChange);
+    t.viewer.told();
+    for entry in [
+        json!({ "to": 1 }),
+        json!({ "to": 1, "kind": "item", "ids": [] }),
+        json!({ "to": 1, "set": "s1", "kind": "item", "ids": [ME.to_string()] }),
+        json!({ "set": "s1" }),
+        json!({ "to": 1, "set": "s1", "also": true }),
+        json!("s1"),
+    ] {
+        assert!(
+            matches!(t.refused("scatter", one(entry.clone())), Refusal::BadArguments(_)),
+            "{entry}"
+        );
+    }
+    assert!(matches!(t.refused("scatter", json!({ "moves": "s1" })), Refusal::BadArguments(_)));
+    let object = one(json!({ "to": 1, "kind": "object", "ids": [ME.to_string()] }));
+    assert_eq!(t.refused("scatter", object), Refusal::WrongKind);
+    assert!(t.viewer.told().is_empty(), "the tool did not hear of them");
 }
 
 #[test]
@@ -848,7 +940,11 @@ fn arranging(t: &mut Test, count: u32) -> Value {
         grid_actions: count,
         ..Proposal::default()
     };
-    let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+    arguments_of(count)
+}
+
+fn arguments_of(count: u32) -> Value {
+    let ids: Vec<String> = (0..u128::from(count)).map(|n| Uuid::from_u128(n).to_string()).collect();
     json!({ "ids": ids })
 }
 
@@ -1007,10 +1103,14 @@ fn no_small_change_while_the_user_is_away() {
 fn wearing(t: &mut Test, count: u32) -> JobId {
     let arguments = arranging(t, count);
     t.viewer.proposal.grid_actions = 1;
-    t.viewer.proposal.also = vec![Consequence {
-        what: Also::ComesOff,
-        name: "Old hat".into(),
-    }];
+    let point = |n| Spot::Worn(Worn::Point(n));
+    let ids = (0..u128::from(count)).map(Uuid::from_u128);
+    let mut diff: Vec<Delta> = ids.map(|id| Delta::own(id, Spot::Nowhere, point(2))).collect();
+    diff.push(Delta {
+        along: true,
+        ..Delta::own(Uuid::from_u128(500), point(2), Spot::Nowhere)
+    });
+    t.viewer.proposal.diff = Some(diff);
     t.viewer.applied.push_back(Applied::Later(TEN_MINUTES));
     t.pending("wear", arguments)
 }
@@ -1022,7 +1122,7 @@ fn an_outfit_is_asked_every_time_and_counts_as_one_action() {
     let job = wearing(&mut t, 12);
     assert_eq!(*t.state(job), State::Asking, "the choice for small changes is not for it");
     let (_, prompt) = t.core.prompts().next().expect("a request");
-    assert_eq!((prompt.kind, prompt.count, prompt.also.len()), (Kind::Batch, 12, 1));
+    assert_eq!((prompt.kind, prompt.count, prompt.diff.len()), (Kind::Batch, 12, 13));
     t.answer(job, true);
     for _ in 0..3 {
         t.poll(1000);
@@ -1061,7 +1161,24 @@ fn a_change_of_nothing_or_of_other_things_is_refused() {
     // the request says both numbers
     t.viewer.proposal.things = Some([Uuid::from_u128(1)].into());
     t.pending("arrange", arguments);
-    assert_eq!(t.core.prompts().next().map(|(_, p)| (p.count, p.given)), Some((1, Some(3))));
+    let asked = t.core.prompts().next().map(|(job, p)| (job, p.count, p.given)).expect("a request");
+    assert_eq!((asked.1, asked.2), (1, Some(3)));
+    t.answer(asked.0, false);
+    // the same of what a diff names; what comes along was not given
+    let to = |n| Delta::own(Uuid::from_u128(n), Spot::Nowhere, Spot::Worn(Worn::Point(1)));
+    t.viewer.proposal.diff = Some(Vec::new());
+    assert_eq!(
+        t.refused("arrange", arguments_of(3)),
+        Refusal::NothingToChange,
+        "whatever `things` says"
+    );
+    let mut diff = vec![to(1), to(99)];
+    t.viewer.proposal.diff = Some(diff.clone());
+    assert_eq!(t.refused("arrange", arguments_of(3)), Refusal::NothingToChange);
+    diff[1].along = true;
+    t.viewer.proposal.diff = Some(diff);
+    let job = t.pending("arrange", arguments_of(3));
+    assert_eq!(t.core.prompts().next().map(|(asked, p)| (asked, p.count)), Some((job, 1)));
 }
 
 /// A change of `count` things that runs, 50 at a time.

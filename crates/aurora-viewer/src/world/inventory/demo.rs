@@ -1416,6 +1416,272 @@ pub fn seed_big(inv: &mut Inventory, agent: Uuid, items: usize) -> Vec<Uuid> {
     open
 }
 
+/// The folders [`seed_creator`] puts directly under the root.
+pub const CREATOR_FOLDERS: u64 = 2_000;
+const CREATOR_FOLDER_IDS: u128 = 0x0c5e_0000_0000;
+const CREATOR_ITEM_IDS: u128 = 0x0c5f_0000_0000;
+const PRODUCT_IDS: u128 = 0x0c60_0000_0000;
+/// The folder of [`seed_products`].
+pub const PRODUCTS: Uuid = Uuid::from_u128(PRODUCT_IDS);
+/// 15 January 2012: the first things of a creator who started then.
+pub const CREATOR_START: i64 = 1_326_585_600;
+
+/// `AURORA_DEMO_INVENTORY=creator|aurora-creator`.
+pub fn creator() -> bool {
+    std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|mode| matches!(mode.as_str(), "creator" | "aurora-creator"))
+}
+
+/// The same number for the same `n` in every run (SplitMix64).
+fn mixed(n: u64) -> u64 {
+    let mut z = n.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// The same, from 0 to 1.
+fn share(n: u64) -> f64 {
+    (mixed(n) >> 11) as f64 / (1_u64 << 53) as f64
+}
+
+fn put_folder(inv: &mut Inventory, id: Uuid, parent: Uuid, name: String) {
+    let info = InvFolder {
+        id,
+        parent,
+        name,
+        type_default: -1,
+        version: 1,
+        ..Default::default()
+    };
+    let folder = Folder {
+        info,
+        children: Vec::new(),
+        items: Vec::new(),
+        state: FetchState::Fetched,
+        library: false,
+    };
+    inv.folders.insert(id, folder);
+    if let Some(parent) = inv.folders.get_mut(&parent) {
+        parent.children.push(id);
+    }
+}
+
+/// The `n`th thing of the folder of a product: objects for the most part, and
+/// what a creator keeps beside them. `first`: the object its links point to.
+fn product_item(agent: Uuid, id: Uuid, parent: Uuid, first: Uuid, product: &str, n: u64, created_at: i64) -> InvItem {
+    const FINISH: [&str; 12] = [
+        "oak", "walnut", "white", "black", "linen", "copper", "moss", "sand", "slate", "ivory", "teal", "plum",
+    ];
+    let dice = mixed(id.as_u128() as u64);
+    let finish = FINISH[(dice >> 8) as usize % FINISH.len()];
+    let (asset_type, inv_type, name) = match dice % 100 {
+        _ if n == 0 => (6, 6, format!("{product} (boxed)")),
+        0..68 => (6, 6, format!("{product} - {finish} {n:02}")),
+        68..80 => (0, 0, format!("{product} - {finish} texture {n:02}")),
+        80..86 => (7, 7, format!("{product} - read me")),
+        86..91 => (10, 10, format!("{product} - menu script {n}")),
+        91..94 => (20, 19, format!("{product} - pose {n:02}")),
+        94..96 => (1, 1, format!("{product} - sound {n:02}")),
+        96..98 => (5, 18, format!("{product} - staff shirt")),
+        98 => (3, 3, format!("{product} - display spot")),
+        _ => (24, 6, format!("{product} (boxed)")),
+    };
+    let rights = actions::COPY | actions::MODIFY | actions::TRANSFER;
+    let owner_mask = match (dice >> 16) % 100 {
+        0..10 => rights & !actions::COPY,
+        10..25 => rights & !actions::TRANSFER,
+        _ => rights,
+    };
+    InvItem {
+        id,
+        parent,
+        name,
+        asset_id: if asset_type == 24 {
+            first
+        } else {
+            Uuid::from_u128(id.as_u128() | 1 << 64)
+        },
+        asset_type,
+        inv_type,
+        owner: agent,
+        creator: if (dice >> 24).is_multiple_of(3) {
+            Uuid::from_u128(30_000_000 + u128::from((dice >> 32) % 200))
+        } else {
+            agent
+        },
+        created_at,
+        base_mask: rights,
+        owner_mask,
+        next_owner_mask: rights,
+        ..Default::default()
+    }
+}
+
+/// `AURORA_DEMO_INVENTORY=creator`: a creator who never sorted anything since
+/// 2012. [`CREATOR_FOLDERS`] folders directly under the root, 1 to 40 things
+/// in each (10 on average, most of them objects), a few with folders two or
+/// three deep. A quarter of the things are older than the folder they are in:
+/// what dates back to 2012 is all over. The names are made up from a list, the
+/// same in every run.
+pub fn seed_creator(inv: &mut Inventory, agent: Uuid, now: i64) {
+    const LOOK: [&str; 25] = [
+        "Rustic",
+        "Weathered",
+        "Driftwood",
+        "Painted",
+        "Folding",
+        "Mossy",
+        "Gilded",
+        "Quilted",
+        "Carved",
+        "Striped",
+        "Frosted",
+        "Woven",
+        "Crooked",
+        "Tall",
+        "Tiny",
+        "Curved",
+        "Floating",
+        "Hanging",
+        "Vintage",
+        "Tiled",
+        "Dusty",
+        "Polished",
+        "Paper",
+        "Winter",
+        "Summer",
+    ];
+    const THING: [&str; 32] = [
+        "Garden Bench",
+        "Lantern",
+        "Bookshelf",
+        "Picnic Table",
+        "Rowing Boat",
+        "Window Set",
+        "Fireplace",
+        "Armchair",
+        "Market Stall",
+        "Fence Kit",
+        "Mailbox",
+        "Greenhouse",
+        "Staircase",
+        "Wall Clock",
+        "Tea Set",
+        "Flower Pots",
+        "Archway",
+        "Street Lamp",
+        "Stepping Stones",
+        "Bird House",
+        "Swing",
+        "Rug",
+        "Kitchen Counter",
+        "Cabin",
+        "Bridge",
+        "Water Well",
+        "Signpost",
+        "Bunk Bed",
+        "Tree House",
+        "Wardrobe",
+        "Campfire",
+        "Curtains",
+    ];
+    const KIND: [&str; 5] = ["", " v2", " - parts", " - old version", " (updates)"];
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
+    let root = inv.root;
+    let mut next_item = 0;
+    let mut items = Vec::new();
+    let mut fill = |folder: Uuid, product: &str, seed: u64, made: i64| {
+        // 1 to 40, 10 on average: many small ones, a few large
+        let count = 1 + (39.0 * share(seed).powf(10.0 / 3.0)).round() as u64;
+        let first = Uuid::from_u128(CREATOR_ITEM_IDS + next_item);
+        for n in 0..count {
+            let id = Uuid::from_u128(CREATOR_ITEM_IDS + next_item);
+            next_item += 1;
+            let luck = share(id.as_u128() as u64);
+            let created = if luck < 0.25 {
+                CREATOR_START + ((made - CREATOR_START) as f64 * luck * 4.0) as i64
+            } else {
+                made
+            };
+            items.push(product_item(agent, id, folder, first, product, n, created));
+        }
+    };
+    for n in 0..CREATOR_FOLDERS {
+        let names = (LOOK.len() * THING.len()) as u64;
+        // (7 and 800 have no common divisor: each name once before the next kind)
+        let name = (n * 7 % names) as usize;
+        let product = format!("{} {}", LOOK[name % LOOK.len()], THING[name / LOOK.len()]);
+        let kind = KIND[(n / names) as usize % KIND.len()];
+        let made = CREATOR_START + (now - CREATOR_START).max(0) / CREATOR_FOLDERS as i64 * n as i64;
+        let id = CREATOR_FOLDER_IDS + u128::from(n) * 0x10;
+        put_folder(inv, Uuid::from_u128(id), root, format!("{product}{kind}"));
+        fill(Uuid::from_u128(id), &product, n, made);
+        if n % 40 != 7 {
+            continue;
+        }
+        let depth = if n % 80 == 7 { 2 } else { 1 };
+        for (level, inside) in ["Textures", "Source files"].into_iter().take(depth).enumerate() {
+            let level = level as u128;
+            let folder = Uuid::from_u128(id + level + 1);
+            put_folder(inv, folder, Uuid::from_u128(id + level), inside.to_owned());
+            fill(folder, &product, CREATOR_FOLDERS + n * 2 + level as u64, made);
+        }
+    }
+    inv.add_items(items);
+    inv.sort_all();
+    inv.generation += 1;
+}
+
+/// The shelf of a creator, for `AURORA_DEMO_AGENT_LINK=organize`: a folder
+/// "Current products" with eight products and about ten things in each, three
+/// of them of 2023 and three of 2024, one with a folder inside, and a notecard
+/// that names the shelf.
+pub fn seed_products(inv: &mut Inventory, agent: Uuid, now: i64) {
+    const SHELF: [(&str, u64); 8] = [
+        ("Harbour Lamp (2023)", 9),
+        ("Willow Bench (2023)", 12),
+        ("Attic Bookshelf (2023)", 10),
+        ("Orchard Swing (2024)", 11),
+        ("Copper Kettle Set (2024)", 8),
+        ("Loft Staircase (2024)", 13),
+        ("Meadow Cabin (2026)", 10),
+        ("Lakeside Pier (2026)", 9),
+    ];
+    let root = inv.root;
+    put_folder(inv, PRODUCTS, root, "Current products".to_owned());
+    let list = InvItem {
+        name: "Product list".to_owned(),
+        asset_type: 7,
+        inv_type: 7,
+        ..product_item(agent, Uuid::from_u128(PRODUCT_IDS + 1), PRODUCTS, Uuid::nil(), "", 1, now)
+    };
+    let mut items = vec![list];
+    for (shelf, (name, count)) in SHELF.into_iter().enumerate() {
+        let id = PRODUCT_IDS + (shelf as u128 + 1) * 0x100;
+        let folder = Uuid::from_u128(id);
+        put_folder(inv, folder, PRODUCTS, name.to_owned());
+        let inner = Uuid::from_u128(id + 0x80);
+        let mut fill = |folder: Uuid, from: u64, count: u64| {
+            let product = name.split(" (").next().unwrap_or(name);
+            let first = Uuid::from_u128(id + 1);
+            items.extend((from..from + count).map(|n| {
+                let item = Uuid::from_u128(id + 1 + u128::from(n));
+                product_item(agent, item, folder, first, product, n, now - (n as i64 + 30) * 86_400)
+            }));
+        };
+        fill(folder, 0, count);
+        if shelf == 1 {
+            put_folder(inv, inner, folder, "Textures".to_owned());
+            fill(inner, count, 4);
+        }
+    }
+    inv.add_items(items);
+    inv.sort_all();
+    inv.generation += 1;
+}
+
 /// `AURORA_DEMO_INVENTORY=big:...,fetch`: what the simulated AIS server
 /// answers from, while the live inventory starts empty.
 pub struct FetchSource {
@@ -1846,6 +2112,52 @@ mod tests {
         let listed: usize = inv.folders.values().map(|f| f.items.len()).sum();
         assert_eq!(listed, 12_000);
         assert!(open.iter().all(|id| inv.folders.contains_key(id)));
+    }
+
+    #[test]
+    fn a_creators_inventory_has_thousands_of_folders_in_the_root() {
+        let seeded = || {
+            let mut inv = Inventory {
+                root: Uuid::from_u128(1),
+                ..Default::default()
+            };
+            put_folder(&mut inv, Uuid::from_u128(1), Uuid::nil(), "My Inventory".into());
+            seed_creator(&mut inv, Uuid::from_u128(2), 1_798_000_000);
+            inv
+        };
+        let inv = seeded();
+        assert_eq!(inv.folders[&inv.root].children.len(), CREATOR_FOLDERS as usize);
+        let counts: Vec<usize> = inv
+            .folders
+            .values()
+            .filter(|f| f.info.id != inv.root)
+            .map(|f| f.items.len())
+            .collect();
+        assert_eq!((counts.iter().min(), counts.iter().max()), (Some(&1), Some(&40)));
+        let average = inv.items.len() as f64 / counts.len() as f64;
+        assert!((9.0..11.0).contains(&average), "{average}");
+        let objects = inv.items.values().filter(|it| it.asset_type == 6).count();
+        assert!(objects * 2 > inv.items.len(), "most are objects");
+        let lacks = |right: u32| inv.items.values().any(|it| it.owner_mask & right == 0);
+        assert!(lacks(actions::COPY) && lacks(actions::TRANSFER));
+        assert!(
+            inv.items
+                .values()
+                .all(|it| (CREATOR_START..=1_798_000_000).contains(&it.created_at))
+        );
+        let names: std::collections::HashSet<_> = inv.folders[&inv.root]
+            .children
+            .iter()
+            .map(|id| &inv.folders[id].info.name)
+            .collect();
+        assert_eq!(names.len(), CREATOR_FOLDERS as usize, "no name twice");
+        // the same in every run
+        let again = seeded();
+        assert!(
+            inv.items
+                .iter()
+                .all(|(id, it)| again.items.get(id).is_some_and(|other| other.name == it.name))
+        );
     }
 
     fn fetch_fixture(items: usize) -> (Inventory, FetchSource, Vec<Uuid>) {

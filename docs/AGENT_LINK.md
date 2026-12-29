@@ -15,7 +15,8 @@ It is off until the user turns it on (Preferences › Privacy › AI assistant).
 |---|---|
 | The connection, its approval, the log, the AI assistant window | there |
 | `viewer_status`, `inventory_search`, `inventory_items`, `inventory_folder` | there |
-| `inventory_move`, `inventory_create_folder`, with their approval; `undo_last_batch` and the user's Undo | there |
+| `inventory_move`, `inventory_organize`, `inventory_create_folder`, with their approval; `undo_last_batch` and the user's Undo | there |
+| `activity_log`: what the assistant's own changes did, to put things back | there |
 | `outfit_current`, `attach_points` | there |
 | `outfit_wear`, `outfit_take_off`, asked every time, with the same Undo | there |
 | `look_at_me`: pictures of the user's own avatar, alone, asked every time | there |
@@ -200,8 +201,10 @@ on the model following it.
 
 `inventory_move` takes items or folders, never both, by their ids or the set
 of a search, to an existing folder or a new one made by the same plan.
-`inventory_create_folder` makes one empty folder. They follow the inventory
-window's own rules, through the same functions, then stricter ones:
+`inventory_create_folder` makes one empty folder. `inventory_organize` asks for
+a whole plan at once (below); the other two are its simplest forms. They follow
+the inventory window's own rules, through the same functions, then stricter
+ones:
 
 - nothing goes into or out of the Marketplace listings, My
   Outfits, the Current Outfit, Received Items, the Library or the Trash, nor
@@ -213,6 +216,29 @@ window's own rules, through the same functions, then stricter ones:
 - 1,000 things a plan. The request says how many will really move, and how
   many of those the assistant named are left out, by reason. A plan that
   changes nothing is refused.
+
+**`inventory_organize`** is one request, one job and one undo for a new
+arrangement:
+
+- `new_folders`: 100 at most, each with a `name`, a `key` (the assistant's own
+  word for it, in this call only) and `in`, where to make it: the id of a
+  folder that exists, or the `key` of another new one. They can be given in any
+  order;
+- `moves`: each entry takes things as `inventory_move` does (`kind` with
+  `ids`, or the `set` of a search) and says where they go: `to`, an id or a
+  `key`. Items and folders can both be in one plan, 1,000 things in all, what
+  the folders hold not counted;
+- the folders are made first, each before those inside it, then the things
+  move. The answer gives the ids of the new folders, in the order of the call.
+  If the work stops midway, what was done can be undone. Undoing it moves
+  everything back, then puts in the Trash the folders it made, the inner ones
+  first, under the rule every made folder follows (still empty, still as made);
+- a plan that contradicts itself is refused whole, with the reason: a thing
+  named twice; a folder that would go into itself or into one it holds; moves
+  of folders that depend on each other (A into B while B goes into, or comes
+  out of, A), which take two calls; a new folder in one that does not exist, or
+  new folders inside each other; the same `key` or, in one folder, the same
+  name twice.
 
 There is no tool to rename, delete, copy or link. General rule: a tool
 accepts no value of the assistant's longer than the request can show.
@@ -287,6 +313,44 @@ angles, and nothing is remembered for the next one. Declined, nothing is taken.
 The AI assistant window shows each picture sent, small, in the activity: what
 the user sees there is what the assistant saw.
 
+### What it can read of its own changes
+
+`activity_log` tells what the changes made through the link did, the newest
+first, so that the assistant can put things back itself where the one Undo
+does not do ("put back all you moved in the last ten minutes, except the
+hats"). It changes nothing: putting back goes through the ordinary tools, with
+their requests.
+
+- **Changes only**: what the assistant asked for, and each undoing of it, the
+  user's Undo button included. Never what the user did in the viewer, and
+  never what a tool that only reads, or a look, answered. A change that waits
+  or runs is not there yet: `job_status` is for that one.
+- For each: its job, tool and kind, who started it (`asked_and_approved`,
+  `unasked`, `user_undo_button`; `asked` when it was never approved), when it
+  ended, its outcome (`done`, `declined`, `expired`, `failed` with the reason,
+  `cancelled`, `timed_out`; then `undone` or `partly_undone`, with the job that
+  undid it and how many things it left), how many things it was asked for, and
+  what became of each thing.
+- **What really happened, not what was asked.** A thing moved has the folder it
+  came from and the one it went to; one put on or taken off, its place before
+  and after, and whether it came along `as_a_consequence`. What was sent and
+  never seen done says `sent_not_seen`; what was not touched, `left`.
+- `kind` (`inventory`, `outfit`, and those of tools added later), `minutes` (60
+  if not given, 43,200 at most: the 30 days of the log), `job` for one change.
+  10 changes an answer, 50 at most, each with its first 10 things; with `job`,
+  50 things, 200 at most. `next_offset` goes on.
+- **Told under the rules of now.** The log keeps ids and facts, no name: names
+  are looked up when it is read. A calling card or a landmark that was shared
+  then is left out, and counted, while they are not shared now, even once it is
+  gone. So are the changes of a group of tools that is not granted now. A thing
+  no longer in the inventory is its id and `gone` (or `not_loaded`).
+- **Earlier connections and logins too**, whichever assistant made them, as far
+  as the log goes. A job of another login has it in its id (`j3@1766900000`).
+  "Delete the log" empties it at once, this login's changes included.
+- The files are read by the log's own thread, while the call waits. After 10
+  seconds, or when a file cannot be read, the answer has what is known and
+  says `incomplete`.
+
 ### Result sets
 
 A search can give, with its first rows, a handle to everything it found. The
@@ -300,7 +364,8 @@ and nothing more. Accepting it allows reading the user's own data. There is
 one assistant at a time, and everything granted ends with the session.
 
 **With the mouse only.** A connection, a change or a look is accepted by a click of the
-mouse button, 0.7 seconds after it appears at the earliest, never by a key.
+mouse button, 0.7 seconds after it appears at the earliest (1.5 for a request
+that follows an answer), never by a key.
 The drawback is known: a screen reader or another program that presses
 buttons for the user cannot accept either.
 
@@ -317,9 +382,10 @@ buttons for the user cannot accept either.
 and the viewer shows the request. One choice of the user's, below, lets small
 ones run.
 
-- A **batch** of local changes shows the operation, the number of things (the
-  frozen list's own count), a few names and the whole list. A change of outfit
-  is a batch too, and shows all that comes off or moves.
+- A **batch** of local changes shows what it does, to how many things (the
+  frozen list's own count), and each of them where it is and where it goes
+  ("How a request reads", below). A change of outfit is a batch too, and shows
+  all that comes off or moves.
 - A **plan** others would see also needs a preview in the world.
 - A **look** changes nothing, and is asked all the same: it names the angles,
   and is refused while nobody is at the computer.
@@ -340,6 +406,52 @@ ones run.
   since stays where they put it. A folder the change made goes to the Trash,
   only if it is empty and still as it was made. It is not the inventory's own
   Undo (Ctrl+Z): that one undoes what the user did.
+
+**How a request reads.** Two requests in a row stand in the same place, so
+each opens with its own action and count, in the viewer's words: "Move 6 items
+to Hats", "Move 3 folders to a new folder “2023”", "Reorganize: 6 folders into
+3 new folders", "Make a new folder in Clothes", "Put on 2 items", "Take off 1
+item".
+Then what changes, as a diff **by place**: first the places that lose things,
+then those that gain some. A place is a folder (with where it is), a folder to
+make, marked "new", an attachment point, or a type of clothing. Under it, each
+thing that leaves has a red minus and each one that arrives a green plus. What
+the call did not name says so ("comes off too", "moves too").
+
+- **New folders are a tree**: each stands under the one that holds it, with what
+  arrives in it, and one that only holds others is there too.
+- Six things at most are in sight on each side of a place, twelve or so in
+  all. The rest is under "and 44 more", which opens a list that scrolls, and
+  the place then says how many there are ("+50").
+- Up to seven places that only lose things are each in sight. More than that
+  are one line, "From 312 folders", which opens on every one of them with what
+  leaves it: the first six of hundreds would tell nothing. So are the folders
+  that only lose things when what moves goes to several folders ("From Current
+  products", or "From 3 folders"): such a plan reads by where things go. Six
+  places that gain things are in sight, the others under "and 3 more places".
+- What the user could not know is never under such a line: what comes off or
+  moves along, and a new folder's name.
+- **A folder that moves says what goes with it**, at any depth ("12 items, 1
+  folder inside"), and the line under the title adds them up: moving 6 folders
+  is moving the 60 things in them. When some of it is not loaded, it says so
+  instead of a number that would be too small.
+- The conditions of the search the things came from are under the diff, in the
+  user's terms: an age in days is the day it goes back to ("Acquired before: 20
+  Jul 2012"). When a plan uses several searches, each says how many things it
+  found, which may be more than what moves.
+- What the request does, how many things and the buttons stay in the window.
+  What is between them scrolls when it is long.
+- The names of the user's things and folders are looked up by their ids when
+  the request is drawn, never taken from the call. A name that exists nowhere
+  yet, such as a new folder's, is quoted as the assistant's words.
+- A request that comes within a minute of the user's last answer says "A new
+  request" above it, lit for a moment, and can be approved after 1.5 seconds
+  instead of 0.7. It asks for no other click.
+- A request to undo says how many things go back, not which ones.
+- The text is what every tool gets. A tool can add a drawing of its own in the
+  viewer (`InPlace`: rows drawn in the inventory window where the things would
+  go, for example), which the request would then offer to show. None has one
+  yet, so there is no button for it.
 
 **Small changes.** "Small inventory changes without asking" is off at each
 connection. On, a move runs without a request while all of this holds:
@@ -398,7 +510,7 @@ These numbers are ours. They do not come from a rule of Linden Lab.
 |---|---|
 | Requests | 20 a second, 40 at once |
 | Actions others see | one at a time, 2 a second, 1,500 a day |
-| Inventory changes | 1,000 things a plan, 50 a second in one group; no limit a day |
+| Inventory changes | 1,000 things a plan and 100 new folders, 50 things or one folder a second; no limit a day |
 | Inventory changes without asking | 25 things since the user's last approval |
 | Changes of outfit | 20 things a call; each call is one of the actions others see |
 | Pictures of the avatar | one request every 10 seconds, five pictures each |
@@ -424,6 +536,12 @@ the part of the log that names it. The AI assistant
 window sums it up, opens its folder and deletes it. Deleting it does not give
 back what was used of the day's limits.
 
+Each change that ended also has a line of its own (`"event":"changed"`): what
+became of each thing, by ids, without names, 10,000 things at most. It is the
+only part that is read back, and only by `activity_log` (above). A log written
+by an older version has no such line: its changes are not told. A change that
+was running when the viewer crashed has none either.
+
 Before the first use, the viewer says what an assistant can read and do, that
 it goes to the AI provider the user chose, and that an account run mainly by a
 program must be flagged as a scripted agent with Linden Lab.
@@ -435,5 +553,24 @@ A part of the viewer that has something to offer implements `Provider`
 declares its tools (`ToolSpec`: name, description, arguments, group, flags,
 requirements), and answers with an `Output`. The core and the transport know
 no tool by name and do not change. A tool that changes something also gives
-what the user is asked (`prepare`), the work (`apply`, `step`) and the way back
-(`undoable`, `undo`).
+what the user is asked (`prepare`: a word for its `action`, and a `diff`, each
+thing with the place it is in and the one it goes to), the work (`apply`, `step`), the way back
+(`undoable`, `undo`), and what it did for the log: `changes` gives a row for
+each thing (ids and facts, no name, and a word `did`), `describe` tells such
+rows again under the rules of the moment, and `kind` names them for
+`activity_log`.
+
+A tool that acts on things of the inventory says which kinds (`accepts`), and
+the core reads `ids`, `kind` and `set` for it. When the call does not do the
+same to all of them, `each` names its list argument, and the core reads them in
+every entry (`ApprovedCall::selections`). Folders it makes go in `makes` of its
+proposal, for those nothing goes straight into.
+
+The `diff` (`aurora_mcp::diff`) says before what the rows of the log say
+after: the thing, from where, to where, and whether it came along. A tool
+makes both from the same facts. Its action gets a sentence in
+`ui/agent_link.rs` (`title`); without one the request says how many things
+will change. A place of another kind (a tag, by its path) is one more entry of
+`Place`, with its name in `mcp::place_name` and its icon in
+`ui/agent_link/diff.rs`. The text drawing is then there. A drawing in place is
+one more entry of `InPlace`: the compiler shows where its button goes.

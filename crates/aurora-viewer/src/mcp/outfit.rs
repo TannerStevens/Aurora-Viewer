@@ -19,15 +19,17 @@ use crate::world::World;
 use crate::world::appearance::{self, Action, WearRequest};
 use crate::world::bridge;
 use crate::world::dressing::{self, Difference, NotWearable};
-use crate::world::inventory::{Inventory, actions as rules};
-use aurora_i18n::tr;
-use aurora_mcp::approval::{Also, Consequence, Line, MAX_SAMPLES, Proposal, Shown};
+use crate::world::inventory::Inventory;
+use aurora_mcp::approval::{Line, Proposal, Shown};
 use aurora_mcp::budget::CHUNK;
 use aurora_mcp::core::Answered;
+use aurora_mcp::diff::{self, Delta, Thing, Worn};
+use aurora_mcp::history::Described;
 use aurora_mcp::job::{JobId, JobSpec, Step, Tick, Undoable};
 use aurora_mcp::output::Output;
 use aurora_mcp::spec::{EntityKind, Flag, Flags, Scope};
 use aurora_mcp::{Applied, ApprovedCall, CallResult, Refusal, ToolSpec};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -81,6 +83,7 @@ experience put on for a while are listed apart. `incomplete` means the outfit is
         flags: Flags::NONE,
         requires: &[],
         accepts: &[],
+        each: None,
     },
     ToolSpec {
         name: "attach_points",
@@ -91,6 +94,7 @@ worn on it now.",
         flags: Flags::NONE,
         requires: &[],
         accepts: &[],
+        each: None,
     },
     ToolSpec {
         name: "outfit_wear",
@@ -104,6 +108,7 @@ shown all that comes off or moves. Others see the result. It can be undone with 
         flags: Flags::of(&[Flag::ReachesGrid, Flag::ChangesOwnAvatar]),
         requires: &[],
         accepts: &[EntityKind::Item],
+        each: None,
     },
     ToolSpec {
         name: "outfit_take_off",
@@ -115,6 +120,7 @@ undo_last_batch.",
         flags: Flags::of(&[Flag::ReachesGrid, Flag::ChangesOwnAvatar]),
         requires: &[],
         accepts: &[EntityKind::Item],
+        each: None,
     },
 ];
 
@@ -215,7 +221,8 @@ fn loaded(world: &World) -> bool {
         && world.outfit_attachment_items().iter().all(|id| inv.items.contains_key(id))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Kind {
     Attachment,
     Clothing,
@@ -263,7 +270,7 @@ const TYPES: [&str; 17] = [
 ];
 
 /// Where a worn thing is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Place {
     kind: Kind,
     /// The attachment point, or the wearable type.
@@ -333,9 +340,41 @@ struct Entry {
     kind: Kind,
     before: Option<Place>,
     after: After,
+    /// The assistant named it; else the change takes it along.
+    asked: bool,
 }
 
 impl Entry {
+    /// Where the change puts it, as far as the viewer can tell.
+    fn planned(&self) -> Spot {
+        match self.after {
+            After::Off => Spot::NotWorn,
+            After::On(Some(slot)) if self.kind == Kind::Attachment => Spot::At(Place {
+                kind: self.kind,
+                slot,
+                layer: 0,
+            }),
+            After::On(_) => Spot::Somewhere,
+        }
+    }
+
+    /// Its row of the request: the same thing, from where to where, as the
+    /// one the log will have ([`Did::entry`]).
+    fn delta(&self, inv: &Inventory) -> Delta {
+        let to = match self.planned() {
+            // clothing has no point: it goes among its type
+            Spot::Somewhere if self.kind != Kind::Attachment => match inv.items.get(&self.item) {
+                Some(item) => diff::Place::Worn(Worn::Layer((item.flags & 0xff) as u8)),
+                None => Spot::Somewhere.place(),
+            },
+            spot => spot.place(),
+        };
+        Delta {
+            along: !self.asked,
+            ..Delta::own(self.item, Spot::of(self.before.as_ref()).place(), to)
+        }
+    }
+
     /// It is where the change put it.
     fn there(&self, now: &Outfit) -> bool {
         match (self.after, now.get(&self.item)) {
@@ -425,6 +464,130 @@ impl Record {
 struct Plan {
     change: Change,
     effect: Difference,
+    /// The points of the objects an experience attached for a while, which
+    /// the change clears: they have no item.
+    temporary: Vec<u8>,
+}
+
+/// What became of a thing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Act {
+    PutOn,
+    TakenOff,
+    Moved,
+    /// An object of an experience, which cannot come back.
+    TemporaryCameOff,
+    /// Sent to the server, and not seen done.
+    SentNotSeen,
+    /// For an undo: the user changed something there since.
+    Left,
+    /// For an undo: it was as before already.
+    BackAlready,
+}
+
+impl Act {
+    fn label(self) -> &'static str {
+        match self {
+            Act::PutOn => "put_on",
+            Act::TakenOff => "taken_off",
+            Act::Moved => "moved",
+            Act::TemporaryCameOff => "temporary_came_off",
+            Act::SentNotSeen => "sent_not_seen",
+            Act::Left => "left",
+            Act::BackAlready => "back_already",
+        }
+    }
+}
+
+/// Where a change puts a thing, as the log keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Spot {
+    NotWorn,
+    At(Place),
+    /// Worn, and its place was not seen.
+    Somewhere,
+}
+
+impl Spot {
+    fn of(place: Option<&Place>) -> Spot {
+        place.map_or(Spot::NotWorn, |place| Spot::At(*place))
+    }
+
+    /// As a request names it.
+    fn place(self) -> diff::Place {
+        match self {
+            Spot::NotWorn => diff::Place::Nowhere,
+            Spot::At(place) => diff::Place::Worn(match place.kind {
+                Kind::Attachment => Worn::Point(place.slot),
+                Kind::Clothing | Kind::BodyPart => Worn::Layer(place.slot),
+            }),
+            Spot::Somewhere => diff::Place::Worn(Worn::WhereLast),
+        }
+    }
+}
+
+/// What a job did to one thing, as the log keeps it: ids and places only.
+/// The names are looked up when it is read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Did {
+    did: Act,
+    /// None: an object without an item.
+    id: Option<Uuid>,
+    kind: Kind,
+    from: Spot,
+    to: Spot,
+    /// The assistant did not name it: the change took it along.
+    #[serde(default)]
+    consequence: bool,
+}
+
+impl Did {
+    /// What became of `entry`, from what was worn when the change was sent
+    /// and what is now. `sent`: the change touches it.
+    fn entry(entry: &Entry, undo: bool, sent: bool, was: &Outfit, now: &Outfit) -> Did {
+        let there = |outfit| if undo { entry.back(outfit) } else { entry.there(outfit) };
+        let (from, at) = (was.get(&entry.item), now.get(&entry.item));
+        let did = match (from, at) {
+            _ if undo && there(was) => Act::BackAlready,
+            _ if !there(now) => {
+                if sent {
+                    Act::SentNotSeen
+                } else {
+                    Act::Left
+                }
+            }
+            (None, _) => Act::PutOn,
+            (_, None) => Act::TakenOff,
+            _ => Act::Moved,
+        };
+        let planned = if undo { Spot::of(entry.before.as_ref()) } else { entry.planned() };
+        Did {
+            did,
+            id: Some(entry.item),
+            kind: entry.kind,
+            from: Spot::of(from),
+            to: match did {
+                Act::SentNotSeen => planned,
+                _ => Spot::of(at),
+            },
+            consequence: !entry.asked && !undo,
+        }
+    }
+
+    fn temporary(world: &World, slot: u8) -> Did {
+        let there = world.temp_attachments().iter().any(|temp| temp.point == slot);
+        let kind = Kind::Attachment;
+        Did {
+            did: if there { Act::SentNotSeen } else { Act::TemporaryCameOff },
+            id: None,
+            kind,
+            from: Spot::At(Place { kind, slot, layer: 0 }),
+            to: Spot::NotWorn,
+            consequence: true,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -450,6 +613,8 @@ struct Run {
     phase: Phase,
     /// The things it waits for, and how each must be.
     awaited: Vec<Entry>,
+    /// What was worn when the change was sent.
+    was: Outfit,
 }
 
 #[derive(Debug, Default)]
@@ -457,6 +622,8 @@ pub struct OutfitProvider {
     plans: HashMap<JobId, Plan>,
     runs: HashMap<JobId, Run>,
     records: HashMap<JobId, Record>,
+    /// What each job did, until the core takes it for the log.
+    did: HashMap<JobId, Vec<Did>>,
 }
 
 impl Provider for OutfitProvider {
@@ -545,6 +712,21 @@ impl Provider for OutfitProvider {
         self.records.remove(&job);
     }
 
+    fn kind(&self) -> Option<&'static str> {
+        Some("outfit")
+    }
+
+    fn changes(&mut self, job: JobId) -> Vec<Value> {
+        let did = self.did.remove(&job).unwrap_or_default();
+        did.iter().filter_map(|did| serde_json::to_value(did).ok()).collect()
+    }
+
+    fn describe(&self, cx: &Context<'_>, things: &[Value], _friends_and_places: bool) -> Vec<Described> {
+        // (nothing worn is a calling card or a landmark)
+        let tell = |thing| Did::deserialize(thing).map_or(Described::Unreadable, |did| Described::Shown(told(cx.world, &did)));
+        things.iter().map(tell).collect()
+    }
+
     fn dressed(&mut self, request: Uuid, outcome: Dressed) {
         // the record takes it even if the job is over
         for record in self.records.values_mut().filter(|record| record.request == request) {
@@ -576,6 +758,7 @@ impl OutfitProvider {
             plan,
             phase: Phase::Ready,
             awaited: Vec::new(),
+            was: Outfit::new(),
         };
         self.runs.insert(job, run);
         Applied::Later(JobSpec { timeout: TIMEOUT })
@@ -593,7 +776,10 @@ impl OutfitProvider {
                     run.phase = Phase::Settling { until };
                 }
                 Some(Dressed::Refused) => return Step::Failed(REFUSED),
-                Some(Dressed::NotSent) => return Step::Failed(NOT_SENT),
+                Some(Dressed::NotSent) => {
+                    self.did.remove(&job);
+                    return Step::Failed(NOT_SENT);
+                }
                 None if time.saturating_duration_since(since) >= ANSWER => return Step::Failed(NO_ANSWER),
                 None => {
                     let total = run.awaited.len() as u32;
@@ -602,7 +788,7 @@ impl OutfitProvider {
             }
         }
         if let Phase::Settling { until } = run.phase {
-            return self.settling(cx.world, run, time >= until);
+            return self.settling(cx.world, job, run, time >= until);
         }
         // the change that is on its way goes first, and the outfit is read
         // once it is known
@@ -612,8 +798,23 @@ impl OutfitProvider {
         self.send(cx, job, run, tick)
     }
 
-    fn settling(&mut self, world: &World, run: &Run, late: bool) -> Step {
+    /// Keeps what the change came to until now.
+    fn keep_did(&mut self, world: &World, job: JobId, run: &Run, now: &Outfit) {
+        let undo = run.plan.is_none();
+        let entries = match self.records.get(&run.record) {
+            Some(record) if undo => &record.entries,
+            _ => &run.awaited,
+        };
+        let sent = |entry: &Entry| run.awaited.iter().any(|awaited| awaited.item == entry.item);
+        let row = |entry: &Entry| Did::entry(entry, undo, sent(entry), &run.was, now);
+        let lost = run.plan.iter().flat_map(|plan| &plan.temporary);
+        let did = entries.iter().map(row).chain(lost.map(|point| Did::temporary(world, *point)));
+        self.did.insert(job, did.collect());
+    }
+
+    fn settling(&mut self, world: &World, job: JobId, run: &Run, late: bool) -> Step {
         let now = outfit(world);
+        self.keep_did(world, job, run, &now);
         if let Some(record) = self.records.get_mut(&run.record).filter(|_| run.plan.is_some()) {
             record.note_points(&now);
         }
@@ -670,6 +871,7 @@ impl OutfitProvider {
                 return run.working(0);
             };
             run.awaited = entries(&cx.world.inventory, &now, plan);
+            run.was.clone_from(&now);
             // kept before it is sent: whatever happens next, it can be undone
             *record = Record {
                 before: now,
@@ -692,14 +894,19 @@ impl OutfitProvider {
             let change = record.put_back(&cx.world.inventory, &now);
             let things = change.things();
             if things == 0 {
+                run.was.clone_from(&now);
+                self.keep_did(cx.world, job, run, &now);
                 return self.put_back_done(run.record, &now);
             }
             let Some(token) = tick.grid_chunk((things as u32).min(CHUNK)) else {
                 return run.working(0);
             };
             run.awaited = record.awaited(&change);
+            run.was = now;
             (change, token)
         };
+        // sent, and nothing seen yet
+        self.keep_did(cx.world, job, run, &run.was);
         run.phase = Phase::Sent {
             request,
             since: time,
@@ -757,7 +964,17 @@ fn entries(inv: &Inventory, now: &Outfit, plan: &Plan) -> Vec<Entry> {
     let entry = |item: Uuid, after| {
         let kind = Kind::of(inv.items.get(&item)?.asset_type)?;
         let before = now.get(&item).copied();
-        Some(Entry { item, kind, before, after })
+        let asked = match &plan.change {
+            Change::Wear { items, .. } | Change::TakeOff(items) => items.contains(&item),
+            Change::PutBack { .. } => true,
+        };
+        Some(Entry {
+            item,
+            kind,
+            before,
+            after,
+            asked,
+        })
     };
     let effect = &plan.effect;
     let on = effect
@@ -801,8 +1018,7 @@ fn plan_wear(world: &World, ids: &[Uuid], args: &Value) -> Result<(Plan, Proposa
     let inv = &world.inventory;
     let replace = flag(args, "replace")?.unwrap_or(false);
     let point = number(args, "point", 1..=127)?.map_or(0, |point| point as u8);
-    let spot = world.attach_spots().into_iter().find(|spot| spot.id == point);
-    if point != 0 && spot.is_none() {
+    if point != 0 && !world.attach_spots().iter().any(|spot| spot.id == point) {
         return Err(NO_POINT);
     }
     let worn = worn_items(world);
@@ -850,22 +1066,14 @@ fn plan_wear(world: &World, ids: &[Uuid], args: &Value) -> Result<(Plan, Proposa
     if effect.comes_off.iter().any(|id| bridge::own_bridge(inv, *id)) {
         return Err(BRIDGE);
     }
-    let mut lines = vec![line("operation", Shown::Label(if replace { "wear_replacing" } else { "wear" }))];
-    if let Some(spot) = spot {
-        lines.push(line("attach_to", Shown::Name(point_name(spot.name).to_owned())));
-    }
-    if left > 0 {
-        lines.push(line("left_already_worn", Shown::Number(left as i64)));
-    }
-    let mut also = consequences(world, &change, &effect);
+    let left = (left > 0).then(|| line("left_already_worn", Shown::Number(left as i64)));
     // the simulator clears the point of the objects it replaces, those an
     // experience attached included: they have no item, and cannot come back
-    let lost = world.temp_attachments().into_iter().filter(|temp| replaced.contains(&temp.point));
-    also.extend(lost.map(|temp| Consequence {
-        what: Also::ComesOff,
-        name: tr!("agent-link-temporary-attachment", point = place_name(world, temp.point)),
-    }));
-    Ok(plan(inv, change, effect, lines, also))
+    let temporary = world.temp_attachments().into_iter().map(|temp| temp.point);
+    let temporary: Vec<u8> = temporary.filter(|point| replaced.contains(point)).collect();
+    let plan = Plan { change, effect, temporary };
+    let proposal = plan.proposal(world, if replace { "wear_replacing" } else { "wear" }, left);
+    Ok((plan, proposal))
 }
 
 fn plan_take_off(world: &World, ids: &[Uuid]) -> Result<(Plan, Proposal), Refusal> {
@@ -887,63 +1095,76 @@ fn plan_take_off(world: &World, ids: &[Uuid]) -> Result<(Plan, Proposal), Refusa
     let left = ids.len() - items.len();
     let change = Change::TakeOff(items);
     let effect = effect(world, &change).ok_or(CANNOT)?;
-    let mut lines = vec![line("operation", Shown::Label("take_off"))];
-    if left > 0 {
-        lines.push(line("left_not_worn", Shown::Number(left as i64)));
-    }
-    let also = consequences(world, &change, &effect);
-    Ok(plan(inv, change, effect, lines, also))
+    let left = (left > 0).then(|| line("left_not_worn", Shown::Number(left as i64)));
+    let plan = Plan {
+        change,
+        effect,
+        temporary: Vec::new(),
+    };
+    let proposal = plan.proposal(world, "take_off", left);
+    Ok((plan, proposal))
 }
 
-fn plan(inv: &Inventory, change: Change, effect: Difference, lines: Vec<Line>, also: Vec<Consequence>) -> (Plan, Proposal) {
-    let (Change::Wear { items, .. } | Change::TakeOff(items)) = &change else {
-        return (Plan { change, effect }, Proposal::default());
-    };
-    let proposal = Proposal {
-        lines,
-        samples: items.iter().take(MAX_SAMPLES).map(|id| rules::name(inv, *id)).collect(),
-        also,
-        count: items.len(),
-        things: Some(items.as_slice().into()),
-        ask: true,
-        // one change of the outfit, whatever it holds
-        grid_actions: 1,
-        ..Proposal::default()
-    };
-    (Plan { change, effect }, proposal)
+impl Plan {
+    /// What the user is asked: `action`, and all it does.
+    fn proposal(&self, world: &World, action: &'static str, left: Option<Line>) -> Proposal {
+        Proposal {
+            action,
+            diff: Some(self.diff(world)),
+            lines: left.into_iter().collect(),
+            ask: true,
+            // one change of the outfit, whatever it holds
+            grid_actions: 1,
+            ..Proposal::default()
+        }
+    }
+
+    /// The things the call named, in its order, then what comes off or moves
+    /// with them.
+    fn diff(&self, world: &World) -> Vec<Delta> {
+        let inv = &world.inventory;
+        let now = outfit(world);
+        let entries = entries(inv, &now, self);
+        let mut diff: Vec<Delta> = Vec::new();
+        if let Change::Wear { items, .. } | Change::TakeOff(items) = &self.change {
+            diff.extend(items.iter().filter_map(|item| {
+                if let Some(entry) = entries.iter().find(|entry| entry.item == *item) {
+                    return Some(entry.delta(inv));
+                }
+                // in the outfit without being seen on the avatar: named all
+                // the same, the count is of what was asked
+                let after = match self.change {
+                    Change::TakeOff(_) => After::Off,
+                    _ => After::On(self.change.point_of(inv, *item)),
+                };
+                let entry = Entry {
+                    item: *item,
+                    kind: Kind::of(inv.items.get(item)?.asset_type)?,
+                    before: now.get(item).copied(),
+                    after,
+                    asked: true,
+                };
+                Some(entry.delta(inv))
+            }));
+        }
+        diff.extend(entries.iter().filter(|entry| !entry.asked).map(|entry| entry.delta(inv)));
+        diff.extend(self.temporary.iter().map(|point| Delta {
+            thing: Thing::Other(Shown::Label("temporary")),
+            from: diff::Place::Worn(Worn::Point(*point)),
+            to: diff::Place::Nowhere,
+            along: true,
+            holds: None,
+        }));
+        diff
+    }
 }
 
 fn line(label: &'static str, value: Shown) -> Line {
     Line { label, value }
 }
 
-/// What comes off or moves, for the user: all of it but what the call asked
-/// to take off, which the request names already.
-fn consequences(world: &World, change: &Change, effect: &Difference) -> Vec<Consequence> {
-    let inv = &world.inventory;
-    let at = world.outfit_attachment_points();
-    let asked = |id: &&Uuid| matches!(change, Change::TakeOff(items) if items.contains(*id));
-    let off = effect.comes_off.iter().filter(|id| !asked(id)).map(|id| Consequence {
-        what: Also::ComesOff,
-        name: match at.get(id) {
-            Some(point) => format!("{} ({})", rules::name(inv, *id), place_name(world, *point)),
-            None => rules::name(inv, *id),
-        },
-    });
-    let moves = effect.moves.iter().map(|(id, from, to)| Consequence {
-        what: Also::Moves,
-        name: format!(
-            "{} ({} → {})",
-            rules::name(inv, *id),
-            place_name(world, *from),
-            place_name(world, *to)
-        ),
-    });
-    off.chain(moves).collect()
-}
-
 /// An attachment point, for the user.
-fn place_name(world: &World, point: u8) -> &str {
+pub fn place_name(world: &World, point: u8) -> &str {
     world.avatar_lib.attach_names.get(&point).map_or("?", |name| point_name(name))
 }
 
@@ -966,6 +1187,46 @@ fn point_output(world: &World, point: u8) -> Output {
     Output::Map(output)
 }
 
+/// Where a thing is worn: on a point, or among its type.
+fn place_output(world: &World, place: &Place) -> (&'static str, Output) {
+    match place.kind {
+        Kind::Attachment => ("point", point_output(world, place.slot)),
+        Kind::Clothing | Kind::BodyPart => {
+            let kind = TYPES.get(usize::from(place.slot)).copied().unwrap_or("other");
+            ("type", Output::Label(kind))
+        }
+    }
+}
+
+/// A row of the log as it may be told now, under the names of now.
+fn told(world: &World, did: &Did) -> Output {
+    let spot = |spot: &Spot| match spot {
+        Spot::NotWorn => Output::Label("not_worn"),
+        Spot::Somewhere => Output::Label("worn"),
+        Spot::At(place) => {
+            let mut at = vec![place_output(world, place)];
+            if place.kind == Kind::Clothing {
+                at.push(("layer", Output::Int(place.layer as i64)));
+            }
+            Output::Map(at)
+        }
+    };
+    let mut row = vec![("did", Output::Label(did.did.label()))];
+    if let Some(id) = did.id {
+        row.extend(named(&world.inventory, id));
+        if !world.inventory.items.contains_key(&id) {
+            row.push((super::inventory::missing(&world.inventory), Output::Bool(true)));
+        }
+    }
+    row.push(("kind", Output::Label(did.kind.label())));
+    row.push(("from", spot(&did.from)));
+    row.push(("to", spot(&did.to)));
+    if did.consequence {
+        row.push(("as_a_consequence", Output::Bool(true)));
+    }
+    Output::Map(row)
+}
+
 fn current(world: &World) -> Output {
     let inv = &world.inventory;
     let mut worn: Vec<(Uuid, Place)> = outfit(world).into_iter().collect();
@@ -974,13 +1235,7 @@ fn current(world: &World) -> Output {
     let rows = worn.iter().map(|(id, place)| {
         let mut row = named(inv, *id);
         row.push(("kind", Output::Label(place.kind.label())));
-        match place.kind {
-            Kind::Attachment => row.push(("point", point_output(world, place.slot))),
-            Kind::Clothing | Kind::BodyPart => {
-                let kind = TYPES.get(usize::from(place.slot)).copied().unwrap_or("other");
-                row.push(("type", Output::Label(kind)));
-            }
-        }
+        row.push(place_output(world, place));
         if place.kind == Kind::Clothing {
             row.push(("layer", Output::Int(place.layer as i64)));
         }

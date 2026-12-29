@@ -1,5 +1,6 @@
 use super::*;
 use aurora_mcp::approval::Kind;
+use aurora_mcp::diff::{Delta, Holds, Thing, Worn, by_place};
 
 const SIZE: Vec2 = Vec2::new(1280.0, 800.0);
 
@@ -53,6 +54,21 @@ impl Screen {
         output.shapes.iter().rev().find_map(|s| find(&s.shape, label))
     }
 
+    /// Every text drawn, from the top to the bottom.
+    fn texts(output: &egui::FullOutput) -> Vec<String> {
+        fn all(shape: &egui::Shape, texts: &mut Vec<(egui::Pos2, String)>) {
+            match shape {
+                egui::Shape::Text(t) => texts.push((t.pos, t.galley.text().to_owned())),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| all(s, texts)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        output.shapes.iter().for_each(|s| all(&s.shape, &mut texts));
+        texts.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+        texts.into_iter().map(|(_, text)| text).collect()
+    }
+
     fn click(&mut self, view: &View<'_>, at: egui::Pos2) -> Option<Action> {
         let button = |pressed| egui::Event::PointerButton {
             pos: at,
@@ -92,7 +108,17 @@ fn asking(activity: &VecDeque<Row>) -> View<'_> {
         prompt: None,
         running: None,
         undo: None,
-        names: &|_| "A thing".to_owned(),
+        names: &|id| format!("Thing {}", id.as_u128()),
+        places: &|mut place| {
+            while let Place::NewFolder { within, .. } = place {
+                place = within;
+            }
+            match place {
+                Place::Folder(id) => format!("Folder {}", id.as_u128()),
+                Place::Worn(Worn::Point(n) | Worn::Layer(n)) => format!("Point {n}"),
+                other => format!("{other:?}"),
+            }
+        },
         activity,
     }
 }
@@ -131,14 +157,15 @@ fn another_request_or_another_opening_waits_again() {
     let mut ui = AgentLinkUi::default();
     let start = Instant::now();
     let later = |ms| start + Duration::from_millis(ms);
-    assert!(!ui.settled(Some(Asked::Connection), start));
-    assert!(!ui.settled(Some(Asked::Connection), later(600)));
-    assert!(ui.settled(Some(Asked::Connection), later(700)));
+    let settled = |ui: &mut AgentLinkUi, asked, now| ui.moment(asked, now).settled;
+    assert!(!settled(&mut ui, Some(Asked::Connection), start));
+    assert!(!settled(&mut ui, Some(Asked::Connection), later(600)));
+    assert!(settled(&mut ui, Some(Asked::Connection), later(700)));
     let job = Asked::Job(job());
-    assert!(!ui.settled(Some(job), later(701)));
-    assert!(ui.settled(Some(job), later(1500)));
-    assert!(!ui.settled(None, later(1501)));
-    assert!(!ui.settled(Some(job), later(1502)));
+    assert!(!settled(&mut ui, Some(job), later(701)));
+    assert!(settled(&mut ui, Some(job), later(1500)));
+    assert!(!settled(&mut ui, None, later(1501)));
+    assert!(!settled(&mut ui, Some(job), later(1502)));
 }
 
 fn job() -> JobId {
@@ -150,8 +177,11 @@ fn prompt(quoted: &str, characters: usize) -> Prompt {
         tool: "a_tool",
         kind: Kind::Batch,
         irreversible: false,
+        action: "",
         count: 12,
         given: Some(20),
+        diff: Vec::new(),
+        places: Vec::new(),
         lines: vec![Line {
             label: "tag",
             value: Shown::FromAssistant {
@@ -160,9 +190,9 @@ fn prompt(quoted: &str, characters: usize) -> Prompt {
             },
         }],
         query: Vec::new(),
-        samples: vec!["Red Dress".into()],
         ids: None,
-        also: Vec::new(),
+        in_place: None,
+        words: true,
     }
 }
 
@@ -241,13 +271,16 @@ fn a_look_names_its_angles_and_shows_what_was_sent() {
         tool: "look_at_me",
         kind: Kind::Look,
         irreversible: false,
+        action: "",
         count: 2,
         given: None,
+        diff: Vec::new(),
+        places: Vec::new(),
         lines: vec![angle("right"), angle("face")],
         query: Vec::new(),
-        samples: Vec::new(),
-        also: Vec::new(),
         ids: None,
+        in_place: None,
+        words: false,
     };
     let view = View {
         prompt: Some((job(), &prompt)),
@@ -274,6 +307,309 @@ fn a_look_names_its_angles_and_shows_what_was_sent() {
     keep_newest_pictures(&mut activity, 2);
     let left: Vec<usize> = activity.iter().map(|row| row.pictures.len()).collect();
     assert_eq!(left, [1, 1]);
+}
+
+/// A request that does `action`, made of this diff.
+fn change(action: &'static str, diff: Vec<Delta>) -> Prompt {
+    Prompt {
+        action,
+        count: diff.iter().filter(|delta| !delta.along).count(),
+        given: None,
+        places: by_place(&diff, &[]),
+        diff,
+        lines: Vec::new(),
+        ..prompt("", 0)
+    }
+}
+
+fn folder(n: u128) -> Place {
+    Place::Folder(Uuid::from_u128(n))
+}
+
+fn new_folder(name: Shown) -> Place {
+    Place::NewFolder {
+        name,
+        within: Box::new(folder(900)),
+    }
+}
+
+/// `count` things that go from a folder to another place.
+fn moves(count: u128, to: &Place) -> Vec<Delta> {
+    (1..=count)
+        .map(|n| Delta::own(Uuid::from_u128(n), folder(800), to.clone()))
+        .collect()
+}
+
+fn along(mut delta: Delta) -> Delta {
+    delta.along = true;
+    delta
+}
+
+/// What the request reads, up to its buttons.
+fn read(prompt: &Prompt) -> Vec<String> {
+    let activity = VecDeque::new();
+    let view = View {
+        prompt: Some((job(), prompt)),
+        ..accepted_view(&activity)
+    };
+    let mut screen = Screen::new();
+    screen.frame(&view, 0.0, vec![]);
+    let (_, output) = screen.frame(&view, 1.0, vec![]);
+    let texts = Screen::texts(&output);
+    let title = texts.iter().position(|text| text == tr!("agent-link-title")).expect("the window");
+    let end = texts.iter().position(|text| text == tr!("agent-link-approve")).expect("the button");
+    texts[title + 1..end].to_vec()
+}
+
+fn count_of(texts: &[String], start: &str) -> usize {
+    texts.iter().filter(|text| text.starts_with(start)).count()
+}
+
+#[test]
+fn a_request_opens_with_what_it_does_and_to_how_many() {
+    let on = |n| Place::Worn(Worn::Point(n));
+    let own = |n, from, to| Delta::own(Uuid::from_u128(n), from, to);
+    let make = Delta {
+        thing: Thing::Other(Shown::Name("Summer".into())),
+        ..own(0, Place::Nowhere, folder(900))
+    };
+    let new = new_folder(Shown::Name("Summer".into()));
+    let undo = Prompt {
+        count: 3,
+        ..change("undo", Vec::new())
+    };
+    let titles: Vec<String> = [
+        change("move_items", moves(6, &folder(900))),
+        change("move_items", moves(1, &folder(900))),
+        change("move_items", moves(5, &new)),
+        change("move_folders", moves(2, &folder(900))),
+        change("move_folders", moves(2, &new)),
+        change("create_folder", vec![make]),
+        change("wear", vec![own(1, Place::Nowhere, on(1)), own(2, Place::Nowhere, on(2))]),
+        // what comes along is not in the count
+        change(
+            "wear_replacing",
+            vec![own(1, Place::Nowhere, on(1)), along(own(2, on(1), Place::Nowhere))],
+        ),
+        change("take_off", vec![own(1, on(1), Place::Nowhere)]),
+        undo,
+    ]
+    .iter()
+    .map(|prompt| read(prompt).remove(0))
+    .collect();
+    assert_eq!(
+        titles,
+        [
+            "Move 6 items to Thing 900",
+            "Move 1 item to Thing 900",
+            "Move 5 items to a new folder “Summer”",
+            "Move 2 folders to Thing 900",
+            "Move 2 folders to a new folder “Summer”",
+            "Make a new folder in Thing 900",
+            "Put on 2 items",
+            "Put on 1 item, replacing what is there",
+            "Take off 1 item",
+            "Undo its last change: 3 things go back",
+        ]
+        .map(|title| title.replace(['\u{2068}', '\u{2069}'], ""))
+    );
+}
+
+#[test]
+fn a_change_reads_by_place_what_leaves_then_what_arrives() {
+    let theirs = Shown::FromAssistant {
+        quoted: "Summer".into(),
+        characters: 6,
+    };
+    let mut diff = moves(3, &new_folder(theirs));
+    diff[2].from = folder(801);
+    let texts = read(&change("move_items", diff));
+    let quoted = tr!("agent-link-quoted", text = "Summer");
+    let at = |text: &str| texts.iter().position(|t| t == text).unwrap_or_else(|| panic!("{text}: {texts:?}"));
+    let new = at(&quoted);
+    assert_eq!(texts[1..6], ["Folder 800", "Thing 1", "Thing 2", "Folder 801", "Thing 3"]);
+    assert!(at("Folder 801") < new);
+    assert!(texts[..=new + 3].iter().any(|text| text == tr!("agent-link-diff-new")));
+    assert!(texts.iter().any(|text| text == tr!("agent-link-chosen-by-assistant")));
+    assert_eq!(texts[texts.len() - 3..], ["Thing 1", "Thing 2", "Thing 3"], "then what arrives");
+}
+
+#[test]
+fn a_long_change_is_cut_and_says_by_how_much() {
+    let texts = read(&change("move_items", moves(50, &folder(900))));
+    assert_eq!(texts[0], "Move 50 items to Thing 900");
+    let more = tr!("agent-link-diff-more", count = 44);
+    // six on each side; the last rows of a window this high are a scroll away
+    let (things, lists) = (count_of(&texts, "Thing "), count_of(&texts, &more));
+    assert!((10..=12).contains(&things) && (1..=2).contains(&lists), "{texts:?}");
+    assert_eq!(
+        (count_of(&texts, "\u{2212}50"), count_of(&texts, "+50")),
+        (1, 1),
+        "all of them, counted"
+    );
+    // never "and 1 more": its line shows the thing instead
+    let texts = read(&change("move_items", moves(7, &folder(900))));
+    assert_eq!((count_of(&texts, "Thing "), texts.len()), (14, 1 + 2 + 14), "{texts:?}");
+}
+
+/// `things` that go to a new folder from `folders` others.
+fn gathered(things: u128, folders: u128) -> Prompt {
+    let mut diff = moves(things, &new_folder(Shown::Name("Old".into())));
+    for (n, delta) in diff.iter_mut().enumerate() {
+        delta.from = folder(1000 + n as u128 % folders);
+    }
+    change("move_items", diff)
+}
+
+#[test]
+fn many_places_are_one_line_and_what_comes_along_is_never_under_it() {
+    let texts = read(&gathered(50, 50));
+    assert_eq!(count_of(&texts, "Folder 10"), 0, "{texts:?}");
+    assert_eq!(count_of(&texts, &tr!("agent-link-diff-from-folders", count = 50)), 1);
+    assert_eq!(count_of(&texts, "Old"), 1, "where they go is there");
+    // seven are not worth a line
+    let texts = read(&gathered(7, 7));
+    assert_eq!(count_of(&texts, "Folder 100"), 7, "{texts:?}");
+    // one of the fifty loses something the call did not name
+    let mut prompt = gathered(50, 50);
+    prompt.diff[20].along = true;
+    let layout = diff::Layout::of(&prompt);
+    assert_eq!((layout.lose, layout.more_lose.places), (vec![20], 49));
+    // 20 objects put on in the place of 20 others
+    let on = |n| Place::Worn(Worn::Point(n));
+    let mut diff: Vec<Delta> = (1..=20)
+        .map(|n| Delta::own(Uuid::from_u128(n), Place::Nowhere, on(n as u8)))
+        .collect();
+    diff.extend((1..=20).map(|n| along(Delta::own(Uuid::from_u128(500 + n), on(n as u8), Place::Nowhere))));
+    let prompt = change("wear_replacing", diff);
+    let layout = diff::Layout::of(&prompt);
+    assert_eq!((prompt.count, layout.gain.len(), layout.more_gain.places), (20, 20, 0));
+    // and 15 things that come off one place
+    let diff = (1..=15).map(|n| along(Delta::own(Uuid::from_u128(n), on(1), Place::Nowhere)));
+    let texts = read(&change("take_off", diff.collect()));
+    assert_eq!(count_of(&texts, tr!("agent-link-diff-comes-off-too")), 15, "{texts:?}");
+}
+
+#[test]
+fn a_folder_that_moves_says_what_goes_with_it() {
+    let holds = |items, folders, partly| Some(Holds { items, folders, partly });
+    let mut diff = moves(3, &folder(900));
+    diff[0].holds = holds(10, 0, false);
+    diff[1].holds = holds(1, 2, false);
+    diff[2].holds = holds(0, 0, false);
+    let plain = |texts: Vec<String>| -> Vec<String> { texts.iter().map(|text| text.replace(['\u{2068}', '\u{2069}'], "")).collect() };
+    let texts = plain(read(&change("move_folders", diff.clone())));
+    // on the row that leaves and on the one that arrives
+    for text in ["10 items", "1 item, 2 folders inside", "empty"] {
+        assert_eq!(texts.iter().filter(|t| *t == text).count(), 2, "{text}: {texts:?}");
+    }
+    assert!(
+        texts[..4].iter().any(|text| text == "11 items, 2 folders inside"),
+        "all of it, first: {texts:?}"
+    );
+    // never a number that would be too small
+    diff[2].holds = holds(4, 0, true);
+    let texts = read(&change("move_folders", diff));
+    assert_eq!(count_of(&texts, tr!("agent-link-value-not-loaded")), 3, "{texts:?}");
+}
+
+#[test]
+fn a_request_for_a_thousand_things_keeps_its_buttons_and_draws_what_is_in_sight() {
+    let activity = VecDeque::new();
+    let prompt = gathered(1000, 400);
+    let looked_up = std::cell::Cell::new(0);
+    let view = View {
+        prompt: Some((job(), &prompt)),
+        undo: Some(3),
+        names: &|id| {
+            looked_up.set(looked_up.get() + 1);
+            format!("Thing {}", id.as_u128())
+        },
+        ..accepted_view(&activity)
+    };
+    let mut screen = Screen::new();
+    screen.frame(&view, 0.0, vec![]);
+    let (_, output) = screen.frame(&view, 1.0, vec![]);
+    let texts = Screen::texts(&output);
+    let from = tr!("agent-link-diff-from-folders", count = 400);
+    let more = tr!("agent-link-diff-more", count = 994);
+    for text in ["Move 1000 items to a new folder “Old”", "in Folder 900\u{a0}\u{a0}+1000"] {
+        assert_eq!(
+            texts.iter().filter(|t| t.replace(['\u{2068}', '\u{2069}'], "") == text).count(),
+            1,
+            "{text}: {texts:?}"
+        );
+    }
+    // both lists opened
+    for line in [&more, &from] {
+        let (_, output) = screen.frame(&view, 0.1, vec![]);
+        let at = Screen::at(&output, line).expect("the line");
+        assert_eq!(screen.click(&view, at), None);
+        screen.frame(&view, 1.0, vec![]);
+    }
+    screen.frame(&view, 1.0, vec![]);
+    looked_up.set(0);
+    let (_, output) = screen.frame(&view, 1.0, vec![]);
+    assert!(count_of(&Screen::texts(&output), "Folder 10") > 0, "the places are listed");
+    assert!(looked_up.get() < 60, "{} names for one frame", looked_up.get());
+    let window = |screen: &Screen| {
+        let rect = screen.ctx.memory(|memory| memory.area_rect(egui::Id::unique(WINDOW)));
+        rect.expect("the window")
+    };
+    let before = window(&screen);
+    for _ in 0..30 {
+        screen.frame(&view, 0.1, vec![]);
+    }
+    let window = window(&screen);
+    assert_eq!(window.height(), before.height(), "it does not grow by itself");
+    assert!(window.height() < 580.0, "{window:?}");
+    let (_, output) = screen.frame(&view, 0.1, vec![]);
+    let now = Screen::at(&output, tr!("agent-link-approve")).expect("the button is still there");
+    assert!(window.contains(now), "{now:?} in {window:?}");
+    assert_eq!(screen.click(&view, now), Some(Action::Answer(job(), true)));
+}
+
+#[test]
+fn a_request_that_follows_an_answer_says_it_is_another_and_waits_longer() {
+    let activity = VecDeque::new();
+    let (first, second) = (
+        change("move_items", moves(3, &folder(900))),
+        change("move_items", moves(2, &folder(901))),
+    );
+    let asks = |job, prompt| View {
+        prompt: Some((JobId(job), prompt)),
+        ..accepted_view(&activity)
+    };
+    let label = tr!("agent-link-new-request");
+    let mut screen = Screen::new();
+    screen.frame(&asks(1, &first), 0.0, vec![]);
+    let (_, output) = screen.frame(&asks(1, &first), 0.8, vec![]);
+    assert!(Screen::at(&output, label).is_none(), "the first one");
+    let approve = Screen::at(&output, tr!("agent-link-approve")).expect("the button");
+    assert_eq!(screen.click(&asks(1, &first), approve), Some(Action::Answer(JobId(1), true)));
+    screen.ui.answered(screen.start + Duration::from_secs_f64(screen.time));
+    screen.frame(&accepted_view(&activity), 5.0, vec![]);
+
+    let view = asks(2, &second);
+    screen.frame(&view, 0.1, vec![]);
+    let (_, output) = screen.frame(&view, 1.0, vec![]);
+    let texts = Screen::texts(&output);
+    let at = |text: &str| texts.iter().position(|t| t == text);
+    assert!(at(label).is_some() && at(label) < at("Move 2 items to Thing 901"), "{texts:?}");
+    let approve = Screen::at(&output, tr!("agent-link-approve")).expect("the button");
+    assert_eq!(screen.click(&view, approve), None, "a second after it came: too soon");
+    let (_, output) = screen.frame(&view, 0.6, vec![]);
+    assert!(Screen::at(&output, label).is_some(), "it still says so");
+    assert_eq!(screen.click(&view, approve), Some(Action::Answer(JobId(2), true)), "one click");
+
+    // long after, a request is just a request
+    screen.ui.answered(screen.start + Duration::from_secs_f64(screen.time));
+    screen.frame(&accepted_view(&activity), 61.0, vec![]);
+    screen.frame(&asks(3, &first), 0.1, vec![]);
+    let (_, output) = screen.frame(&asks(3, &first), 0.8, vec![]);
+    assert!(Screen::at(&output, label).is_none());
+    let approve = Screen::at(&output, tr!("agent-link-approve")).expect("the button");
+    assert_eq!(screen.click(&asks(3, &first), approve), Some(Action::Answer(JobId(3), true)));
 }
 
 fn accepted_view(activity: &VecDeque<Row>) -> View<'_> {
@@ -341,4 +677,192 @@ fn the_window_keeps_its_size() {
             ui.show(ctx, p, &mut open, &asking(activity), Instant::now());
         },
     );
+}
+
+fn plain(texts: Vec<String>) -> Vec<String> {
+    texts.iter().map(|text| text.replace(['\u{2068}', '\u{2069}'], "")).collect()
+}
+
+fn made_in(name: &str, within: Place) -> Place {
+    Place::NewFolder {
+        name: Shown::FromAssistant {
+            quoted: name.into(),
+            characters: name.len(),
+        },
+        within: Box::new(within),
+    }
+}
+
+/// A request for a whole plan.
+fn plan(diff: Vec<Delta>, makes: &[Place]) -> Prompt {
+    Prompt {
+        places: by_place(&diff, makes),
+        ..change("organize", diff)
+    }
+}
+
+fn folders(mut diff: Vec<Delta>) -> Vec<Delta> {
+    for delta in &mut diff {
+        delta.holds = Some(Holds {
+            items: 10,
+            ..Holds::default()
+        });
+    }
+    diff
+}
+
+#[test]
+fn a_plan_opens_with_its_counts() {
+    let backlog = made_in("Backlog", folder(900));
+    let older = made_in("2023", backlog.clone());
+    let newer = made_in("2024", backlog.clone());
+    let makes = [backlog, older.clone(), newer.clone()];
+    let mut six = folders(moves(6, &older));
+    six[3..].iter_mut().for_each(|delta| delta.to = newer.clone());
+    let one = [made_in("One", folder(900))];
+    let mut both = moves(3, &one[0]);
+    both[0] = folders(moves(1, &one[0])).remove(0);
+    let mut some_there = both.clone();
+    some_there[2].to = folder(901);
+    let mut two_there = moves(40, &folder(901));
+    two_there[0].to = folder(902);
+    let titles: Vec<String> = [
+        plan(six, &makes),
+        plan(both, &one),
+        plan(some_there, &one),
+        plan(two_there, &[]),
+        plan(folders(moves(1, &folder(901))), &[]),
+        plan(Vec::new(), &makes),
+        plan(Vec::new(), &one),
+    ]
+    .iter()
+    .map(|prompt| plain(read(prompt)).remove(0))
+    .collect();
+    let expected = [
+        "Reorganize: 6 folders into 3 new folders",
+        "Reorganize: 1 folder and 2 items into 1 new folder",
+        "Reorganize: 1 folder and 2 items, with 1 new folder",
+        "Reorganize: 40 items into 2 folders",
+        "Reorganize: 1 folder into 1 folder",
+        "Make 3 new folders",
+        "Make 1 new folder",
+    ];
+    assert_eq!(titles, expected);
+}
+
+#[test]
+fn new_folders_read_as_a_tree_with_what_arrives_in_each() {
+    let backlog = made_in("Backlog", folder(900));
+    let older = made_in("2023", backlog.clone());
+    let newer = made_in("2024", backlog.clone());
+    let mut diff = moves(6, &older);
+    diff[3..].iter_mut().for_each(|delta| delta.to = newer.clone());
+    let prompt = plan(folders(diff), &[backlog, older, newer]);
+    let activity = VecDeque::new();
+    let view = View {
+        prompt: Some((job(), &prompt)),
+        ..accepted_view(&activity)
+    };
+    let mut screen = Screen::new();
+    screen.frame(&view, 0.0, vec![]);
+    let (_, output) = screen.frame(&view, 1.0, vec![]);
+    let at = |name: &str| Screen::at(&output, &tr!("agent-link-quoted", text = name)).unwrap_or_else(|| panic!("{name}"));
+    let (backlog, older, newer) = (at("Backlog"), at("2023"), at("2024"));
+    assert!(backlog.y < older.y && older.y < newer.y);
+    assert!(older.x > backlog.x && older.x == newer.x, "inside: {backlog:?} {older:?} {newer:?}");
+    // where they come from is one line, and all of them are in sight
+    let texts = plain(Screen::texts(&output));
+    assert_eq!(
+        (count_of(&texts, "From Folder 800"), count_of(&texts, "\u{2212}")),
+        (1, 0),
+        "{texts:?}"
+    );
+    let texts = &texts[texts.iter().position(|text| text.contains("2023")).expect("it")..];
+    let things: Vec<&str> = texts.iter().map(String::as_str).filter(|text| text.starts_with("Thing ")).collect();
+    assert_eq!(things, ["Thing 1", "Thing 2", "Thing 3", "Thing 4", "Thing 5", "Thing 6"]);
+}
+
+#[test]
+fn a_plan_for_a_thousand_things_keeps_its_title_and_its_buttons() {
+    let top = made_in("Sorted", folder(900));
+    let mut makes = vec![top.clone()];
+    makes.extend((0..8).map(|n| made_in(&format!("Part {n}"), top.clone())));
+    let mut diff = moves(1000, &top);
+    for (n, delta) in diff.iter_mut().enumerate() {
+        delta.from = folder(1000 + n as u128 % 300);
+        delta.to = makes[1 + n % 8].clone();
+    }
+    let prompt = plan(diff, &makes);
+    let layout = diff::Layout::of(&prompt);
+    assert_eq!(
+        (layout.more_lose.places, layout.gain.len()),
+        (300, 9),
+        "every new folder is in sight"
+    );
+    let activity = VecDeque::new();
+    let view = View {
+        prompt: Some((job(), &prompt)),
+        ..accepted_view(&activity)
+    };
+    let mut screen = Screen::new();
+    screen.frame(&view, 0.0, vec![]);
+    let (_, output) = screen.frame(&view, 1.0, vec![]);
+    let texts = plain(Screen::texts(&output));
+    assert_eq!(count_of(&texts, "Reorganize: 1000 items into 9 new folders"), 1, "{texts:?}");
+    let rect = screen
+        .ctx
+        .memory(|memory| memory.area_rect(egui::Id::unique(WINDOW)))
+        .expect("the window");
+    let approve = Screen::at(&output, tr!("agent-link-approve")).expect("the button");
+    assert!(rect.contains(approve) && rect.height() < 580.0, "{approve:?} in {rect:?}");
+    assert_eq!(screen.click(&view, approve), Some(Action::Answer(job(), true)));
+}
+
+#[test]
+fn a_name_in_the_title_is_marked_as_the_assistants() {
+    let new = made_in("2023", folder(900));
+    let prompt = change("move_folders", folders(moves(3, &new)));
+    let (text, theirs) = title(&prompt, &|_| String::new());
+    assert_eq!(text.replace(['\u{2068}', '\u{2069}'], ""), "Move 3 folders to a new folder “2023”");
+    assert!(text.contains(&theirs) && theirs.contains("2023"), "{theirs}");
+    // and one of the user's own is not
+    let prompt = change("move_folders", folders(moves(3, &folder(900))));
+    assert_eq!(title(&prompt, &|_| "2023".into()).1, "");
+}
+
+#[test]
+fn an_age_reads_as_a_day() {
+    // 2012-07-20, 13:00 UTC
+    let mut prompt = change("move_items", moves(3, &folder(900)));
+    prompt.query = vec![
+        Line {
+            label: "acquired_before",
+            value: Shown::Day(1_342_789_200),
+        },
+        Line {
+            label: "acquired_after",
+            value: Shown::Day(1_342_742_399),
+        },
+    ];
+    let texts = plain(read(&prompt));
+    let after = |label: &str| {
+        let at = texts.iter().position(|text| text == label).unwrap_or_else(|| panic!("{texts:?}"));
+        [texts.get(at.wrapping_sub(1)), texts.get(at + 1)]
+            .into_iter()
+            .flatten()
+            .any(|text| text.ends_with("Jul 2012"))
+    };
+    assert!(after("Acquired before:") && after("Acquired since:"), "{texts:?}");
+    assert!(
+        texts.contains(&"20 Jul 2012".to_owned()) && texts.contains(&"19 Jul 2012".to_owned()),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn a_count_stays_with_the_folder_it_goes_to() {
+    for name in ["A", "Objects of early 2012", "A name of forty characters, all of them."] {
+        let texts = plain(read(&change("move_items", moves(50, &made_in(name, folder(900))))));
+        assert!(texts.contains(&"in Folder 900\u{a0}\u{a0}+50".to_owned()), "{name}: {texts:?}");
+    }
 }

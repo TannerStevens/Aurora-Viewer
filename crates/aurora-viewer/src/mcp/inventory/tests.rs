@@ -70,7 +70,7 @@ fn inventory() -> Inventory {
 fn search(inv: &Inventory, args: Value) -> Answered {
     let worn = HashSet::new();
     look(inv, &worn, false)
-        .search(&Search::read(&args).expect("arguments"), 2_000_000)
+        .search(&Search::read(&args, 2_000_000).expect("arguments"), 2_000_000)
         .expect("search")
 }
 
@@ -131,6 +131,21 @@ fn a_search_takes_all_its_conditions() {
 }
 
 #[test]
+fn an_age_is_told_as_the_day_it_goes_back_to() {
+    // (to the hour, as it is searched)
+    let told = |args: Value| Search::read(&args, 2_000_000).expect("arguments").conditions;
+    let day = |field, time| {
+        vec![Condition {
+            field,
+            value: ConditionValue::Day(time),
+        }]
+    };
+    let hour = 2_000_000 / 3600 * 3600;
+    assert_eq!(told(json!({ "older_than_days": 11 })), day("acquired_before", hour - 11 * 86_400));
+    assert_eq!(told(json!({ "newer_than_days": 1 })), day("acquired_after", hour - 86_400));
+}
+
+#[test]
 fn text_is_never_a_pattern_of_its_own() {
     let mut inv = inventory();
     item(&mut inv, 10, ROOT, "a.b", |_| {});
@@ -155,10 +170,10 @@ fn wrong_arguments_are_refused_not_dropped() {
         json!({ "newer_than_days": 1.5 }),
         json!({ "folder": "not an id" }),
     ] {
-        assert!(matches!(Search::read(&args), Err(Refusal::BadArguments(_))), "{args}");
+        assert!(matches!(Search::read(&args, 2_000_000), Err(Refusal::BadArguments(_))), "{args}");
     }
     let inv = inventory();
-    let unknown = Search::read(&json!({ "folder": Uuid::from_u128(99).to_string() })).expect("an id");
+    let unknown = Search::read(&json!({ "folder": Uuid::from_u128(99).to_string() }), 2_000_000).expect("an id");
     let worn = HashSet::new();
     assert!(matches!(
         look(&inv, &worn, false).search(&unknown, 0),

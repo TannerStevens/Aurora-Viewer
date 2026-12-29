@@ -196,6 +196,7 @@ mod tests {
             flags: Flags::of(flags),
             requires: &[Requirement::BuildRightOnTarget(Coverage::All)],
             accepts: &[],
+            each: None,
         }
     }
 

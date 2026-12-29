@@ -2,7 +2,7 @@
 //! undo. They follow the same rules as the others.
 
 use super::{ApprovedCall, Core, Host, Reply};
-use crate::approval::{Line, Proposal, Shown};
+use crate::approval::Proposal;
 use crate::job::JobId;
 use crate::policy::{AreaState, Attended};
 use crate::spec::{Flag, Flags, Scope, ToolSpec};
@@ -15,9 +15,16 @@ pub(super) enum Builtin {
     JobStatus,
     JobCancel,
     Undo,
+    Activity,
 }
 
-pub(super) const ALL: [Builtin; 4] = [Builtin::Status, Builtin::JobStatus, Builtin::JobCancel, Builtin::Undo];
+pub(super) const ALL: [Builtin; 5] = [
+    Builtin::Status,
+    Builtin::JobStatus,
+    Builtin::JobCancel,
+    Builtin::Undo,
+    Builtin::Activity,
+];
 
 fn nothing() -> Value {
     json!({ "type": "object", "properties": {} })
@@ -41,6 +48,7 @@ impl Builtin {
             flags: Flags::NONE,
             requires: &[],
             accepts: &[],
+            each: None,
         };
         match self {
             Builtin::Status => read(
@@ -50,6 +58,16 @@ impl Builtin {
             ),
             Builtin::JobStatus => read("job_status", "Where a job stands, and its result once it is done.", one_job),
             Builtin::JobCancel => read("job_cancel", "Cancels a job, or a request the user has not answered.", one_job),
+            Builtin::Activity => read(
+                "activity_log",
+                "What your own changes did, the newest first, so that you can put things back yourself where undo_last_batch does \
+not do: each thing with where it was before (`from`) and where it went (`to`). It lists only the changes made through this link, \
+those of earlier connections included, and the undoing of them; never what the user did in the viewer, nor what you read. Names \
+are those of now. `did` counts what became of the things; `sent_not_seen` was sent and never seen done. The first 10 things of \
+each change are shown: when `more_things` is there, call again with its `job` to page through all of them. Read further with \
+`offset`, from `next_offset`. It changes nothing: move or wear things with the other tools.",
+                super::activity::schema,
+            ),
             Builtin::Undo => ToolSpec {
                 flags: Flags::of(&[Flag::ChangesLocal, Flag::ReachesGrid]),
                 ..read(
@@ -65,10 +83,7 @@ Small changes made without asking are undone together.",
 
 pub(super) fn undo_proposal(things: u32) -> Proposal {
     Proposal {
-        lines: vec![Line {
-            label: "operation",
-            value: Shown::Label("undo"),
-        }],
+        action: "undo",
         count: things as usize,
         grid_actions: things,
         ..Proposal::default()
@@ -91,6 +106,8 @@ impl Core {
             }
             // a change: it goes through its approval (`Core::propose`)
             Builtin::Undo => Err(Refusal::NothingToUndo),
+            // it may wait for the files (`Core::advance_activity`)
+            Builtin::Activity => Err(Refusal::UnknownTool),
         }
     }
 

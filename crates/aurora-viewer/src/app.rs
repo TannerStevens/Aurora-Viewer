@@ -28463,6 +28463,9 @@ impl ApplicationHandler for App {
                         self.inventory_ui.expand_all = Some(true);
                     }
                 }
+                if crate::world::inventory::demo::creator() {
+                    self.seed_demo_creator();
+                }
                 if let Some(big) = crate::world::inventory::demo::big() {
                     if std::env::var_os("AURORA_DEMO_INVENTORY_FAULT").is_some() && !big.fetch {
                         log::warn!("AURORA_DEMO_INVENTORY_FAULT is ignored without AURORA_DEMO_INVENTORY=big:...,fetch");

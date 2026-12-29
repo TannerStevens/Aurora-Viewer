@@ -9,11 +9,14 @@
 //! starting the viewer again, gives nothing back.
 //!
 //! Written by a thread of its own: an answer can be large, and the disk slow.
+//! What the changes did (`aurora_mcp::history`) is the one thing read back,
+//! by the same thread: after all that was written before.
 
 use aurora_json_rpc::private_files::{create_user_only, create_user_only_dir};
 use aurora_mcp::Now;
 use aurora_mcp::audit::{Answer, End, Event, Record};
 use aurora_mcp::budget::{Daily, Limits};
+use aurora_mcp::history::{Change, Earlier};
 use aurora_mcp::output::Picture;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -23,16 +26,28 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
-const DAYS: u64 = 30;
+const DAYS: u64 = aurora_mcp::history::DAYS;
 const MAX_BYTES: u64 = 20 * 1024 * 1024;
 /// A new file after this: the oldest ones go whole.
 const PART_BYTES: u64 = 2 * 1024 * 1024;
 const DAILY: &str = "daily.json";
+/// The things of the changes read back at once: past it, the oldest changes
+/// are left out, and the answer says that there may be more.
+const MAX_THINGS_READ: usize = 50_000;
 
 enum Order {
-    Write { day: u64, line: Value, pictures: Vec<Picture> },
+    Write {
+        day: u64,
+        line: Value,
+        pictures: Vec<Picture>,
+    },
     Daily(Daily),
     Clear,
+    /// The changes that ended at `since` or later.
+    Read {
+        since: u64,
+        answer: mpsc::Sender<Earlier>,
+    },
 }
 
 pub struct AuditLog {
@@ -85,6 +100,22 @@ impl AuditLog {
                 _ => Vec::new(),
             },
         });
+    }
+
+    pub fn write_change(&self, change: &Change) {
+        self.order(Order::Write {
+            day: change.unix / 86_400,
+            line: change.to_json(),
+            pictures: Vec::new(),
+        });
+    }
+
+    /// Asks for the changes that ended at `since` or later. None: there is no
+    /// one to read them.
+    pub fn changes_since(&self, since: u64) -> Option<mpsc::Receiver<Earlier>> {
+        let (answer, earlier) = mpsc::channel();
+        self.orders.as_ref()?.send(Order::Read { since, answer }).ok()?;
+        Some(earlier)
     }
 
     pub fn keep_daily(&mut self, daily: Daily) {
@@ -242,6 +273,11 @@ impl Files {
                     self.current = None;
                     self.parts().into_iter().try_for_each(|(part, _)| self.remove(part))
                 }
+                Order::Read { since, answer } => {
+                    // (one that nobody waits for any more)
+                    let _ = answer.send(self.read_changes(since));
+                    Ok(())
+                }
             };
             if let Err(e) = done {
                 log::warn!("agent link: the log could not be written: {e}");
@@ -262,6 +298,40 @@ impl Files {
             *parts.entry(part).or_default() += file.metadata().map_or(0, |data| data.len());
         }
         parts.into_iter().collect()
+    }
+
+    /// The changes that ended at `since` or later, the newest parts first.
+    /// The other lines, and those of an older version, are passed over.
+    fn read_changes(&self, since: u64) -> Earlier {
+        let mut earlier = Earlier::default();
+        let mut things = 0;
+        for ((day, number), _) in self.parts().into_iter().rev().filter(|((day, _), _)| *day >= since / 86_400) {
+            let bytes = match fs::read(self.folder.join(part_name(day, number))) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    log::warn!("agent link: a part of the log could not be read: {e}");
+                    earlier.incomplete = true;
+                    continue;
+                }
+            };
+            for line in String::from_utf8_lossy(&bytes)
+                .lines()
+                .rev()
+                .filter(|line| line.contains(Change::EVENT))
+            {
+                let change = serde_json::from_str(line).ok().and_then(|line| Change::from_json(&line));
+                let Some(change) = change.filter(|change| change.unix >= since) else {
+                    continue;
+                };
+                things += change.parts.iter().map(|part| part.things.len()).sum::<usize>();
+                if things > MAX_THINGS_READ {
+                    earlier.incomplete = true;
+                    return earlier;
+                }
+                earlier.changes.push(change);
+            }
+        }
+        earlier
     }
 
     /// Deletes a part whole: its lines, its pictures.
@@ -306,7 +376,12 @@ impl Files {
                 .map(|((_, part), _)| part + 1)
                 .max();
             let number = next.unwrap_or(0);
-            let file = create_user_only(&self.folder.join(part_name(day, number)))?;
+            let path = self.folder.join(part_name(day, number));
+            // opened again: on Windows the file just made is closed to all
+            // others until it is let go, and this one is read while it is
+            // written (`read_changes`, and the user who opens the log)
+            drop(create_user_only(&path)?);
+            let file = fs::OpenOptions::new().append(true).open(&path)?;
             self.current = Some(Part {
                 day,
                 number,
@@ -489,6 +564,93 @@ mod tests {
         // deleting the log gives no action back
         let (_log, daily) = AuditLog::open(temp.0.clone(), &Limits::default(), at(3));
         assert_eq!(daily.actions, 7);
+    }
+
+    fn change(login: u64, job: u64, unix: u64, things: usize) -> Change {
+        let id = uuid::Uuid::from_u128(7);
+        Change {
+            login,
+            job: aurora_mcp::job::JobId(job),
+            tool: "a_tool".into(),
+            of: "a_tool".into(),
+            by: aurora_mcp::history::By::Approved,
+            outcome: aurora_mcp::history::Outcome::Done,
+            why: None,
+            count: things,
+            unix,
+            parts: vec![aurora_mcp::history::Part {
+                tool: "a_tool".into(),
+                undoes: None,
+                things: vec![json!({ "did": "moved", "id": id }); things],
+            }],
+        }
+    }
+
+    fn read(log: &AuditLog, since: u64) -> Earlier {
+        let answer = log.changes_since(since).expect("a reader");
+        answer.recv_timeout(std::time::Duration::from_secs(30)).expect("read")
+    }
+
+    #[test]
+    fn the_changes_are_read_back_those_of_earlier_logins_too() {
+        let temp = Temp::new();
+        let day = 86_400;
+        let (log, _) = AuditLog::open(temp.0.clone(), &Limits::default(), at(day));
+        assert_eq!(read(&log, 0), Earlier::default(), "no log yet");
+        log.write_change(&change(1, 1, day, 2));
+        log.write(&sent(day + 1));
+        log.write_change(&change(1, 2, day + 5, 1));
+        drop(log);
+        // a line that was cut, one of a later version, and an answer that
+        // looks like a change
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(temp.0.join(part_name(1, 0)))
+            .expect("the log");
+        let line = change(1, 9, day + 6, 1).to_json().to_string();
+        let sent = json!({ "event": "sent", "unix": day, "body": change(1, 8, day, 1).to_json() });
+        writeln!(
+            file,
+            "{}\n{sent}\n{}",
+            &line[..line.len() - 9],
+            line.replace("asked_and_approved", "by_magic")
+        )
+        .expect("written");
+        drop(file);
+        // the next login, and what it wrote a moment ago
+        let (log, _) = AuditLog::open(temp.0.clone(), &Limits::default(), at(2 * day));
+        log.write_change(&change(2, 1, 2 * day, 1));
+        let all = [change(2, 1, 2 * day, 1), change(1, 2, day + 5, 1), change(1, 1, day, 2)];
+        assert_eq!(read(&log, 0).changes, all);
+        assert_eq!(read(&log, day + 1).changes, all[..2], "from the second asked on");
+        assert_eq!(read(&log, 2 * day).changes, all[..1]);
+        assert!(!read(&log, 0).incomplete);
+        // deleted, there is nothing to read, and it goes on
+        log.clear();
+        assert_eq!(read(&log, 0), Earlier::default());
+        log.write_change(&change(2, 2, 2 * day, 1));
+        assert_eq!(read(&log, 0).changes, [change(2, 2, 2 * day, 1)]);
+    }
+
+    #[test]
+    fn the_changes_count_in_the_size_of_the_log() {
+        let temp = Temp::new();
+        let (log, _) = AuditLog::open(temp.0.clone(), &Limits::default(), at(0));
+        // about 0.6 MB each
+        for n in 0..50 {
+            log.write_change(&change(1, n, n, 10_000));
+        }
+        let kept = read(&log, 0);
+        drop(log);
+        let files = Files {
+            folder: temp.0.clone(),
+            current: None,
+        };
+        let total: u64 = files.parts().iter().map(|(_, bytes)| bytes).sum();
+        assert!((MAX_BYTES / 2..=MAX_BYTES).contains(&total), "{total}");
+        // read back up to a size too, the newest first
+        assert_eq!((kept.changes.len(), kept.incomplete), (5, true));
+        assert_eq!(kept.changes[0].unix, 49);
     }
 
     #[test]

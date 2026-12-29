@@ -84,8 +84,16 @@ enum Demo {
     Wears { auto: bool },
     /// It asks to see the avatar from two sides, then once more.
     Looks { auto: bool },
+    /// It moves things, reads in the log what it did, and puts them back from
+    /// what the log says.
+    Logs { auto: bool },
     /// Many small moves, for the switch that lets them run without asking.
     Small { auto: bool },
+    /// It puts six product folders away in a new subtree, in one request.
+    Organizes { auto: bool },
+    /// It gathers a creator's oldest objects, close to the thousand a request
+    /// may move, from hundreds of folders.
+    Gathers { auto: bool },
 }
 
 impl Demo {
@@ -97,7 +105,10 @@ impl Demo {
                 | Demo::Moves { auto: true }
                 | Demo::Wears { auto: true }
                 | Demo::Looks { auto: true }
+                | Demo::Logs { auto: true }
                 | Demo::Small { auto: true }
+                | Demo::Organizes { auto: true }
+                | Demo::Gathers { auto: true }
         )
     }
 }
@@ -113,8 +124,14 @@ fn demo_mode() -> Option<Demo> {
         "wear-auto" => Some(Demo::Wears { auto: true }),
         "look" => Some(Demo::Looks { auto: false }),
         "look-auto" => Some(Demo::Looks { auto: true }),
+        "log" => Some(Demo::Logs { auto: false }),
+        "log-auto" => Some(Demo::Logs { auto: true }),
         "small" => Some(Demo::Small { auto: false }),
         "small-auto" => Some(Demo::Small { auto: true }),
+        "organize" => Some(Demo::Organizes { auto: false }),
+        "organize-auto" => Some(Demo::Organizes { auto: true }),
+        "bulk" => Some(Demo::Gathers { auto: false }),
+        "bulk-auto" => Some(Demo::Gathers { auto: true }),
         "" | "0" => None,
         _ => Some(Demo::Asks),
     }
@@ -347,6 +364,7 @@ impl App {
             running: self.mcp.running(),
             undo: self.mcp.can_undo(),
             names: &|id| crate::world::inventory::actions::name(&self.world.inventory, id),
+            places: &|place| crate::mcp::place_name(&self.world, place),
             activity: self.mcp.activity(),
         };
         let action = self.agent_link_ui.show(ctx, p, &mut self.panels.agent_link, &view, Instant::now());
@@ -364,7 +382,10 @@ impl App {
             Action::Accept => self.mcp.accept(now),
             Action::Disconnect => self.mcp.disconnect(&mut self.world, now),
             Action::Choose(choice, on) => self.mcp.choose(choice, on, now),
-            Action::Answer(job, approved) => self.mcp.answer(&mut self.world, job, approved, now),
+            Action::Answer(job, approved) => {
+                self.agent_link_ui.answered(now.instant);
+                self.mcp.answer(&mut self.world, job, approved, now);
+            }
             Action::Undo => self.mcp.undo(&mut self.world, now),
             Action::ClearLog => self.mcp.clear_log(),
             Action::OpenLog => {
@@ -378,8 +399,21 @@ impl App {
         }
     }
 
-    /// AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|small: the link in
-    /// the demo, with an assistant (`aurora_mcp_link::demo_client`) that
+    /// The inventory of `demo::seed_creator`, once.
+    pub(super) fn seed_demo_creator(&mut self) {
+        use crate::world::inventory::demo;
+        let started = Instant::now();
+        demo::seed_creator(&mut self.world.inventory, self.world.agent_id, crate::mcp::now().unix as i64);
+        log::info!(
+            "demo inventory of a creator: {} items in {} folders, seeded in {:.1} ms",
+            self.world.inventory.item_count(),
+            self.world.inventory.folders.len(),
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+
+    /// AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small|
+    /// organize|bulk: the link in the demo, with an assistant (`aurora_mcp_link::demo_client`) that
     /// connects and reads or tidies the demo's inventory. Everything stays on
     /// 127.0.0.1.
     pub(super) fn demo_agent_link_steps(&mut self) {
@@ -400,6 +434,15 @@ impl App {
             crate::world::inventory::demo::seed(&mut self.world.inventory, self.world.agent_id);
             if let Demo::Wears { .. } = mode {
                 crate::demo::worn::dress(&mut self.world);
+            }
+            if let Demo::Organizes { .. } = mode {
+                let now = crate::mcp::now().unix as i64;
+                crate::world::inventory::demo::seed_products(&mut self.world.inventory, self.world.agent_id, now);
+            }
+            if let Demo::Gathers { .. } = mode
+                && !crate::world::inventory::demo::creator()
+            {
+                self.seed_demo_creator();
             }
         }
         if self.frame_count > 300
@@ -426,15 +469,24 @@ impl App {
     }
 
     /// The user's clicks, in the runs nobody looks at: the first request is
-    /// approved after a while on screen; then, for `move-auto`, Undo. For
-    /// `wear-auto`, both requests are approved, then the last one is undone;
-    /// for `look-auto`, both are approved.
+    /// approved after a while on screen; then, for `move-auto` and
+    /// `organize-auto`, Undo. For `wear-auto`, both requests are approved, then
+    /// the last one is undone; for `look-auto`, `log-auto` and `bulk-auto`, all
+    /// are approved.
     fn demo_agent_link_clicks(&mut self, mode: Demo) {
-        if let Demo::Wears { auto: true } | Demo::Looks { auto: true } = mode {
+        if let Demo::Wears { auto: true }
+        | Demo::Looks { auto: true }
+        | Demo::Logs { auto: true }
+        | Demo::Organizes { auto: true }
+        | Demo::Gathers { auto: true } = mode
+        {
             if self.frame_count >= 900 && self.frame_count % 600 == 300 {
                 if let Some(job) = self.mcp.prompt().map(|(job, _)| job) {
                     self.agent_link_action(Action::Answer(job, true));
-                } else if self.frame_count == 3300 && matches!(mode, Demo::Wears { .. }) {
+                } else if matches!(
+                    (mode, self.frame_count),
+                    (Demo::Wears { .. }, 3300) | (Demo::Organizes { .. }, 2100)
+                ) {
                     self.agent_link_action(Action::Undo);
                 }
             }
@@ -476,6 +528,30 @@ fn script(mode: Demo) -> Script {
                 _ => return None,
             })
         }),
+        Demo::Logs { .. } => Box::new(move |last| {
+            step += 1;
+            let result = &last["result"];
+            Some(match step {
+                1 => ("inventory_search", json!({ "types": ["object"], "limit": 5 })),
+                2 => {
+                    let near = id(&result["rows"][0]["folder"], "folder");
+                    let set = &last["set"]["id"];
+                    let to = json!({ "set": set, "new_folder_in": near, "new_folder_name": "Tidied objects" });
+                    ("inventory_move", to)
+                }
+                3 | 5 => ("activity_log", json!({ "kind": "inventory", "minutes": 5 })),
+                4 => {
+                    // what came from the same folder as the first goes back
+                    let rows = result["changes"][0]["things"].as_array().cloned().unwrap_or_default();
+                    let moved = || rows.iter().filter(|row| row["did"] == "moved");
+                    let from = id(&moved().next()?["from"]["id"], "folder");
+                    let back = moved().filter(|row| row["from"]["id"]["folder"] == from);
+                    let ids: Vec<Value> = back.map(|row| id(&row["id"], "item")).collect();
+                    ("inventory_move", json!({ "kind": "item", "ids": ids, "to": from }))
+                }
+                _ => return None,
+            })
+        }),
         Demo::Wears { .. } => Box::new(move |last| {
             step += 1;
             Some(match step {
@@ -510,6 +586,77 @@ fn script(mode: Demo) -> Script {
                 _ => return None,
             })
         }),
+        Demo::Organizes { .. } => Box::new(move |last| {
+            step += 1;
+            let result = &last["result"];
+            let put_away = |year: &str| {
+                let of_year = |row: &&Value| row["name"]["untrusted"].as_str().is_some_and(|name| name.contains(year));
+                let some: Vec<Value> = ids.iter().filter(of_year).map(|row| id(&row["id"], "folder")).collect();
+                json!({ "kind": "folder", "ids": some, "to": year })
+            };
+            Some(match step {
+                // the notecard says which folder is the shelf
+                1 => (
+                    "inventory_search",
+                    json!({ "text": "Product list", "types": ["notecard"], "limit": 1 }),
+                ),
+                2 => ("inventory_folder", json!({ "folder": id(&result["rows"][0]["folder"], "folder") })),
+                3 => {
+                    ids = result["folders"].as_array().cloned().unwrap_or_default();
+                    ("inventory_folder", json!({ "limit": 1 }))
+                }
+                4 => {
+                    let new = |name: &str, within: Value| json!({ "key": name, "name": name, "in": within });
+                    let plan = json!({
+                        "new_folders": [
+                            new("Backlog", id(&result["id"], "folder")),
+                            new("2023", json!("Backlog")),
+                            new("2024", json!("Backlog")),
+                        ],
+                        "moves": [put_away("2023"), put_away("2024")],
+                    });
+                    ("inventory_organize", plan)
+                }
+                5 => {
+                    let backlog = id(&result["result"]["new_folders"][0], "folder");
+                    if backlog.is_null() {
+                        // declined
+                        return None;
+                    }
+                    ("inventory_folder", json!({ "folder": backlog }))
+                }
+                _ => return None,
+            })
+        }),
+        Demo::Gathers { .. } => {
+            // from the middle of 2012, and further back until it is no more
+            // than a request may move
+            let mut days = (crate::mcp::now().unix as i64 - crate::world::inventory::demo::CREATOR_START) / 86_400 - 200;
+            Box::new(move |last| {
+                step += 1;
+                let result = &last["result"];
+                let search = |days: i64| {
+                    let what = json!({ "types": ["object"], "older_than_days": days, "sort": "newest", "limit": 3 });
+                    Some(("inventory_search", what))
+                };
+                match step {
+                    1 => Some(("inventory_folder", json!({ "limit": 1 }))),
+                    2 => {
+                        folder = id(&result["id"], "folder");
+                        search(days)
+                    }
+                    _ if result["total"].as_i64().is_some_and(|total| total > 1000) => {
+                        days += 10;
+                        search(days)
+                    }
+                    _ => {
+                        let set = last["set"]["id"].as_str()?;
+                        let to = json!({ "set": set, "new_folder_in": folder, "new_folder_name": "Objects of early 2012" });
+                        Some(("inventory_move", to))
+                    }
+                }
+            })
+        }
         Demo::Small { .. } => Box::new(move |last| {
             step += 1;
             let result = &last["result"];

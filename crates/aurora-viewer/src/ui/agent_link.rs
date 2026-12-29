@@ -10,9 +10,10 @@
 use crate::theme::Palette;
 use crate::ui::widgets::{self, ActionKind, Floater};
 use aurora_i18n::tr;
-use aurora_mcp::approval::{Also, Consequence, Kind, Line, Prompt, Shown};
+use aurora_mcp::approval::{Kind, Line, Prompt, Shown};
 use aurora_mcp::audit::{Answer, End, Event, Record};
 use aurora_mcp::budget::SOFT_CAP;
+use aurora_mcp::diff::Place;
 use aurora_mcp::job::JobId;
 use aurora_mcp::output::{Picture, Thumbnail};
 use aurora_mcp::session::Choice;
@@ -26,9 +27,22 @@ pub const WINDOW: &str = "agent_link";
 pub const ICON: &str = "robot";
 /// How long a request is on screen before it can be accepted.
 const SETTLE: Duration = Duration::from_millis(700);
+/// The same for one that comes on the heels of another: it stands where the
+/// last one stood, and a second click may still be meant for that one.
+const SETTLE_AGAIN: Duration = Duration::from_millis(1500);
+/// How soon after an answer a request is such a one: an assistant works a
+/// while between two changes, and the user is still at the first.
+const ON_THE_HEELS: Duration = Duration::from_secs(60);
 const BUTTON: Vec2 = Vec2::new(0.0, 26.0);
 /// The side of a picture in the activity: five are in a row.
 const PICTURE: f32 = 72.0;
+/// The height of a list opened in a request, which scrolls past it.
+const LIST: f32 = 140.0;
+/// The least height of the activity's list.
+const ACTIVITY: f32 = 60.0;
+/// The height kept under what a request would change, before the first frame
+/// has measured it: the buttons, Undo and the start of the activity.
+const UNDER_REQUEST: f32 = 210.0;
 
 /// One line of the activity.
 #[derive(Debug, PartialEq)]
@@ -189,6 +203,8 @@ pub struct View<'a> {
     pub undo: Option<u32>,
     /// The name of one of the user's own things.
     pub names: &'a dyn Fn(Uuid) -> String,
+    /// The name of a place of a request.
+    pub places: &'a dyn Fn(&Place) -> String,
     pub activity: &'a VecDeque<Row>,
 }
 
@@ -217,30 +233,79 @@ enum Asked {
 pub struct AgentLinkUi {
     /// The user read what an assistant can do, and said no.
     pub turned_down: bool,
-    /// Since when the request on screen is there.
-    since: Option<(Asked, Instant)>,
+    /// The request on screen.
+    since: Option<Since>,
+    /// When the user answered the last request.
+    answered: Option<Instant>,
+    /// How the diff of the request on screen is laid out.
+    layout: Option<(JobId, diff::Layout)>,
+    /// The height that what is under the diff of a request took at the last
+    /// frame. The diff leaves it free: with less, the window would grow at
+    /// each frame and take the buttons off the screen.
+    under: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Since {
+    asked: Asked,
+    at: Instant,
+    /// It came just after the user answered another one.
+    again: bool,
+}
+
+impl Since {
+    fn settle(&self) -> Duration {
+        if self.again { SETTLE_AGAIN } else { SETTLE }
+    }
+}
+
+/// Where a request stands.
+#[derive(Debug, Clone, Copy, Default)]
+struct Moment {
+    /// A click may accept it.
+    settled: bool,
+    /// It came just after another one: how much of its wait is left, from 1
+    /// to 0.
+    again: Option<f32>,
 }
 
 impl AgentLinkUi {
     /// Whether a click may accept what is asked: it was on screen for a
     /// moment. Another request, or a window closed and opened, starts again.
-    fn settled(&mut self, asked: Option<Asked>, now: Instant) -> bool {
+    fn moment(&mut self, asked: Option<Asked>, now: Instant) -> Moment {
         let Some(asked) = asked else {
             self.since = None;
-            return false;
+            return Moment::default();
         };
-        match self.since {
-            Some((known, since)) if known == asked => now.saturating_duration_since(since) >= SETTLE,
+        let since = match self.since {
+            Some(since) if since.asked == asked => since,
             _ => {
-                self.since = Some((asked, now));
-                false
+                let soon = |at| now.saturating_duration_since(at) <= ON_THE_HEELS;
+                *self.since.insert(Since {
+                    asked,
+                    at: now,
+                    again: matches!(asked, Asked::Job(_)) && self.answered.is_some_and(soon),
+                })
             }
+        };
+        let waited = now.saturating_duration_since(since.at);
+        let left = 1.0 - waited.as_secs_f32() / since.settle().as_secs_f32();
+        Moment {
+            settled: waited >= since.settle(),
+            again: since.again.then_some(left.max(0.0)),
         }
+    }
+
+    /// The user answered a request: the next one, if it comes soon, says that
+    /// it is another.
+    pub fn answered(&mut self, now: Instant) {
+        self.answered = Some(now);
     }
 
     pub fn show(&mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, view: &View<'_>, now: Instant) -> Option<Action> {
         if !*open {
             self.since = None;
+            self.layout = None;
             return None;
         }
         let asked = match (&view.session, &view.prompt) {
@@ -248,8 +313,20 @@ impl AgentLinkUi {
             (_, Some((job, _))) => Some(Asked::Job(*job)),
             _ => None,
         };
-        let settled = self.settled(asked, now);
+        let moment = self.moment(asked, now);
+        match &view.prompt {
+            Some((job, prompt)) if self.layout.as_ref().is_none_or(|(of, _)| of != job) => {
+                self.layout = Some((*job, diff::Layout::of(prompt)));
+            }
+            Some(_) => {}
+            None => self.layout = None,
+        }
+        let settled = moment.settled;
         let mut action = None;
+        let layout = self.layout.as_ref().map(|(_, layout)| layout);
+        let under = self.under.unwrap_or(UNDER_REQUEST);
+        let mut diff_bottom = None;
+        let mut list_top = 0.0;
         Floater::new(
             WINDOW,
             tr!("agent-link-title"),
@@ -261,14 +338,19 @@ impl AgentLinkUi {
             match (&view.session, view.prompt) {
                 (Some(session), _) if !session.accepted => connection(ui, p, session.client, settled, out),
                 // alone, so that nothing else is read or clicked before it
-                (Some(_), Some((job, prompt))) => request(ui, p, job, prompt, view.names, settled, out),
+                (Some(_), Some((job, prompt))) => {
+                    if let Some(layout) = layout {
+                        diff_bottom = Some(request(ui, p, job, prompt, layout, under, view, moment, out));
+                    }
+                }
                 (Some(session), None) => connected(ui, p, session, out),
                 (None, _) => nobody(ui, p, view.listening, out),
             }
             changes(ui, p, view, out);
             widgets::divider(ui, p);
-            activity(ui, p, view, out);
+            list_top = activity(ui, p, view, out);
         });
+        self.under = diff_bottom.map(|bottom| list_top - bottom + ACTIVITY);
         action
     }
 }
@@ -280,9 +362,24 @@ fn accepted(button: &egui::Response, settled: bool) -> bool {
 }
 
 fn heading(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &str) {
+    heading_quoting(ui, p, icon, text, "");
+}
+
+/// [`heading`], where `theirs`, the assistant's words in it, are drawn as
+/// they are everywhere.
+fn heading_quoting(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &str, theirs: &str) {
+    let at = text.rfind(theirs).filter(|_| !theirs.is_empty()).unwrap_or(text.len());
+    let (before, rest) = text.split_at(at);
+    let (theirs, after) = rest.split_at(theirs.len().min(rest.len()));
+    let mut job = egui::text::LayoutJob::default();
+    let ours = |text| RichText::new(text).size(14.0).strong().color(p.ink);
+    let quoted = RichText::new(theirs).size(14.0).italics().color(p.amber);
+    for part in [ours(before), quoted, ours(after)] {
+        part.append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Center);
+    }
     ui.horizontal(|ui| {
         widgets::glyph(ui, icon, p.violet_light, 18.0);
-        ui.add(egui::Label::new(RichText::new(text).size(14.0).strong().color(p.ink)).wrap());
+        ui.add(egui::Label::new(job).wrap());
     });
 }
 
@@ -380,59 +477,66 @@ fn nobody(ui: &mut egui::Ui, p: &Palette, listening: bool, out: &mut Option<Acti
 }
 
 /// A change to approve, or pictures to take: what the viewer understood of
-/// it.
+/// it. How many things it is about stays above, the buttons below; what is
+/// between them scrolls when it is long, and leaves `under` free below; its
+/// bottom is returned.
+#[allow(clippy::too_many_arguments)]
 fn request(
     ui: &mut egui::Ui,
     p: &Palette,
     job: JobId,
     prompt: &Prompt,
-    names: &dyn Fn(Uuid) -> String,
-    settled: bool,
+    layout: &diff::Layout,
+    under: f32,
+    view: &View<'_>,
+    moment: Moment,
     out: &mut Option<Action>,
-) {
+) -> f32 {
     let look = prompt.kind == Kind::Look;
-    let (icon, title, count) = if look {
-        (
-            "camera-filled",
-            tr!("agent-link-look"),
-            tr!("agent-link-look-count", count = prompt.count as i64),
-        )
+    if let Some(left) = moment.again {
+        another(ui, p, left);
+    }
+    if look {
+        heading(ui, p, "camera-filled", tr!("agent-link-look"));
+        let count = tr!("agent-link-look-count", count = prompt.count as i64);
+        ui.add(egui::Label::new(RichText::new(count).strong().color(p.ink)).wrap());
     } else {
-        (
-            "help-circle-filled",
-            tr!("agent-link-change"),
-            tr!("agent-link-change-things", count = prompt.count as i64),
-        )
-    };
-    heading(ui, p, icon, title);
-    ui.add(egui::Label::new(RichText::new(count).strong().color(p.ink)).wrap());
+        let (text, theirs) = title(prompt, view.names);
+        heading_quoting(ui, p, "help-circle-filled", &text, &theirs);
+    }
     if let Some(given) = prompt.given.filter(|given| *given != prompt.count) {
         note(ui, p, &tr!("agent-link-change-given", count = given as i64));
     }
-    for line in prompt.lines.iter().chain(&prompt.query) {
-        shown(ui, p, line);
-    }
-    if look {
-        note(ui, p, tr!("agent-link-look-shows"));
-    }
-    if !prompt.samples.is_empty() {
-        note(ui, p, &tr!("agent-link-change-among", names = prompt.samples.join(", ")));
-    }
-    if let Some(ids) = prompt.ids.as_deref().filter(|ids| ids.len() > prompt.samples.len()) {
-        widgets::collapsing(ui, p, ("agent_link_all", job.0), tr!("agent-link-change-all"), false, |ui| {
-            all_of(ui, p, ids, names);
+    if let Some(holds) = layout.holds {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(tr!("agent-link-line-with-contents")).size(12.0).color(p.muted));
+            ui.label(RichText::new(diff::holds_text(holds)).strong().color(p.ink));
         });
     }
-    for (what, title) in [
-        (Also::ComesOff, tr!("agent-link-comes-off")),
-        (Also::Moves, tr!("agent-link-moves")),
-    ] {
-        effects(ui, p, prompt.also.iter().filter(|also| also.what == what), title);
-    }
+    crate::ui::scroll_area::ScrollArea::vertical()
+        .id_salt(("agent-link-request", job.0))
+        .max_height((ui.available_height() - under).max(LIST))
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            diff::show(ui, p, job, prompt, layout, view);
+            for line in prompt.lines.iter().chain(&prompt.query) {
+                shown(ui, p, line);
+            }
+            if look {
+                note(ui, p, tr!("agent-link-look-shows"));
+            }
+            if let Some(ids) = prompt.ids.as_deref() {
+                widgets::collapsing(ui, p, ("agent_link_all", job.0), tr!("agent-link-change-all"), false, |ui| {
+                    all_of(ui, p, ids, view.names);
+                });
+            }
+        });
+    let bottom = ui.cursor().top() - ui.spacing().item_spacing.y;
     if prompt.irreversible {
         ui.add(egui::Label::new(RichText::new(tr!("agent-link-change-irreversible")).color(p.danger)).wrap());
     }
     ui.horizontal_wrapped(|ui| {
+        let settled = moment.settled;
         let approve = widgets::action_button_if(ui, p, "check", tr!("agent-link-approve"), ActionKind::Primary, BUTTON, settled);
         if accepted(&approve, settled) {
             *out = Some(Action::Answer(job, true));
@@ -440,52 +544,138 @@ fn request(
         if widgets::action_button(ui, p, "x", tr!("agent-link-decline"), ActionKind::Flat, BUTTON).clicked() {
             *out = Some(Action::Answer(job, false));
         }
+        // a tool that can show its change in place gets its button here
+        // ("Show me"), beside the text: the first entry of `InPlace` stops
+        // this from compiling until it has one
+        if let Some(in_place) = prompt.in_place {
+            match in_place {}
+        }
         // the link can always be cut: the request ends with it, as declined
         if widgets::action_button(ui, p, "unlink", tr!("agent-link-disconnect"), ActionKind::Danger, BUTTON).clicked() {
             *out = Some(Action::Disconnect);
         }
     });
     // it ends by itself, and its button wakes up
-    ui.ctx().request_repaint_after(SETTLE);
+    ui.ctx().request_repaint_after(if moment.settled { SETTLE } else { SETTLE / 7 });
+    bottom
+}
+
+/// The sign that a request is not the one the user just answered. It stays;
+/// the light behind it goes out while the request cannot be accepted yet.
+fn another(ui: &mut egui::Ui, p: &Palette, left: f32) {
+    // (Preferences › Accessibility › Reduce motion: a steady light)
+    let steady = ui.style().animation_time <= 0.0;
+    let wash = if steady { 0.25 } else { 0.15 + 0.45 * left };
+    egui::Frame::NONE
+        .fill(p.violet.gamma_multiply(wash))
+        .corner_radius(ui.visuals().window_corner_radius)
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                widgets::glyph(ui, "bell-filled", p.violet_light, 15.0);
+                ui.label(RichText::new(tr!("agent-link-new-request")).strong().color(p.ink));
+            });
+        });
+    if !steady && left > 0.0 {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// What a request would do, and to how many things: each action in words of
+/// its own. Then the name in it that the assistant chose, as quoted there.
+fn title(prompt: &Prompt, names: &dyn Fn(Uuid) -> String) -> (String, String) {
+    let count = prompt.count as i64;
+    // where the things named go: one folder, for all of them
+    let to = prompt.diff.iter().find(|delta| !delta.along).map(|delta| &delta.to);
+    let folder = match to {
+        Some(Place::Folder(id)) => Some(own_name(*id, names)),
+        _ => None,
+    };
+    let new = match to {
+        Some(Place::NewFolder { name, .. }) => quoted(name),
+        _ => String::new(),
+    };
+    let text = match (prompt.action, folder) {
+        ("move_items", Some(place)) => tr!("agent-link-do-move-items", count = count, place = place),
+        ("move_items", None) => tr!("agent-link-do-move-items-new-named", count = count, name = new.as_str()),
+        ("move_folders", Some(place)) => tr!("agent-link-do-move-folders", count = count, place = place),
+        ("move_folders", None) => tr!("agent-link-do-move-folders-new-named", count = count, name = new.as_str()),
+        ("organize", _) => return (organize_title(prompt), String::new()),
+        ("create_folder", Some(place)) => tr!("agent-link-do-create-folder", place = place),
+        ("wear", _) => tr!("agent-link-do-wear", count = count),
+        ("wear_replacing", _) => tr!("agent-link-do-wear-replacing", count = count),
+        ("take_off", _) => tr!("agent-link-do-take-off", count = count),
+        ("undo", _) => tr!("agent-link-do-undo", count = count),
+        // of a group of tools another part of the viewer added
+        _ => tr!("agent-link-change-things", count = count),
+    };
+    (text, new)
+}
+
+/// The title of a whole plan: how many of each kind, and into how many
+/// folders, those that only hold the others included.
+fn organize_title(prompt: &Prompt) -> String {
+    let named = || prompt.diff.iter().filter(|delta| !delta.along);
+    let is_new = |place: &Place| matches!(place, Place::NewFolder { .. });
+    let new = prompt.places.iter().filter(|at| is_new(&at.place)).count() as i64;
+    let folders = named().filter(|delta| delta.holds.is_some()).count();
+    let items = named().count() - folders;
+    let folders_text = tr!("agent-link-organize-folders", count = folders as i64);
+    let items_text = tr!("agent-link-organize-items", count = items as i64);
+    let things = match (folders, items) {
+        (0, 0) => return tr!("agent-link-do-make-folders", count = new),
+        (0, _) => items_text,
+        (_, 0) => folders_text,
+        _ => tr!("agent-link-organize-both", folders = folders_text, items = items_text),
+    };
+    if new == 0 {
+        let into = prompt.places.iter().filter(|at| !at.arrives.is_empty()).count() as i64;
+        tr!("agent-link-do-organize-into", things = things, count = into)
+    } else if named().all(|delta| is_new(&delta.to)) {
+        tr!("agent-link-do-organize-into-new", things = things, count = new)
+    } else {
+        tr!("agent-link-do-organize-with-new", things = things, count = new)
+    }
+}
+
+/// The name of a folder to make, between quotes.
+fn quoted(name: &Shown) -> String {
+    match name {
+        Shown::Name(name) | Shown::FromAssistant { quoted: name, .. } => tr!("agent-link-quoted", text = name.clone()),
+        Shown::Label(_) | Shown::Number(_) | Shown::Day(_) => String::new(),
+    }
+}
+
+/// The day of a moment, as the inventory dates things: in UTC.
+fn day(time: i64) -> String {
+    let (year, month, day) = aurora_net::profile::civil_from_days(time.div_euclid(86_400));
+    crate::ui::land::day_month(Some(year), month as usize, i64::from(day))
+}
+
+/// The name of one of the user's own things, as it is now.
+fn own_name(id: Uuid, names: &dyn Fn(Uuid) -> String) -> String {
+    let name = aurora_mcp::one_line(&names(id), 80);
+    if name.trim().is_empty() { "?".to_owned() } else { name }
 }
 
 /// The names of all that would change, however many.
 fn all_of(ui: &mut egui::Ui, p: &Palette, ids: &[Uuid], names: &dyn Fn(Uuid) -> String) {
     crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("agent-link-all")
-        .max_height(140.0)
+        .max_height(LIST)
         .auto_shrink([false, true])
         .show_rows(ui, 16.0, ids.len(), |ui, rows| {
             for id in ids.get(rows).unwrap_or_default() {
-                let name = aurora_mcp::one_line(&names(*id), 80);
-                ui.add(egui::Label::new(RichText::new(name).size(12.0).color(p.ink)).truncate());
+                ui.add(egui::Label::new(RichText::new(own_name(*id, names)).size(12.0).color(p.ink)).truncate());
             }
         });
-}
-
-/// What else the change does, all of it, in sight without a click: the
-/// assistant did not name it, and the user must not miss it. The window
-/// scrolls when it is long.
-fn effects<'a>(ui: &mut egui::Ui, p: &Palette, list: impl Iterator<Item = &'a Consequence>, title: &str) {
-    let mut list = list.peekable();
-    if list.peek().is_none() {
-        return;
-    }
-    ui.add(egui::Label::new(RichText::new(title).strong().color(p.ink)).wrap());
-    for also in list {
-        ui.add(egui::Label::new(RichText::new(&also.name).size(12.0).color(p.ink)).wrap());
-    }
 }
 
 /// What a line of a request says, by the tools' own words.
 fn label_of(label: &'static str) -> &'static str {
     match label {
-        "operation" => tr!("agent-link-line-operation"),
         "angle" => tr!("agent-link-line-angle"),
-        "destination" => tr!("agent-link-line-destination"),
-        "new_folder" => tr!("agent-link-line-new-folder"),
-        "made_in" => tr!("agent-link-line-made-in"),
-        "with_contents" => tr!("agent-link-line-with-contents"),
         "left_already_there" => tr!("agent-link-line-left-there"),
         "left_protected" => tr!("agent-link-line-left-protected"),
         "left_unknown" => tr!("agent-link-line-left-unknown"),
@@ -495,13 +685,13 @@ fn label_of(label: &'static str) -> &'static str {
         "type" => tr!("agent-link-line-type"),
         "right" => tr!("agent-link-line-right"),
         "worn" => tr!("agent-link-line-worn"),
-        "newer_than_days" => tr!("agent-link-line-newer"),
-        "older_than_days" => tr!("agent-link-line-older"),
+        "acquired_after" => tr!("agent-link-line-acquired-since"),
+        "acquired_before" => tr!("agent-link-line-acquired-before"),
+        "search_found" => tr!("agent-link-line-search-found"),
         "links" => tr!("agent-link-line-links"),
         "trash" => tr!("agent-link-line-trash"),
         "library" => tr!("agent-link-line-library"),
         "folder" => tr!("agent-link-line-folder"),
-        "attach_to" => tr!("agent-link-line-attach-to"),
         "left_already_worn" => tr!("agent-link-line-left-worn"),
         "left_not_worn" => tr!("agent-link-line-left-not-worn"),
         // of a group of tools another part of the viewer added
@@ -517,14 +707,7 @@ fn value_of(value: &'static str) -> &'static str {
         "left" => tr!("agent-link-value-left"),
         "right" => tr!("agent-link-value-right"),
         "face" => tr!("agent-link-value-face"),
-        "move_items" => tr!("agent-link-value-move-items"),
-        "move_folders" => tr!("agent-link-value-move-folders"),
-        "create_folder" => tr!("agent-link-value-create-folder"),
-        "wear" => tr!("agent-link-value-wear"),
-        "wear_replacing" => tr!("agent-link-value-wear-replacing"),
-        "take_off" => tr!("agent-link-value-take-off"),
-        "undo" => tr!("agent-link-value-undo"),
-        "not_loaded" => tr!("agent-link-value-not-loaded"),
+        "temporary" => tr!("agent-link-value-temporary"),
         "yes" => tr!("common-yes"),
         "no" => tr!("common-no"),
         "included" | "include" => tr!("agent-link-value-included"),
@@ -579,41 +762,50 @@ fn changes(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, out: &mut Option<Act
     }
 }
 
-/// One line of a request. The assistant's words are quoted, in another
-/// colour, under a sentence that says whose they are.
+/// One line of a request.
 fn shown(ui: &mut egui::Ui, p: &Palette, line: &Line) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(label_of(line.label)).size(12.0).color(p.muted));
-        match &line.value {
-            Shown::Label(value) => {
-                ui.label(RichText::new(value_of(value)).color(p.ink));
-            }
-            Shown::Number(n) => {
-                ui.label(RichText::new(n.to_string()).color(p.ink));
-            }
-            Shown::Name(name) => {
-                ui.label(RichText::new(name).color(p.ink));
-            }
-            Shown::FromAssistant { quoted, characters } => {
-                ui.label(RichText::new(tr!("agent-link-chosen-by-assistant")).size(12.0).color(p.muted));
-                ui.label(
-                    RichText::new(tr!("agent-link-quoted", text = quoted.clone()))
-                        .italics()
-                        .color(p.amber),
-                );
-                if *characters > quoted.chars().count() {
-                    ui.label(
-                        RichText::new(tr!("agent-link-quoted-longer", count = *characters as i64))
-                            .size(12.0)
-                            .color(p.amber),
-                    );
-                }
-            }
-        }
+        value(ui, p, &line.value);
     });
 }
 
-fn activity(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, out: &mut Option<Action>) {
+/// A value of a request. The assistant's words are quoted, in another
+/// colour, after a sentence that says whose they are.
+fn value(ui: &mut egui::Ui, p: &Palette, value: &Shown) {
+    match value {
+        Shown::Label(value) => {
+            ui.label(RichText::new(value_of(value)).color(p.ink));
+        }
+        Shown::Number(n) => {
+            ui.label(RichText::new(n.to_string()).color(p.ink));
+        }
+        Shown::Day(time) => {
+            ui.label(RichText::new(day(*time)).color(p.ink));
+        }
+        Shown::Name(name) => {
+            ui.label(RichText::new(name).color(p.ink));
+        }
+        Shown::FromAssistant { quoted, characters } => {
+            ui.label(RichText::new(tr!("agent-link-chosen-by-assistant")).size(12.0).color(p.muted));
+            ui.label(
+                RichText::new(tr!("agent-link-quoted", text = quoted.clone()))
+                    .italics()
+                    .color(p.amber),
+            );
+            if *characters > quoted.chars().count() {
+                ui.label(
+                    RichText::new(tr!("agent-link-quoted-longer", count = *characters as i64))
+                        .size(12.0)
+                        .color(p.amber),
+                );
+            }
+        }
+    }
+}
+
+/// The top of its list is returned.
+fn activity(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, out: &mut Option<Action>) -> f32 {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(tr!("agent-link-activity")).strong().color(p.ink));
         if view.listening {
@@ -625,8 +817,10 @@ fn activity(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, out: &mut Option<Ac
             }
         }
     });
+    let top = ui.cursor().top();
     crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("agent-link-activity")
+        .min_scrolled_height(ACTIVITY)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             if view.activity.is_empty() {
@@ -650,6 +844,7 @@ fn activity(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, out: &mut Option<Ac
                 }
             }
         });
+    top
 }
 
 /// A picture as it was sent, small, and the angle it was taken from.
@@ -710,7 +905,7 @@ pub fn disclosure(ctx: &egui::Context, p: &Palette) -> Option<bool> {
             tr!("agent-link-disclosure-can-change"),
             tr!("agent-link-disclosure-pictures"),
             tr!("agent-link-disclosure-never"),
-            tr!("agent-link-disclosure-log"),
+            tr!("agent-link-disclosure-log-read"),
             tr!("agent-link-disclosure-scripted"),
         ] {
             widgets::dialog_text(ui, RichText::new(text).size(13.0).color(p.muted));
@@ -731,5 +926,6 @@ pub fn disclosure(ctx: &egui::Context, p: &Palette) -> Option<bool> {
     answer
 }
 
+mod diff;
 #[cfg(test)]
 mod tests;

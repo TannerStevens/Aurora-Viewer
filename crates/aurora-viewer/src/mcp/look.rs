@@ -164,6 +164,7 @@ most. The pictures come once, with the first job_status that finds the job done,
     flags: Flags::of(&[Flag::SendsImage]),
     requires: &[],
     accepts: &[],
+    each: None,
 };
 
 fn schema() -> Value {
