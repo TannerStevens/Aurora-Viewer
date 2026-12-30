@@ -18395,6 +18395,7 @@ agent-link-disclosure-pictures = アバターだけを写した画像を求め�
 agent-link-look = アバターを見る許可を求めています
 agent-link-look-count = { $count }枚の画像が送信されます
 agent-link-look-shows = 今のアバターだけを無地の背景で写します。ほかの人、場所、HUDは写りません。画像はアシスタントの提供会社に送られます。
+agent-link-look-rules = その会社のコンテンツ規則が適用されます。ヌードなど、一部の画像をアシスタントが断ることがあります。
 agent-link-line-angle = 見る方向：
 agent-link-value-front = 正面
 agent-link-value-back = 背面

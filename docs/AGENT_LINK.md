@@ -348,6 +348,11 @@ angles, and nothing is remembered for the next one. Declined, nothing is taken.
   no name, no window of the viewer.
 - **Worn HUDs are not in it**, nor particles, nor the seat of an avatar that
   sits. The assistant cannot check a HUD by looking.
+- **The assistant's own content rules apply to the pictures**: the request
+  says so, in the viewer's words. An assistant may decline to look at some
+  (nudity, for example), which is an ordinary outcome. The viewer never asks
+  the assistant for those rules and never changes a picture to get it past
+  them.
 - Each picture is 1024 × 1024, a JPEG of 600 KB at most.
 - The user's view, camera, pose, light and photo settings do not change, and
   the Photo window does not open. It works in mouselook too: the picture shows
