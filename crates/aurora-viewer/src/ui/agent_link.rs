@@ -240,6 +240,10 @@ pub struct AgentLinkUi {
     since: Option<Since>,
     /// When the user answered the last request.
     answered: Option<Instant>,
+    /// When the last request left the screen, answered or expired: what takes
+    /// its place under the pointer waits a moment too, so that a click meant
+    /// for Approve never lands on a switch.
+    left: Option<Instant>,
     /// How the diff of the request on screen is laid out.
     layout: Option<(JobId, diff::Layout)>,
     /// The height that what is under the diff of a request took at the last
@@ -277,7 +281,9 @@ impl AgentLinkUi {
     /// moment. Another request, or a window closed and opened, starts again.
     fn moment(&mut self, asked: Option<Asked>, now: Instant) -> Moment {
         let Some(asked) = asked else {
-            self.since = None;
+            if self.since.take().is_some() {
+                self.left = Some(now);
+            }
             return Moment::default();
         };
         let since = match self.since {
@@ -305,9 +311,15 @@ impl AgentLinkUi {
         self.answered = Some(now);
     }
 
+    /// A request has just left: nothing that took its place takes a click yet.
+    fn held(&self, now: Instant) -> bool {
+        self.left.is_some_and(|at| now.saturating_duration_since(at) < SETTLE)
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, view: &View<'_>, now: Instant) -> Option<Action> {
         if !*open {
             self.since = None;
+            self.left = None;
             self.layout = None;
             return None;
         }
@@ -325,6 +337,11 @@ impl AgentLinkUi {
             None => self.layout = None,
         }
         let settled = moment.settled;
+        let held = asked.is_none() && self.held(now);
+        if held {
+            // it wakes up by itself
+            ctx.request_repaint_after(SETTLE);
+        }
         let mut action = None;
         let layout = self.layout.as_ref().map(|(_, layout)| layout);
         let under = self.under.unwrap_or(UNDER_REQUEST);
@@ -346,10 +363,12 @@ impl AgentLinkUi {
                         diff_bottom = Some(request(ui, p, job, prompt, layout, under, view, moment, out));
                     }
                 }
-                (Some(session), None) => connected(ui, p, session, out),
+                (Some(session), None) => {
+                    ui.add_enabled_ui(!held, |ui| connected(ui, p, session, out));
+                }
                 (None, _) => nobody(ui, p, view.listening, out),
             }
-            changes(ui, p, view, out);
+            ui.add_enabled_ui(!held, |ui| changes(ui, p, view, out));
             widgets::divider(ui, p);
             list_top = activity(ui, p, view, out);
         });
