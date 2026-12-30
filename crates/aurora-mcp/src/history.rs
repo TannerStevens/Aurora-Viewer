@@ -1,21 +1,67 @@
 //! What the assistant's changes really did, as the log keeps it for the tool
 //! `activity_log` (`core/activity.rs`): one record for each change job that
-//! ended, with ids and facts, never a name. What a thing is called, and
-//! whether it may be told at all, is looked up when the log is read, under
-//! the rules of that moment.
+//! ended, with ids and facts, never a name but a tag's path (it has no id that
+//! lasts). What a thing is called, and whether it may be told at all, is looked
+//! up when the log is read, under the rules of that moment.
 //!
 //! The things are rows of the tool's own making (`Host::changes`), which only
 //! that tool reads again (`Host::describe`). The core knows one word of them,
-//! `did`, which it counts.
+//! `did`, which it counts, and how many things a row stands for: one, or all
+//! those that became the same ([`pack`]).
 
 use crate::job::{JobId, State};
 use crate::output::Output;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 /// How long the log is kept, and so how far back it can be read.
 pub const DAYS: u64 = 30;
-/// The rows kept of one change: far more than any tool changes at once.
+/// The rows kept of one change: far more than any tool makes at once.
 pub const MAX_THINGS: usize = 10_000;
+/// The characters of one id in a row that stands for many ([`pack`]).
+const ID: usize = 32;
+/// What a packed thing takes in memory, next to a row of its own: this many
+/// to one.
+const PACKED: usize = 16;
+
+/// One row for many things that became the same, such as the tens of thousands
+/// one request puts a tag on: `row` says it once, and their ids are one text,
+/// 32 characters each. A thousand take 32 kB, in memory and in the file.
+/// Reading the log gives a row for each again, with its `id`.
+pub fn pack(mut row: Value, ids: impl IntoIterator<Item = Uuid>) -> Value {
+    let ids: String = ids.into_iter().map(|id| id.simple().to_string()).collect();
+    row["ids"] = ids.into();
+    row
+}
+
+/// The things a row stands for.
+pub(crate) fn count(row: &Value) -> usize {
+    row.get("ids").and_then(Value::as_str).map_or(1, |ids| ids.len() / ID)
+}
+
+/// The things of `rows` from number `skip` on, `take` at most, a row for each.
+pub(crate) fn page(rows: &[Value], mut skip: usize, take: usize) -> Vec<Value> {
+    let mut page = Vec::new();
+    for row in rows {
+        let all = count(row);
+        for n in skip.min(all)..all {
+            if page.len() == take {
+                return page;
+            }
+            page.push(match row.get("ids").and_then(Value::as_str) {
+                None => row.clone(),
+                Some(ids) => {
+                    let mut one = json!({ "id": ids.get(n * ID..(n + 1) * ID).and_then(|id| Uuid::try_parse(id).ok()) });
+                    let told = row.as_object().into_iter().flatten().filter(|(name, _)| *name != "ids");
+                    told.for_each(|(name, value)| one[name] = value.clone());
+                    one
+                }
+            });
+        }
+        skip = skip.saturating_sub(all);
+    }
+    page
+}
 
 /// Who started a change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,7 +193,14 @@ impl Change {
     pub const EVENT: &'static str = "changed";
 
     pub(crate) fn things(&self) -> usize {
-        self.parts.iter().map(|part| part.things.len()).sum()
+        self.parts.iter().flat_map(|part| &part.things).map(count).sum()
+    }
+
+    /// What it takes in memory, in rows.
+    pub fn weight(&self) -> usize {
+        let rows = self.parts.iter().flat_map(|part| &part.things);
+        rows.map(|row| 1 + if row.get("ids").is_some() { count(row) / PACKED } else { 0 })
+            .sum()
     }
 
     /// The line of the log.
@@ -285,6 +338,33 @@ mod tests {
             bad[name] = value;
             assert_eq!(Change::from_json(&bad), None, "{name}");
         }
+    }
+
+    #[test]
+    fn a_packed_row_is_read_back_thing_by_thing() {
+        let id = |n: usize| Uuid::from_u128(n as u128);
+        let rows = [
+            pack(json!({ "did": "tagged", "tag": "demo" }), (0..1000).map(id)),
+            json!({ "did": "moved", "id": id(1000).to_string() }),
+            pack(json!({ "did": "tagged", "tag": "wishlist" }), (1001..1003).map(id)),
+        ];
+        assert_eq!(rows.iter().map(count).sum::<usize>(), 1003);
+        let some = page(&rows, 998, 4);
+        let told: Vec<_> = some.iter().map(|row| (row["id"].clone(), row["tag"].clone())).collect();
+        let expected = [
+            (998, json!("demo")),
+            (999, json!("demo")),
+            (1000, Value::Null),
+            (1001, json!("wishlist")),
+        ];
+        assert_eq!(told, expected.map(|(n, tag)| (json!(id(n)), tag)));
+        assert!(some.iter().all(|row| row.get("ids").is_none()));
+        assert_eq!(page(&rows, 0, 2000).len(), 1003);
+        assert!(page(&rows, 1003, 5).is_empty());
+        // a damaged one is a row the tool cannot read, never a wrong id
+        let bad = page(&[json!({ "did": "tagged", "ids": "é".repeat(16) })], 0, 5);
+        assert_eq!(bad.len(), 1);
+        assert_eq!(bad[0]["id"], Value::Null);
     }
 
     #[test]

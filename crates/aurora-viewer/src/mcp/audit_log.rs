@@ -323,7 +323,7 @@ impl Files {
                 let Some(change) = change.filter(|change| change.unix >= since) else {
                     continue;
                 };
-                things += change.parts.iter().map(|part| part.things.len()).sum::<usize>();
+                things += change.weight();
                 if things > MAX_THINGS_READ {
                     earlier.incomplete = true;
                     return earlier;

@@ -1,8 +1,10 @@
 //! The user's own tags on inventory items, hierarchical
 //! (`clothing.accessory.necklace`). Aurora's own feature: no reference viewer
-//! has one. They stay on this computer, in a file of the account, keyed by
+//! has one. They are kept on this computer, in a file of the account, keyed by
 //! inventory item id: nothing of them is written to the inventory or sent to
-//! anyone, and no asset id is kept.
+//! the grid or to other residents, and no asset id is kept. What reads them
+//! elsewhere is what the user lets: an export, or the AI assistant they
+//! connected (`mcp::tags`).
 //!
 //! Memory answers every query (`index`); the file (`store`) only makes the
 //! tags last. It is read off the frame thread, and nothing can be edited
@@ -120,7 +122,6 @@ impl StepId {
 
 /// What [`Tags::undo_step`] did: nothing at all but for `Undone`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub enum StepUndo {
     Undone,
     /// Steps were made since: they go first.
@@ -469,7 +470,6 @@ impl Tags {
     /// Takes back the step `id` alone, and only while it is the newest: the
     /// ones after it, which may be someone else's, are left as they are, and
     /// so is it, as its inverse expects the tags as it left them.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn undo_step(&mut self, id: StepId) -> StepUndo {
         if let Err(refused) = self.editable() {
             return StepUndo::Refused(refused);
@@ -489,9 +489,15 @@ impl Tags {
     }
 
     /// The step can still be undone, once those made since are.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn has_step(&self, id: StepId) -> bool {
         self.undo.iter().any(|step| step.id == id)
+    }
+
+    /// The steps made since `id`, which go before it; none when that one can
+    /// no longer be undone.
+    pub fn steps_since(&self, id: StepId) -> Option<impl Iterator<Item = StepId>> {
+        let at = self.undo.iter().position(|step| step.id == id)?;
+        Some(self.undo.iter().skip(at + 1).map(|step| step.id))
     }
 
     pub fn can_undo(&self) -> bool {

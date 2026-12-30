@@ -16552,7 +16552,7 @@ inventory-folder-color-private = Only you see these colors.
 inventory-folder-color-many = { $count } folders
 inventory-folder-color-none = Select a folder to color it.
 inventory-tags = Tags
-inventory-tags-enable-help = Add “Tags…” to an item’s menu, to sort and find your items by tags of your own, and show an item’s tags in its details. The tags stay on this computer unless you export them: nobody else sees them.
+inventory-tags-enable-about = Add “Tags…” to an item’s menu, to sort and find your items by tags of your own, and show an item’s tags in its details. The tags stay on this computer unless you export them, or connect an AI assistant that reads them: no other resident sees them.
 inventory-tags-copy = Copies keep the tags of their original
 inventory-tags-copy-help = When you copy and paste items in the inventory, the copies get the same tags.
 inventory-tags-menu = Tags…
@@ -16620,7 +16620,7 @@ inventory-tags-lost-forget-all-confirm = { $count ->
    *[other] Forget the tags of these { $count } items?
 }
 inventory-tags-untagged = Untagged
-inventory-tags-private-export = Tags stay on this computer unless you export them. Nobody else sees them.
+inventory-tags-private-assistant = Tags stay on this computer unless you export them, or connect an AI assistant that reads them. No other resident sees them.
 inventory-tags-export = Export…
 inventory-tags-import = Import…
 inventory-tags-file-type = Aurora inventory tags
@@ -18580,12 +18580,12 @@ import-li-levels-head = Where the download weight comes from
 # Agent Link: the user's own AI assistant
 agent-link-title = AI assistant
 agent-link-enable = Let my AI assistant connect
-agent-link-enable-reach = Your own AI assistant on this computer can ask to search, read and tidy your inventory, to change what you wear, and to see pictures of your avatar. You accept each connection in the viewer, each picture, and each change unless you choose otherwise. Off, nothing can connect.
+agent-link-enable-does = Your own AI assistant on this computer can ask to search, read, tag and tidy your inventory, to change what you wear, and to see pictures of your avatar. You accept each connection in the viewer, each picture, and each change unless you choose otherwise. Off, nothing can connect.
 agent-link-asks = An AI assistant asks to connect
 agent-link-asks-hint = Answer in the AI assistant window.
 agent-link-calls-itself = It calls itself “{ $client }”.
 agent-link-claim = Any program on this computer can give itself this name. Allow it only if you have just started your assistant.
-agent-link-accept-means = Allowed, it can read your inventory until it disconnects. What it reads goes to the company behind the assistant. It asks you before it changes anything, and before it sees your avatar.
+agent-link-accept-grants = Allowed, it can read your inventory and your tags until it disconnects. What it reads goes to the company behind the assistant. It asks you before it changes anything, and before it sees your avatar.
 agent-link-allow = Allow
 agent-link-refuse = Refuse
 agent-link-connected = An AI assistant is connected
@@ -18636,14 +18636,14 @@ agent-link-log-stopped = You disconnected it
 agent-link-log-turned-away = You refused the connection
 agent-link-log-off = The link was closed
 agent-link-disclosure-title = Before you connect an AI assistant
-agent-link-disclosure-what = Your own AI assistant, a program on this computer, can ask the viewer to search your inventory and describe your items: names, descriptions, folders, dates, rights. You accept each connection, and you can end it at any time.
+agent-link-disclosure-reads = Your own AI assistant, a program on this computer, can ask the viewer to search your inventory and describe your items: names, descriptions, folders, dates, rights, and your own tags. You accept each connection, and you can end it at any time.
 agent-link-disclosure-provider = What it reads leaves this computer: it goes to the company behind the assistant you chose, under that company’s terms, not Aurora’s.
 agent-link-disclosure-never = It cannot chat, send messages, move your avatar, spend money, delete anything, or touch the world around you. It never reads your chats or your friends list. Calling cards and landmarks stay out unless you turn them on for a connection.
 agent-link-disclosure-log-read = Everything it asks, everything sent to it and what its changes did is kept in a log on this computer for 30 days. You can read it and delete it. An assistant you allow can read back what the changes did, those of earlier connections too, to put things back.
 agent-link-disclosure-scripted = An account run mainly by a program must be registered with Second Life as a scripted agent. This link is for an assistant that you direct yourself.
 agent-link-turn-on = Turn on
 agent-link-small-changes = Small inventory changes without asking
-agent-link-small-changes-scope = It can move your things without a request, up to { $cap } since you last approved a change, and only while you are at the computer. More than that, a new folder, or a change of outfit always asks.
+agent-link-small-changes-reach = It can move your things, and put your existing tags on them or take them off, without a request, up to { $cap } since you last approved a change, and only while you are at the computer. More than that, a new folder, a new tag, or a change of outfit always asks.
 agent-link-small-changes-left = { $count ->
     [one] { $count } more thing can change before it asks
    *[other] { $count } more things can change before it asks
@@ -18673,13 +18673,43 @@ agent-link-value-only = Only these
 agent-link-changing = Making the change: { $done } of { $total }
 agent-link-running-waits = Waiting: { $done } of { $total } done
 agent-link-undo = Undo its changes
+agent-link-do-tag = { $count ->
+    [one] Tag { $shown } item
+   *[other] Tag { $shown } items
+    }
+agent-link-do-untag = { $count ->
+    [one] Remove a tag from { $shown } item
+   *[other] Remove a tag from { $shown } items
+    }
+agent-link-do-untag-several = { $count ->
+    [one] Remove { $tags } tags from { $shown } item
+   *[other] Remove { $tags } tags from { $shown } items
+    }
+agent-link-do-make-tags = { $count ->
+    [one] Make { $shown } tag
+   *[other] Make { $shown } tags
+    }
+agent-link-tags-given = { $count ->
+    [one] Out of { $shown } it named.
+   *[other] Out of { $shown } it named; the others stay as they are.
+    }
+agent-link-tags-in-folders = { $count ->
+    [one] In { $shown } folder
+   *[other] In { $shown } folders
+    }
+agent-link-line-left-tagged = Left out, tagged already:
+agent-link-line-left-not-tagged = Left out, without the tag:
+agent-link-line-left-not-taggable = Left out, in the Trash or a folder:
+agent-link-line-tag = With the tag:
+agent-link-line-tagged = Tagged:
+agent-link-undo-superseded = Its last change to your tags can no longer be undone here, because your tags changed since. The Undo of the Tags window goes back step by step.
 agent-link-undo-scope = { $count ->
     [one] Puts back { $count } thing, if you have not changed it since.
    *[other] Puts back up to { $count } things: those you have not changed since.
     }
 agent-link-log-unasked = Changed without asking: { $tool }, { $count }
 agent-link-log-put-back-except = A change was put back, except { $count } left as they are
-agent-link-disclosure-can-change = It can also move your inventory items and folders, make folders, and put on or take off your clothes and attachments, which others see. You approve each change in the viewer, unless you let small inventory ones run for a connection: a change of outfit always asks. You can undo what it did.
+agent-link-disclosure-changes = It can also move your inventory items and folders, make folders, tag your items, and put on or take off your clothes and attachments, which others see. You approve each change in the viewer, unless you let small inventory ones run for a connection: a change of outfit always asks. You can undo what it did.
 agent-link-line-left-worn = Left out, worn already:
 agent-link-line-left-not-worn = Left out, not worn:
 agent-link-disclosure-pictures = It can ask for pictures of your avatar, alone: nobody else and nothing of the place is in them. You are asked every time, for one picture or several angles at once, and the activity shows each picture sent.

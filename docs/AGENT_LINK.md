@@ -6,7 +6,8 @@ propose, later, a narrow set of actions: tidy the inventory, look at the land
 where the user may build, build inside an area the user drew.
 
 **What exists today reads the user's own inventory, moves things in it, makes
-folders, puts on or takes off what the user's avatar wears, and can be shown
+folders, puts the user's own tags on it, puts on or takes off what the user's
+avatar wears, and can be shown
 pictures of that avatar, alone.** The outfit is the only thing it can change
 that others see. Each change of it is asked, and so is each look.
 It is off until the user turns it on (Preferences › Privacy › AI assistant).
@@ -17,6 +18,7 @@ It is off until the user turns it on (Preferences › Privacy › AI assistant).
 | `viewer_status`, `inventory_search`, `inventory_items`, `inventory_folder` | there |
 | `inventory_move`, `inventory_organize`, `inventory_create_folder`, with their approval; `undo_last_batch` and the user's Undo | there |
 | `activity_log`: what the assistant's own changes did, to put things back | there |
+| `tags_list`, `tags_create`, `tags_assign`, `tags_unassign`, and searches by tag, while the user has inventory tags on | there |
 | `outfit_current`, `attach_points` | there |
 | `outfit_wear`, `outfit_take_off`, asked every time, with the same Undo | there |
 | `look_at_me`: pictures of the user's own avatar, alone, asked every time | there |
@@ -248,6 +250,54 @@ once the server took the last. The user's own change goes first. The server
 says nothing of each thing moved: after each group the viewer looks at the
 inventory, and reports what is there. An error stops the work where it is.
 
+### Tags
+
+The user's tags (Tags in the inventory window) are Aurora's own: a private
+hierarchy (`object.prim` is under `object`), in a file on this PC. The tools
+change that file and nothing else. Nothing of a tag is ever sent to the grid,
+written in an item, or shown to another resident.
+
+An assistant the user connected can read them: their paths, how many items have
+each, and which items. It is told so before the first use, and what it reads
+goes to its provider like the rest. The texts of the tags feature say it too.
+
+- `tags_list`: the tags by path, each with the number of items that have it or
+  one under it, and with that very one. 200 at a time, 1,000 at most, from
+  `offset`; `under` for one branch. The counts are those `inventory_search`
+  finds: the user's own inventory, without the Trash. A tag that is only on
+  calling cards or landmarks is left out, and counted, unless the user shares
+  them;
+- `inventory_search` takes `tag` (that tag and what is under it, or a pattern
+  with `*` and `?` on the whole path) and `tagged` (yes or no). Its rows, and
+  those of `inventory_items` and `inventory_folder`, give each item's `tags`;
+- `tags_create` makes tags, those above them included, 100 a call;
+- `tags_assign` and `tags_unassign` take `changes`, each with its `tags` and
+  its things (`ids`, or the `set` of a search). Thousands of items in one
+  call is the normal case: 50,000 items at most, and 100,000 tags on them in
+  all. Assigning a tag that does not exist makes it. Unassigning takes off the
+  very tag named, not those under it.
+
+What can have a tag is the tags' own rule: any item, the Library's included,
+not a folder nor what is in the Trash. A link stands for the item it points at.
+What cannot have the tag, or has it already, is left out and counted. All of
+it is judged again when the user approves; if a tag the request showed as new
+was made since, or one it used is gone, nothing changes and the assistant has
+to ask again.
+
+A new tag's name shows whole in the request. It may not hold a letter that
+draws nothing, nor more than three accents on one letter.
+
+**One call is one step of the tags' own undo** (the Tags window), and the link's
+Undo takes back that very step. It can only while no other change of the tags
+came after: the user's would be lost with it. The AI assistant window then says
+that it cannot be undone there any more, and the changes of the other tools can
+still be. `activity_log` says which thing got or lost which tag, so that the
+assistant can put them back with another request. Beyond the tags' 32 steps, the
+change is no longer proposed for undoing.
+
+With inventory tags turned off (Preferences › Inventory), these tools and the
+search by tag refuse and say so. While the tags load they ask to try again.
+
 ### What can change in the outfit
 
 `outfit_wear` puts on clothing, body parts and objects; `outfit_take_off` takes
@@ -335,12 +385,12 @@ their requests.
   came from and the one it went to; one put on or taken off, its place before
   and after, and whether it came along `as_a_consequence`. What was sent and
   never seen done says `sent_not_seen`; what was not touched, `left`.
-- `kind` (`inventory`, `outfit`, and those of tools added later), `minutes` (60
+- `kind` (`inventory`, `tags`, `outfit`, and those of tools added later), `minutes` (60
   if not given, 43,200 at most: the 30 days of the log), `job` for one change.
   10 changes an answer, 50 at most, each with its first 10 things; with `job`,
   50 things, 200 at most. `next_offset` goes on.
-- **Told under the rules of now.** The log keeps ids and facts, no name: names
-  are looked up when it is read. A calling card or a landmark that was shared
+- **Told under the rules of now.** The log keeps ids and facts, no name but the
+  path of a tag, which has no id that lasts: names are looked up when it is read. A calling card or a landmark that was shared
   then is left out, and counted, while they are not shared now, even once it is
   gone. So are the changes of a group of tools that is not granted now. A thing
   no longer in the inventory is its id and `gone` (or `not_loaded`).
@@ -411,10 +461,10 @@ ones run.
 each opens with its own action and count, in the viewer's words: "Move 6 items
 to Hats", "Move 3 folders to a new folder “2023”", "Reorganize: 6 folders into
 3 new folders", "Make a new folder in Clothes", "Put on 2 items", "Take off 1
-item".
+item", "Tag 3,412 items", "Remove a tag from 40 items", "Make 12 tags".
 Then what changes, as a diff **by place**: first the places that lose things,
 then those that gain some. A place is a folder (with where it is), a folder to
-make, marked "new", an attachment point, or a type of clothing. Under it, each
+make, marked "new", an attachment point, a type of clothing, or a tag. Under it, each
 thing that leaves has a red minus and each one that arrives a green plus. What
 the call did not name says so ("comes off too", "moves too").
 
@@ -435,6 +485,11 @@ the call did not name says so ("comes off too", "moves too").
   folder inside"), and the line under the title adds them up: moving 6 folders
   is moving the 60 things in them. When some of it is not loaded, it says so
   instead of a number that would be too small.
+- **A tag** is drawn as everywhere in the viewer, with how many things get it or
+  lose it. What of it is new is marked "new" and quoted. Things that get a tag
+  stay where they are: one line says where ("In 1,140 folders") and opens on
+  them. Several tags are several places, and an item that gets two counts once
+  in the title.
 - The conditions of the search the things came from are under the diff, in the
   user's terms: an age in days is the day it goes back to ("Acquired before: 20
   Jul 2012"). When a plan uses several searches, each says how many things it
@@ -454,14 +509,16 @@ the call did not name says so ("comes off too", "moves too").
   yet, so there is no button for it.
 
 **Small changes.** "Small inventory changes without asking" is off at each
-connection. On, a move runs without a request while all of this holds:
+connection. On, a move, or a change of which items have tags that exist, runs
+without a request while all of this holds:
 
 - somebody used the computer in the last 10 minutes;
 - 25 things at most were changed since the user last approved a change, this
-  one included. A folder counts with all it holds. Past it, the next change
+  one included. A folder counts with all it holds, and each tag on each item
+  counts for one. Past it, the next change
   asks, whatever is turned on, and approving starts the count again. Turning
   the choice off and on, or connecting again, does not;
-- it makes no folder and shows no word of the assistant's: those always ask;
+- it makes no folder and no tag, and shows no word of the assistant's: those always ask;
 - it changes nothing that the avatar wears.
 
 The count runs over all the changes, not for each one, because an assistant
@@ -512,6 +569,7 @@ These numbers are ours. They do not come from a rule of Linden Lab.
 | Actions others see | one at a time, 2 a second, 1,500 a day |
 | Inventory changes | 1,000 things a plan and 100 new folders, 50 things or one folder a second; no limit a day |
 | Inventory changes without asking | 25 things since the user's last approval |
+| Tags | 50,000 items and 100,000 tags on them a call, 100 new tags; no limit a day |
 | Changes of outfit | 20 things a call; each call is one of the actions others see |
 | Pictures of the avatar | one request every 10 seconds, five pictures each |
 | Parcels looked up | one a call at a time, 8 a second, 2,000 a day |
@@ -537,7 +595,8 @@ window sums it up, opens its folder and deletes it. Deleting it does not give
 back what was used of the day's limits.
 
 Each change that ended also has a line of its own (`"event":"changed"`): what
-became of each thing, by ids, without names, 10,000 things at most. It is the
+became of each thing, by ids, without names (but the path of a tag), 10,000 rows
+at most. One row holds all the things that got the same tag, 100,000 in a call. It is the
 only part that is read back, and only by `activity_log` (above). A log written
 by an older version has no such line: its changes are not told. A change that
 was running when the viewer crashed has none either.
@@ -556,9 +615,15 @@ no tool by name and do not change. A tool that changes something also gives
 what the user is asked (`prepare`: a word for its `action`, and a `diff`, each
 thing with the place it is in and the one it goes to), the work (`apply`, `step`), the way back
 (`undoable`, `undo`), and what it did for the log: `changes` gives a row for
-each thing (ids and facts, no name, and a word `did`), `describe` tells such
+each thing (ids and facts, no name, and a word `did`; or one for many things
+that became the same, `history::pack`), `describe` tells such
 rows again under the rules of the moment, and `kind` names them for
 `activity_log`.
+
+A tool whose changes stay on this PC has the flag `ChangesLocal` alone; it can
+let small ones run unasked with `small_changes`. When the user can change the
+same data in between, `undoable` says `superseded`: the change waits aside, and
+never keeps the others from being undone.
 
 A tool that acts on things of the inventory says which kinds (`accepts`), and
 the core reads `ids`, `kind` and `set` for it. When the call does not do the
@@ -570,7 +635,8 @@ The `diff` (`aurora_mcp::diff`) says before what the rows of the log say
 after: the thing, from where, to where, and whether it came along. A tool
 makes both from the same facts. Its action gets a sentence in
 `ui/agent_link.rs` (`title`); without one the request says how many things
-will change. A place of another kind (a tag, by its path) is one more entry of
+will change. `sources` gives the folders of things that stay where they are. A
+place of another kind is one more entry of
 `Place`, with its name in `mcp::place_name` and its icon in
 `ui/agent_link/diff.rs`. The text drawing is then there. A drawing in place is
 one more entry of `InPlace`: the compiler shows where its button goes.

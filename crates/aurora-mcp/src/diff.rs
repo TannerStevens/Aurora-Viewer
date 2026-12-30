@@ -9,15 +9,17 @@
 //!
 //! No value here is a word of the assistant's. What the user owns is an id:
 //! its name is looked up when it is drawn. The names that exist nowhere yet
-//! are [`Shown`], which `approval` marks when they come from the arguments.
+//! are [`Shown`], which `approval` marks when they come from the arguments. A
+//! tag is its path, which says itself what of it is new ([`TagPlace`]).
 
 use crate::approval::Shown;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Where a thing is, before or after a change. A tool with places of another
-/// kind (a tag, by its path) adds one here, then its name and its icon where
-/// the viewer draws them: nothing else knows them apart.
+/// kind adds one here, then its name and its icon where the viewer draws
+/// them: nothing else knows them apart.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Place {
     /// Not made yet, or gone; or, for something to wear, not worn: it lies in
@@ -32,9 +34,58 @@ pub enum Place {
         within: Box<Place>,
     },
     Worn(Worn),
+    /// One of the user's own tags: a thing can be under several.
+    Tag(TagPlace),
+}
+
+/// A tag, by its whole path (`object.prim`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TagPlace {
+    path: Arc<str>,
+    /// How much of it is there already, in bytes: the user's own text. The
+    /// rest is made by the change, in the words of the assistant.
+    known: usize,
+}
+
+impl TagPlace {
+    /// `known`: the tag above it that is there already, or itself; "" for
+    /// none.
+    pub fn new(path: impl Into<Arc<str>>, known: &str) -> TagPlace {
+        let path = path.into();
+        let above = path
+            .strip_prefix(known)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+        let known = if above { known.len() } else { 0 };
+        TagPlace { path, known }
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// What is there already, then what the change makes, its first dot left
+    /// out: one of them may be empty.
+    pub fn parts(&self) -> (&str, &str) {
+        let (known, new) = self.path.split_at(self.known);
+        (known, new.trim_start_matches('.'))
+    }
+
+    /// The change makes it.
+    pub fn is_new(&self) -> bool {
+        self.known < self.path.len()
+    }
 }
 
 impl Place {
+    /// The change makes it.
+    pub fn is_new(&self) -> bool {
+        match self {
+            Place::NewFolder { .. } => true,
+            Place::Tag(tag) => tag.is_new(),
+            Place::Nowhere | Place::Folder(_) | Place::Worn(_) => false,
+        }
+    }
+
     /// See [`Delta::each_text`].
     pub(crate) fn each_text(&mut self, change: &mut dyn FnMut(&mut Shown)) {
         match self {
@@ -42,7 +93,8 @@ impl Place {
                 change(name);
                 within.each_text(change);
             }
-            Place::Nowhere | Place::Folder(_) | Place::Worn(_) => {}
+            // (a tag says itself what of it is the assistant's)
+            Place::Nowhere | Place::Folder(_) | Place::Worn(_) | Place::Tag(_) => {}
         }
     }
 
@@ -153,8 +205,28 @@ impl At {
 
     /// It only loses things: neither does it gain one, nor is it made.
     pub fn only_loses(&self) -> bool {
-        self.arrives.is_empty() && !matches!(self.place, Place::NewFolder { .. })
+        self.arrives.is_empty() && !self.place.is_new()
     }
+}
+
+/// A folder some of the things are in, for a change that does not take them
+/// from there: what gets a tag stays where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub folder: Uuid,
+    /// The numbers of the [`Delta`]s, one for each thing.
+    pub things: Vec<usize>,
+}
+
+/// How many things `diff` is about, what comes along left out: one that gets
+/// several tags is one.
+pub(crate) fn named(diff: &[Delta]) -> usize {
+    let mut seen = HashSet::new();
+    let once = |delta: &&Delta| match (&delta.thing, &delta.from, &delta.to) {
+        (Thing::Own(id), Place::Tag(_), _) | (Thing::Own(id), _, Place::Tag(_)) => seen.insert(*id),
+        _ => true,
+    };
+    diff.iter().filter(|delta| !delta.along).filter(once).count()
 }
 
 /// `diff` by place: those that only lose things, then the folders made
@@ -263,5 +335,31 @@ mod tests {
         ];
         assert_eq!(told, expected);
         assert_eq!([&folder(9), &backlog, &newer].map(Place::depth), [0, 0, 1]);
+    }
+
+    #[test]
+    fn a_tag_tells_what_of_it_is_new_and_a_thing_with_two_is_one() {
+        let tag = |path: &str, known: &str| Place::Tag(TagPlace::new(path, known));
+        let parts = |path: &str, known: &str| {
+            let tag = TagPlace::new(path, known);
+            (tag.parts().0.to_owned(), tag.parts().1.to_owned(), tag.is_new())
+        };
+        assert_eq!(parts("object.prim", "object.prim"), ("object.prim".into(), "".into(), false));
+        assert_eq!(parts("object.prim", "object"), ("object".into(), "prim".into(), true));
+        assert_eq!(parts("object.prim", ""), ("".into(), "object.prim".into(), true));
+        for known in ["c", "a.b.c", "a"] {
+            assert_eq!(parts("ab.b", known), ("".into(), "ab.b".into(), true), "{known} is not above it");
+        }
+        let (old, new) = (tag("demo", "demo"), tag("object.prim", "object"));
+        let diff = [
+            Delta::own(id(1), Place::Nowhere, old.clone()),
+            Delta::own(id(1), Place::Nowhere, new.clone()),
+            Delta::own(id(2), Place::Nowhere, new.clone()),
+        ];
+        assert_eq!(named(&diff), 2);
+        let places = by_place(&diff, std::slice::from_ref(&new));
+        assert_eq!((&places[0].place, places[0].arrives.len()), (&new, 2));
+        assert_eq!((&places[1].place, places[1].arrives.len()), (&old, 1));
+        assert!(!by_place(&[], &[new])[0].only_loses(), "made, although nothing goes in");
     }
 }

@@ -15,6 +15,7 @@ use super::{Context, Provider};
 use crate::ui::inventory::smart::{self, Field, Group, Matcher, Node, Op, Rule, SmartQuery, Subject, Texts};
 use crate::ui::inventory::view::Age;
 use crate::world::inventory::actions::{self, COPY, MODIFY, TRANSFER};
+use crate::world::inventory::tags::{self, TagPath};
 use crate::world::inventory::{FetchState, Inventory};
 use aurora_mcp::approval::Proposal;
 use aurora_mcp::core::Answered;
@@ -93,24 +94,27 @@ const TOOLS: &[ToolSpec] = &[
         name: "inventory_search",
         description: "Search the user's own inventory. Gives the first rows, the total, and `set`: a handle to \
 everything found, to give to another tool. Every condition given must hold. Items in the Trash and the Library are \
-left out unless asked for. `incomplete` means some folders are not loaded yet.",
+left out unless asked for. A row has the item's `tags`, the user's own, when it has some. `incomplete` means some folders \
+are not loaded yet.",
         schema: search_schema,
         scope: Scope::INVENTORY,
         flags: Flags::NONE,
         requires: &[],
         accepts: &[],
         each: None,
+        small_changes: false,
     },
     ToolSpec {
         name: "inventory_items",
         description: "Details of inventory items, by `ids` or by the `set` of a search: description, folders, date, \
-rights of the user, owner, asset. Use `offset` to read further.",
+rights of the user, owner, asset, tags. Use `offset` to read further.",
         schema: items_schema,
         scope: Scope::INVENTORY,
         flags: Flags::NONE,
         requires: &[],
         accepts: &[EntityKind::Item],
         each: None,
+        small_changes: false,
     },
     ToolSpec {
         name: "inventory_folder",
@@ -122,6 +126,7 @@ user's inventory.",
         requires: &[],
         accepts: &[],
         each: None,
+        small_changes: false,
     },
 ];
 
@@ -138,6 +143,8 @@ fn search_schema() -> Value {
         "links": { "type": "string", "enum": names(&LINKS), "description": "Inventory links. Default: exclude." },
         "newer_than_days": { "type": "integer", "minimum": 1, "maximum": 36500 },
         "older_than_days": { "type": "integer", "minimum": 1, "maximum": 36500 },
+        "tag": { "type": "string", "maxLength": MAX_TEXT, "description": "With this tag of the user's, or one under it: object.prim. With * or ?, a pattern the whole path must match." },
+        "tagged": { "type": "boolean", "description": "With any tag, or without one." },
         "folder": { "type": "string", "format": "uuid", "description": "Only in this folder and those it holds." },
         "trash": { "type": "boolean", "description": "Look in the Trash too. Default: false." },
         "library": { "type": "boolean", "description": "Look in the Library too. Default: false." },
@@ -186,7 +193,7 @@ impl Provider for InventoryProvider {
     fn cancel(&mut self, _cx: &mut Context<'_>, job: JobId) {
         self.edits.cancel(job);
     }
-    fn undoable(&mut self, job: JobId) -> Option<Undoable> {
+    fn undoable(&mut self, _cx: &Context<'_>, job: JobId) -> Option<Undoable> {
         self.edits.undoable(job)
     }
     fn undo(&mut self, _cx: &mut Context<'_>, job: JobId, target: JobId) -> Applied {
@@ -215,6 +222,7 @@ impl Provider for InventoryProvider {
             inv: &world.inventory,
             worn: &worn,
             friends_and_places: call.friends_and_places(),
+            tags_on: cx.tags_on,
         };
         let time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -376,6 +384,26 @@ impl Search {
                 note(field, ConditionValue::Day(acquired(time, days)));
             }
         }
+        match args.get("tag") {
+            None | Some(Value::Null) => {}
+            Some(value) => {
+                let tag = value.as_str().filter(|tag| tag.chars().count() <= MAX_TEXT).map_or("", str::trim);
+                let op = match TagPath::parse(tag) {
+                    Ok(_) => Op::Is,
+                    Err(_) if tag.contains(['*', '?']) => Op::Pattern,
+                    Err(_) => return bad("`tag` is not the path of a tag, nor a pattern of one."),
+                };
+                nodes.push(Node::Rule(Rule::text(Field::Tag, op, tag)));
+                note("tag", ConditionValue::Words(tag.to_owned()));
+            }
+        }
+        if let Some(tagged) = flag(args, "tagged")? {
+            nodes.push(Node::Rule(Rule {
+                not: !tagged,
+                ..Rule::of(Field::Tagged)
+            }));
+            note("tagged", ConditionValue::Label(if tagged { "yes" } else { "no" }));
+        }
         let (links_name, links) = word(args, "links", &LINKS)?.unwrap_or(LINKS[0]);
         if links != Links::Exclude {
             note("links", ConditionValue::Label(links_name));
@@ -412,6 +440,8 @@ struct Look<'a> {
     worn: &'a HashSet<Uuid>,
     /// Calling cards and landmarks may be in the answer.
     friends_and_places: bool,
+    /// The user has inventory tags turned on.
+    tags_on: bool,
 }
 
 /// What the item is, or its original when it is a link.
@@ -421,7 +451,7 @@ fn original<'a>(inv: &'a Inventory, it: &'a InvItem) -> &'a InvItem {
 
 /// Who the user's friends are and where they go: a calling card or a
 /// landmark, or a link to one, broken or not.
-fn personal(inv: &Inventory, it: &InvItem) -> bool {
+pub(super) fn personal(inv: &Inventory, it: &InvItem) -> bool {
     let personal = |it: &InvItem| matches!(it.inv_type, 2 | 3) || matches!(it.asset_type, 2 | 3);
     personal(it) || personal(original(inv, it))
 }
@@ -497,7 +527,14 @@ impl<'a> Look<'a> {
 
     fn search(&self, search: &Search, time: i64) -> Read<Answered> {
         let (scope, incomplete) = self.scope(search)?;
-        // no rule on creators, nor on the last logout; none on tags yet either
+        let by_tag = search.query.uses_tags();
+        if by_tag && !self.tags_on {
+            return Err(Refusal::Tool("The user has turned off inventory tags in the viewer's Preferences."));
+        }
+        if by_tag && !self.inv.tags.ready() {
+            return Err(Refusal::Tool("The tags are not loaded yet: try again in a moment."));
+        }
+        // no rule on creators, nor on the last logout
         let matcher = Matcher::new(&search.query, &HashMap::new(), 0, time, &self.inv.tags);
         let folder_names: HashMap<Uuid, String> = if search.query.uses(Field::Folder) {
             let named = |id: &Uuid| self.inv.folders.get(id).map(|f| (*id, f.info.name.to_lowercase()));
@@ -522,7 +559,11 @@ impl<'a> Look<'a> {
                     desc: &desc,
                     parent_name: folder_names.get(&it.parent).map_or("", String::as_str),
                 };
-                matcher.matches(&Subject::item(self.inv, it, texts, self.worn, it.created_at))
+                let mut subject = Subject::item(self.inv, it, texts, self.worn, it.created_at);
+                if by_tag {
+                    subject.tag_subject = tags::subject(self.inv, it.id);
+                }
+                matcher.matches(&subject)
             })
             .collect();
         let all = found.len();
@@ -542,6 +583,13 @@ impl<'a> Look<'a> {
             ),
         ];
         note_left_out(&mut output, left_out);
+        if self.tags_on && !self.inv.tags.ready() {
+            output.push(("tags_not_loaded", Output::Bool(true)));
+        }
+        let unknown = |node: &Node| matches!(node, Node::Rule(rule) if smart::tag_unknown(rule, &self.inv.tags));
+        if search.query.root.nodes.iter().any(unknown) {
+            output.push(("no_such_tag", Output::Bool(true)));
+        }
         let mut conditions = search.conditions.clone();
         if let Some(folder) = search.folder.and_then(|id| self.inv.folders.get(&id)) {
             conditions.push(Condition {
@@ -592,6 +640,13 @@ impl<'a> Look<'a> {
         }
         if subject.linked {
             row.push(("link", Output::Bool(true)));
+        }
+        if self.tags_on
+            && let Some(tags) = tags::subject(self.inv, it.id).map(|id| self.inv.tags.of(id))
+            && !tags.is_empty()
+        {
+            let path = |tag: &tags::TagId| Output::yours(self.inv.tags.path(*tag).as_str());
+            row.push(("tags", Output::List(tags.iter().map(path).collect())));
         }
         Output::Map(row)
     }
@@ -742,7 +797,7 @@ fn note_left_out(output: &mut Vec<(&'static str, Output)>, count: usize) {
     }
 }
 
-fn note_next(output: &mut Vec<(&'static str, Output)>, next: usize, total: usize) {
+pub(super) fn note_next(output: &mut Vec<(&'static str, Output)>, next: usize, total: usize) {
     if next < total {
         output.push(("next_offset", Output::Int(next as i64)));
     }

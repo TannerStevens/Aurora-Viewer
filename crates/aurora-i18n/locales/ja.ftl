@@ -16317,7 +16317,7 @@ inventory-folder-color-private = この色はあなたにだけ表示されま�
 inventory-folder-color-many = { $count }個のフォルダ
 inventory-folder-color-none = 色を付けるフォルダを選択してください。
 inventory-tags = タグ
-inventory-tags-enable-help = アイテムのメニューに「タグ…」を追加し、自分のタグでアイテムを整理・検索できるようにします。アイテムのタグは詳細にも表示されます。タグは、エクスポートしない限りこのコンピュータにだけ保存され、ほかの人には表示されません。
+inventory-tags-enable-about = アイテムのメニューに「タグ…」を追加し、自分のタグでアイテムを整理・検索できるようにします。アイテムのタグは詳細にも表示されます。タグは、エクスポートするか、タグを読むAIアシスタントを接続しない限り、このコンピュータにだけ保存され、ほかの住人には表示されません。
 inventory-tags-copy = コピーに元のアイテムのタグを付ける
 inventory-tags-copy-help = インベントリでアイテムをコピーして貼り付けると、コピーにも同じタグが付きます。
 inventory-tags-menu = タグ…
@@ -16384,7 +16384,7 @@ inventory-tags-lost-forget-all-confirm = { $count ->
    *[other] { $count }個のアイテムのタグを忘れますか？
 }
 inventory-tags-untagged = タグなしのアイテム
-inventory-tags-private-export = タグは、エクスポートしない限りこのコンピュータにだけ保存されます。ほかの人には表示されません。
+inventory-tags-private-assistant = タグは、エクスポートするか、タグを読むAIアシスタントを接続しない限り、このコンピュータにだけ保存されます。ほかの住人には表示されません。
 inventory-tags-export = エクスポート…
 inventory-tags-import = インポート…
 inventory-tags-file-type = Auroraのインベントリタグ
@@ -18274,12 +18274,12 @@ import-li-levels-head = ダウンロードの重さの内訳
 # Agent Link: the user's own AI assistant
 agent-link-title = AIアシスタント
 agent-link-enable = AIアシスタントの接続を許可
-agent-link-enable-reach = このコンピューターのご自身のAIアシスタントが、インベントリの検索、閲覧、整理、着用しているものの変更、アバターの画像の表示を求められるようになります。接続と画像はそのつどビューアーで許可し、変更も別の設定を選ばない限りそのつど承認します。オフの間は何も接続できません。
+agent-link-enable-does = このコンピューターのご自身のAIアシスタントが、インベントリの検索、閲覧、タグ付け、整理、着用しているものの変更、アバターの画像の表示を求められるようになります。接続と画像はそのつどビューアーで許可し、変更も別の設定を選ばない限りそのつど承認します。オフの間は何も接続できません。
 agent-link-asks = AIアシスタントが接続を求めています
 agent-link-asks-hint = AIアシスタントのウィンドウで応答してください。
 agent-link-calls-itself = 名乗っている名前：「{ $client }」
 agent-link-claim = この名前は、このコンピューターのどのプログラムでも名乗れます。アシスタントを起動した直後の場合だけ許可してください。
-agent-link-accept-means = 許可すると、切断するまでインベントリを読めます。読んだ内容はアシスタントの提供会社に送られます。変更する前と、アバターを見る前には必ず承認を求めます。
+agent-link-accept-grants = 許可すると、切断するまでインベントリとタグを読めます。読んだ内容はアシスタントの提供会社に送られます。変更する前と、アバターを見る前には必ず承認を求めます。
 agent-link-allow = 許可
 agent-link-refuse = 拒否
 agent-link-connected = AIアシスタントが接続中です
@@ -18327,14 +18327,14 @@ agent-link-log-stopped = 切断しました
 agent-link-log-turned-away = 接続を拒否しました
 agent-link-log-off = 接続機能を終了しました
 agent-link-disclosure-title = AIアシスタントを接続する前に
-agent-link-disclosure-what = このコンピューターで動くご自身のAIアシスタントが、インベントリの検索や、アイテムの名前・説明・フォルダ・日付・権限の取得をビューアーに求められるようになります。接続はそのつど許可し、いつでも終了できます。
+agent-link-disclosure-reads = このコンピューターで動くご自身のAIアシスタントが、インベントリの検索や、アイテムの名前・説明・フォルダ・日付・権限・ご自身のタグの取得をビューアーに求められるようになります。接続はそのつど許可し、いつでも終了できます。
 agent-link-disclosure-provider = アシスタントが読んだ内容はこのコンピューターの外に出ます。選んだアシスタントの提供会社に送られ、Auroraではなくその会社の規約が適用されます。
 agent-link-disclosure-never = チャット、メッセージの送信、アバターの移動、支払い、削除、周囲のワールドへの操作は一切できません。会話やフレンドリストを読むこともありません。コーリングカードとランドマークは、接続ごとにオンにしない限り含まれません。
 agent-link-disclosure-log-read = 要求された内容、送信した内容、変更の結果は、すべてこのコンピューターのログに30日間保存されます。閲覧も削除もできます。許可したアシスタントは、元に戻すために、以前の接続のものも含めて変更の結果を読み返せます。
 agent-link-disclosure-scripted = 主にプログラムで動かすアカウントは、Second Lifeでスクリプトエージェントとして登録する必要があります。この機能は、ご自身が指示するアシスタントのためのものです。
 agent-link-turn-on = オンにする
 agent-link-small-changes = インベントリの小さな変更は確認しない
-agent-link-small-changes-scope = 最後に変更を承認してから{ $cap }件までは、コンピューターの前にいる間に限り、確認なしで移動できます。それを超える場合、新しいフォルダを作る場合、アウトフィットを変更する場合は必ず確認します。
+agent-link-small-changes-reach = 最後に変更を承認してから{ $cap }件までは、コンピューターの前にいる間に限り、アイテムの移動と、既存のタグの付け外しを確認なしで行えます。それを超える場合、新しいフォルダやタグを作る場合、アウトフィットを変更する場合は必ず確認します。
 agent-link-small-changes-left = 確認なしで変更できる残り：{ $count }件
 agent-link-change-given = アシスタントの指定は{ $count }件です。残りはそのままです。
 agent-link-change-all = すべて表示
@@ -18361,10 +18361,34 @@ agent-link-value-only = これのみ
 agent-link-changing = 変更中：{ $total }件中{ $done }件
 agent-link-running-waits = 待機中：{ $total }件中{ $done }件完了
 agent-link-undo = 変更を元に戻す
+agent-link-do-tag = { $count ->
+   *[other] { $shown }件のアイテムにタグを付ける
+    }
+agent-link-do-untag = { $count ->
+   *[other] { $shown }件のアイテムからタグを外す
+    }
+agent-link-do-untag-several = { $count ->
+   *[other] { $shown }件のアイテムから{ $tags }個のタグを外す
+    }
+agent-link-do-make-tags = { $count ->
+   *[other] タグを{ $shown }個作成
+    }
+agent-link-tags-given = { $count ->
+   *[other] アシスタントの指定は{ $shown }件です。残りはそのままです。
+    }
+agent-link-tags-in-folders = { $count ->
+   *[other] { $shown }個のフォルダ内
+    }
+agent-link-line-left-tagged = 対象外（すでにタグ付き）：
+agent-link-line-left-not-tagged = 対象外（タグなし）：
+agent-link-line-left-not-taggable = 対象外（ごみ箱の中、またはフォルダ）：
+agent-link-line-tag = タグ：
+agent-link-line-tagged = タグ付き：
+agent-link-undo-superseded = その後タグが変更されたため、アシスタントによるタグの最後の変更はここでは元に戻せません。タグウィンドウの「元に戻す」で一つずつ戻せます。
 agent-link-undo-scope = 最大{ $count }件を元に戻します。その後に変更したものはそのままです。
 agent-link-log-unasked = 確認なしで変更：{ $tool }、{ $count }
 agent-link-log-put-back-except = 変更を元に戻しました（そのまま残した{ $count }件を除く）
-agent-link-disclosure-can-change = インベントリのアイテムやフォルダの移動、フォルダの作成、衣類やアタッチメントの着脱もできます。着脱は他の人にも見えます。接続ごとにインベントリの小さな変更を許可しない限り、変更のたびにビューアーで承認します。アウトフィットの変更は必ず確認します。行われた変更は元に戻せます。
+agent-link-disclosure-changes = インベントリのアイテムやフォルダの移動、フォルダの作成、アイテムへのタグ付け、衣類やアタッチメントの着脱もできます。着脱は他の人にも見えます。接続ごとにインベントリの小さな変更を許可しない限り、変更のたびにビューアーで承認します。アウトフィットの変更は必ず確認します。行われた変更は元に戻せます。
 agent-link-line-left-worn = 対象外（着用済み）：
 agent-link-line-left-not-worn = 対象外（着用していない）：
 agent-link-disclosure-pictures = アバターだけを写した画像を求めることもできます。ほかの人や場所は写りません。1枚でも複数の角度でも、そのつど確認します。送信した画像はすべてアクティビティに表示されます。

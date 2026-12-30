@@ -55,6 +55,7 @@ and counted. At most 1000 at once. The user approves it; what it did can be undo
         requires: &[],
         accepts: &[EntityKind::Item, EntityKind::Folder],
         each: None,
+        small_changes: false,
     },
     ToolSpec {
         name: "inventory_organize",
@@ -68,6 +69,7 @@ and undo_last_batch puts all of it back. What is already there or may not be mov
         requires: &[],
         accepts: &[EntityKind::Item, EntityKind::Folder],
         each: Some("moves"),
+        small_changes: false,
     },
     ToolSpec {
         name: "inventory_create_folder",
@@ -79,6 +81,7 @@ into a new folder, use inventory_move alone.",
         requires: &[],
         accepts: &[],
         each: None,
+        small_changes: false,
     },
 ];
 
@@ -560,7 +563,7 @@ impl Edits {
         let record = self.records.get(&job)?;
         let folders = record.folders.iter().filter(|folder| !matches!(folder, Made::None)).count();
         let things = (record.moves.len() + folders) as u32;
-        (things > 0).then_some(Undoable { things })
+        (things > 0).then_some(Undoable { things, superseded: false })
     }
 
     pub fn undo(&mut self, job: JobId, target: JobId) -> Applied {

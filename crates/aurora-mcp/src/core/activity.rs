@@ -8,7 +8,7 @@
 //! and give it later whatever the user has turned off, or deleted, since.
 
 use super::{ApprovedCall, Core, Host, Job, Parked, Reply, builtin::Builtin};
-use crate::history::{By, Change, Described, Earlier, MAX_THINGS, Outcome, Part, PutBack, did, job_id};
+use crate::history::{By, Change, Described, Earlier, MAX_THINGS, Outcome, Part, PutBack, count, did, job_id, page};
 use crate::job::{JobId, State};
 use crate::output::Output;
 use crate::spec::ToolSpec;
@@ -152,10 +152,10 @@ impl Changes {
     fn keep(&mut self, change: Change) {
         self.unsaved.push(change.clone());
         self.kept.push(change);
-        let mut things: usize = self.kept.iter().map(Change::things).sum();
+        let mut things: usize = self.kept.iter().map(Change::weight).sum();
         while self.kept.len() > KEPT_CHANGES || (things > KEPT_THINGS && self.kept.len() > 1) {
             let gone = self.kept.remove(0);
-            things -= gone.things();
+            things -= gone.weight();
             self.in_files = Some(gone.unix);
         }
     }
@@ -385,8 +385,10 @@ impl Core {
         }
         tell("asked_for", json!(change.count));
         let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-        for did in change.parts.iter().flat_map(|part| &part.things).filter_map(did) {
-            *counts.entry(did).or_default() += 1;
+        for thing in change.parts.iter().flat_map(|part| &part.things) {
+            if let Some(did) = did(thing) {
+                *counts.entry(did).or_default() += count(thing) as u64;
+            }
         }
         tell("did", json!(counts));
         told
@@ -415,14 +417,13 @@ impl Teller<'_> {
         let (mut friends, mut unreadable) = (0, 0);
         let (mut skip, mut left) = (offset, limit);
         for part in &change.parts {
-            let from = skip.min(part.things.len());
-            let page = &part.things[from..part.things.len().min(from + left)];
-            skip -= from;
+            let page = page(&part.things, skip, left);
+            skip = skip.saturating_sub(part.things.iter().map(count).sum());
             left -= page.len();
             if page.is_empty() {
                 continue;
             }
-            for thing in self.host.describe(&part.tool, page, self.friends_and_places) {
+            for thing in self.host.describe(&part.tool, &page, self.friends_and_places) {
                 match thing {
                     // (the texts of others are never in a change of the
                     // user's own things)

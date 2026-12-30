@@ -640,7 +640,7 @@ impl Editor {
         let any = !self.tree.is_empty();
         footer.show(ui, |ui| {
             ask = self.lost_items(ui, p, editable, room).or(ask.take());
-            note(ui, aurora_i18n::tr!("inventory-tags-private-export"), p.muted);
+            note(ui, aurora_i18n::tr!("inventory-tags-private-assistant"), p.muted);
             ui.horizontal(|ui| {
                 let size = Vec2::new(0.0, ROW);
                 let export = aurora_i18n::tr!("inventory-tags-export");

@@ -17,6 +17,7 @@ pub mod look;
 mod outfit;
 mod presence;
 mod relay;
+mod tags;
 
 pub use inventory::edit::{Change as InventoryChange, mutation as inventory_mutation};
 pub use outfit::Change as OutfitChange;
@@ -106,6 +107,8 @@ pub struct Context<'a> {
     pub protected: &'a HashSet<Uuid>,
     /// A change of the inventory or the outfit is on its way: it goes first.
     pub busy: bool,
+    /// The user has inventory tags turned on (Preferences › Inventory).
+    pub tags_on: bool,
     /// The pictures ordered, and whether one could be taken.
     look: &'a mut look::Desk,
     sends: &'a mut Vec<AgentCmd>,
@@ -134,7 +137,7 @@ pub trait Provider {
         Step::Failed(Refusal::UnknownTool)
     }
     fn cancel(&mut self, _cx: &mut Context<'_>, _job: JobId) {}
-    fn undoable(&mut self, _job: JobId) -> Option<Undoable> {
+    fn undoable(&mut self, _cx: &Context<'_>, _job: JobId) -> Option<Undoable> {
         None
     }
     fn undo(&mut self, _cx: &mut Context<'_>, _job: JobId, _target: JobId) -> Applied {
@@ -153,7 +156,8 @@ pub trait Provider {
         None
     }
     /// What `job` really did until now, a row for each thing, given once
-    /// (`Host::changes`). It is kept 30 days: ids and facts, never a name.
+    /// (`Host::changes`). It is kept 30 days: ids and facts, never a name but a
+    /// tag's path.
     fn changes(&mut self, _job: JobId) -> Vec<Value> {
         Vec::new()
     }
@@ -226,6 +230,7 @@ pub fn place_name(world: &World, place: &Spot) -> String {
             kinds.get(usize::from(*kind)).copied().unwrap_or("?").to_owned()
         }
         Spot::Worn(Worn::WhereLast) => aurora_i18n::tr!("agent-link-where-last-worn").to_owned(),
+        Spot::Tag(tag) => tag.path().to_owned(),
     }
 }
 
@@ -234,6 +239,7 @@ fn all_providers() -> Vec<Box<dyn Provider>> {
         Box::new(inventory::InventoryProvider::default()),
         Box::new(outfit::OutfitProvider::default()),
         Box::new(look::LookProvider::default()),
+        Box::new(tags::TagsProvider::default()),
     ]
 }
 
@@ -242,6 +248,7 @@ struct Around {
     attended: Attended,
     protected: HashSet<Uuid>,
     busy: bool,
+    tags_on: bool,
 }
 
 impl Default for Around {
@@ -250,6 +257,8 @@ impl Default for Around {
             attended: Attended::Unknown,
             protected: HashSet::new(),
             busy: false,
+            // (as the setting is by default)
+            tags_on: true,
         }
     }
 }
@@ -271,6 +280,7 @@ impl Viewer<'_> {
             world: &mut *self.world,
             protected: &self.around.protected,
             busy: self.around.busy,
+            tags_on: self.around.tags_on,
             look: &mut *self.look,
             sends: &mut *self.sends,
         };
@@ -411,7 +421,8 @@ impl Host for Viewer<'_> {
     }
 
     fn undoable(&mut self, job: JobId) -> Option<Undoable> {
-        self.providers.of_job(job)?.undoable(job)
+        let (providers, cx) = self.split();
+        providers.of_job(job)?.undoable(&cx, job)
     }
 
     fn undo(&mut self, job: JobId, target: JobId) -> Applied {
@@ -542,6 +553,8 @@ pub struct Frame<'a> {
     pub protected: &'a HashSet<Uuid>,
     /// A change of the user's inventory or outfit waits for the server.
     pub busy: bool,
+    /// Inventory tags are turned on.
+    pub tags_on: bool,
     /// Whether a picture of the avatar could be taken now.
     pub look: look::Readiness,
     pub now: Now,
@@ -633,6 +646,7 @@ impl Mcp {
         let mut tips = Vec::new();
         self.around.attended = frame.attended;
         self.around.busy = frame.busy;
+        self.around.tags_on = frame.tags_on;
         self.look.frame(frame.look);
         if self.around.protected != *frame.protected {
             self.around.protected.clone_from(frame.protected);
@@ -790,6 +804,12 @@ impl Mcp {
     /// The things the user's Undo would put back.
     pub fn can_undo(&self) -> Option<u32> {
         self.link.as_ref()?.core.can_undo()
+    }
+
+    /// Its last change can no longer be undone here: the user changed the same
+    /// since.
+    pub fn undo_superseded(&self) -> bool {
+        self.link.as_ref().is_some_and(|link| link.core.undo_superseded())
     }
 
     /// The user's own Undo of what the assistant changed.

@@ -4,7 +4,7 @@
 //! quotes its start on one line: the user sees what they approve, and a
 //! sentence written to persuade has a few marked words to do it in.
 
-use crate::diff::{At, Delta, Place, Thing, by_place};
+use crate::diff::{At, Delta, Place, Source, Thing, by_place, named};
 use crate::one_line;
 use crate::result_set::{Condition, ConditionValue};
 use serde_json::Value;
@@ -86,9 +86,12 @@ pub struct Proposal {
     /// none, and says what it can below.
     pub diff: Option<Vec<Delta>>,
     /// The folders it makes, each as a [`Place::NewFolder`], one right after
-    /// the one that holds it: those that nothing goes straight into have no
-    /// other mention.
+    /// the one that holds it, or the tags it makes: those that nothing goes
+    /// straight into have no other mention.
     pub makes: Vec<Place>,
+    /// The folders the things of the `diff` are in, when it does not take them
+    /// from there.
+    pub sources: Vec<Source>,
     /// What else there is to know: what is left out, what goes along.
     pub lines: Vec<Line>,
     /// How many things are concerned; ignored with a `diff`, or when the call
@@ -137,7 +140,7 @@ pub struct Prompt {
     /// What it does ([`Proposal::action`]).
     pub action: &'static str,
     /// The things that will change, of those the call named; of a change that
-    /// only makes folders, those.
+    /// only makes folders or tags, those.
     pub count: usize,
     /// The things the call gave, when it gave some: more than `count` when
     /// some are left out.
@@ -146,6 +149,8 @@ pub struct Prompt {
     pub diff: Vec<Delta>,
     /// The same, by place.
     pub places: Vec<At>,
+    /// The folders the things stay in ([`Proposal::sources`]).
+    pub sources: Vec<Source>,
     pub lines: Vec<Line>,
     /// The search the things come from, if they come from one.
     pub query: Vec<Line>,
@@ -179,7 +184,10 @@ impl Prompt {
         diff.iter_mut().for_each(|delta| delta.each_text(&mut check));
         makes.iter_mut().for_each(|place| place.each_text(&mut check));
         lines.iter_mut().for_each(|line| check(&mut line.value));
-        let named = diff.iter().filter(|delta| !delta.along).count();
+        // the new part of a tag is the assistant's, whatever the arguments say
+        let new_tag = |place: &Place| matches!(place, Place::Tag(tag) if tag.is_new());
+        words |= makes.iter().chain(diff.iter().map(|delta| &delta.to)).any(new_tag);
+        let named = named(&diff);
         Prompt {
             tool,
             kind,
@@ -192,6 +200,7 @@ impl Prompt {
             },
             given: selected.map(|(ids, _)| ids.len()),
             places: by_place(&diff, &makes),
+            sources: proposal.sources,
             lines,
             query: selected.map(|(_, query)| query.iter().map(condition).collect()).unwrap_or_default(),
             ids: ids.filter(|_| !told),

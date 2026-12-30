@@ -1425,6 +1425,8 @@ const PRODUCT_IDS: u128 = 0x0c60_0000_0000;
 pub const PRODUCTS: Uuid = Uuid::from_u128(PRODUCT_IDS);
 /// 15 January 2012: the first things of a creator who started then.
 pub const CREATOR_START: i64 = 1_326_585_600;
+/// 14 November 2018: animesh comes to the grid.
+pub const ANIMESH: i64 = 1_542_153_600;
 
 /// `AURORA_DEMO_INVENTORY=creator|aurora-creator`.
 pub fn creator() -> bool {

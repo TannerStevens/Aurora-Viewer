@@ -1,0 +1,532 @@
+//! Agent Link's tools for the user's own tags (`world::inventory::tags`):
+//! list them, make some, put them on items and take them off. The tags are
+//! Aurora's own and stay on this computer: nothing here is sent to the grid,
+//! and nothing is written to the inventory (AGENTS.md, "No data of our own in
+//! shared places").
+//!
+//! What can be tagged is the tags' own rule (`tags::taggable`), and calling
+//! cards and landmarks count only while the user shares them, as in the
+//! inventory's tools. A call is read and checked in [`plan`], then done at
+//! once, as one step of the tags' own journal: "Undo its changes" takes that
+//! step back while it is the newest. Later, the step is the user's to reach in
+//! the Tags window, and the log says what it did ([`Did`]).
+
+use super::inventory::{missing, note_next, number, personal};
+use super::{Context, Provider};
+use crate::world::inventory::Inventory;
+use crate::world::inventory::actions as rules;
+use crate::world::inventory::tags::{self, Change, StepId, StepUndo, TagId, TagPath, Tags};
+use aurora_mcp::approval::Proposal;
+use aurora_mcp::core::Answered;
+use aurora_mcp::history::{Described, pack};
+use aurora_mcp::job::{JobId, Undoable};
+use aurora_mcp::output::Output;
+use aurora_mcp::spec::{EntityKind, Flag, Flags, Scope};
+use aurora_mcp::{Applied, ApprovedCall, CallResult, Refusal, ToolSpec};
+use plan::{Act, Given, MAX_TAGS, Plan};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+/// The tags of one answer: a whole hierarchy, most of the time.
+const MAX_ROWS: i64 = 1000;
+const DEFAULT_ROWS: i64 = 200;
+const TRASH: i32 = 14;
+
+const OFF: Refusal = Refusal::Tool("The user has turned off inventory tags in the viewer's Preferences.");
+const LOADING: Refusal = Refusal::Tool("The tags are not loaded yet: try again in a moment.");
+const READ_ONLY: Refusal =
+    Refusal::Tool("The tags can be read, not changed: their file comes from a newer version of the viewer, or cannot be written.");
+const CHANGED: Refusal =
+    Refusal::Tool("The tags changed since the request was made: nothing was changed. Look at tags_list and ask again if it still applies.");
+const REFUSED: Refusal = Refusal::Tool("The viewer could not change the tags.");
+
+const TOOLS: &[ToolSpec] = &[
+    ToolSpec {
+        name: "tags_list",
+        description: "The user's own tags on their inventory items, a private hierarchy written with dots (object.prim is under \
+object), by path. `items` counts those under each tag, what is under it included, as inventory_search finds them; `directly` \
+those with that very tag. Read further with `offset`.",
+        schema: list_schema,
+        scope: Scope::INVENTORY,
+        flags: Flags::NONE,
+        requires: &[],
+        accepts: &[],
+        each: None,
+        small_changes: false,
+    },
+    ToolSpec {
+        name: "tags_create",
+        description: "Make tags, up to 100 at once with those above them, before anything has them: a whole hierarchy in one \
+request. The user approves their names. To make a tag and put it on items, tags_assign alone does both. Tags are only on this \
+computer: nothing in Second Life changes.",
+        schema: create_schema,
+        scope: Scope::INVENTORY,
+        flags: Flags::of(&[Flag::ChangesLocal]),
+        requires: &[],
+        accepts: &[],
+        each: None,
+        small_changes: false,
+    },
+    ToolSpec {
+        name: "tags_assign",
+        description: "Put tags on inventory items, thousands at once if need be: give the `set` of an inventory_search rather \
+than its ids. Each of `changes` puts all of its `tags` on all of its items. A tag that does not exist is made, and shown as \
+new. What has the tag already, or cannot have one (folders, what is in the Trash), is left out and counted. The items stay \
+where they are. The user approves it once; undo_last_batch takes it back.",
+        schema: assign_schema,
+        scope: Scope::INVENTORY,
+        flags: Flags::of(&[Flag::ChangesLocal]),
+        requires: &[],
+        accepts: &[EntityKind::Item],
+        each: Some("changes"),
+        small_changes: true,
+    },
+    ToolSpec {
+        name: "tags_unassign",
+        description: "Take tags off inventory items, as many as tags_assign puts them on. Only the very tags given: to clear a \
+branch, name each of its tags. The tags themselves stay. The user approves it once; undo_last_batch takes it back.",
+        schema: unassign_schema,
+        scope: Scope::INVENTORY,
+        flags: Flags::of(&[Flag::ChangesLocal]),
+        requires: &[],
+        accepts: &[EntityKind::Item],
+        each: Some("changes"),
+        small_changes: true,
+    },
+];
+
+fn list_schema() -> Value {
+    json!({ "type": "object", "properties": {
+        "under": { "type": "string", "description": "Only this tag and what is under it." },
+        "offset": { "type": "integer", "minimum": 0 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": MAX_ROWS, "description": "Default: 200." },
+    } })
+}
+
+fn paths_schema(what: &str) -> Value {
+    json!({ "type": "array", "minItems": 1, "maxItems": MAX_TAGS, "items": { "type": "string" }, "description": what })
+}
+
+fn create_schema() -> Value {
+    json!({ "type": "object", "properties": {
+        "tags": paths_schema("Whole paths, such as style.modern.kitchen: letters, digits, - and _, 48 characters between two dots, 8 levels, 200 characters in all. Upper case and spaces are changed to lower case and -."),
+    }, "required": ["tags"] })
+}
+
+fn changes_schema(tags: &str) -> Value {
+    json!({ "type": "object", "properties": {
+        "changes": { "type": "array", "minItems": 1, "items": {
+            "type": "object",
+            "properties": { "tags": paths_schema(tags) },
+            "required": ["tags"],
+        } },
+    }, "required": ["changes"] })
+}
+
+fn assign_schema() -> Value {
+    changes_schema("Whole paths, there already or to be made.")
+}
+
+fn unassign_schema() -> Value {
+    changes_schema("Whole paths of tags that are there.")
+}
+
+/// What a job did, for its undo.
+#[derive(Debug)]
+struct Record {
+    step: StepId,
+    act: Act,
+    /// Each tag, and the items it was put on or taken off.
+    done: Vec<Given>,
+    /// The tags it made.
+    made: Vec<TagPath>,
+    /// The things it changed, each once; the tags, when it only made some.
+    /// (counted once: it is asked at each frame)
+    things: u32,
+    /// What an undo left as it is.
+    left: u32,
+}
+
+#[derive(Default)]
+pub struct TagsProvider {
+    plans: HashMap<JobId, Plan>,
+    records: HashMap<JobId, Record>,
+    /// What each job did, until the core takes it for the log.
+    did: HashMap<JobId, Vec<Value>>,
+}
+
+/// The tags, when an assistant may use them now.
+fn open<'a>(cx: &'a Context<'_>) -> Result<&'a Tags, Refusal> {
+    let tags = &cx.world.inventory.tags;
+    match () {
+        () if !cx.tags_on => Err(OFF),
+        () if !tags.ready() => Err(LOADING),
+        () => Ok(tags),
+    }
+}
+
+fn editable(cx: &Context<'_>) -> Result<(), Refusal> {
+    if open(cx)?.read_only() { Err(READ_ONLY) } else { Ok(()) }
+}
+
+fn count(n: usize) -> Output {
+    Output::Int(n as i64)
+}
+
+fn paths<'a>(tags: impl IntoIterator<Item = &'a TagPath>) -> Output {
+    Output::List(tags.into_iter().map(|tag| Output::yours(tag.as_str())).collect())
+}
+
+impl Provider for TagsProvider {
+    fn tools(&self) -> Vec<ToolSpec> {
+        TOOLS.to_vec()
+    }
+
+    fn kind(&self) -> Option<&'static str> {
+        Some("tags")
+    }
+
+    fn call(&mut self, cx: &mut Context<'_>, _job: JobId, call: &ApprovedCall) -> CallResult {
+        let answer = match call.tool() {
+            "tags_list" => open(cx).and_then(|_| list(&cx.world.inventory, call.arguments(), call.friends_and_places())),
+            _ => Err(Refusal::UnknownTool),
+        };
+        answer.map_or_else(CallResult::Refused, CallResult::Done)
+    }
+
+    fn prepare(&mut self, cx: &mut Context<'_>, job: JobId, call: &ApprovedCall) -> Result<Proposal, Refusal> {
+        editable(cx)?;
+        let (plan, proposal) = Plan::of(&cx.world.inventory, call)?;
+        self.plans.insert(job, plan);
+        Ok(proposal)
+    }
+
+    fn discard(&mut self, _cx: &mut Context<'_>, job: JobId) {
+        self.plans.remove(&job);
+    }
+
+    /// All of it, at once: a step of the tags is made whole or not at all.
+    fn apply(&mut self, cx: &mut Context<'_>, job: JobId, call: &ApprovedCall) -> Applied {
+        let Some(plan) = self.plans.remove(&job) else {
+            return Applied::Refused(Refusal::UnknownJob);
+        };
+        if let Err(why) = editable(cx) {
+            return Applied::Refused(why);
+        }
+        let inv = &mut cx.world.inventory;
+        if !plan.still_holds(&inv.tags) {
+            return Applied::Refused(CHANGED);
+        }
+        let started = std::time::Instant::now();
+        let (done, left) = plan.now(inv, call.friends_and_places());
+        let made: Vec<TagPath> = match plan.act {
+            Act::Made => plan.makes.clone(),
+            // (one whose items were all moved to the Trash since)
+            _ => plan
+                .makes
+                .iter()
+                .filter(|tag| done.iter().any(|given| given.tag.is_or_under(tag)))
+                .cloned()
+                .collect(),
+        };
+        let mut changes: Vec<Change> = Vec::with_capacity(done.len().max(made.len()));
+        match plan.act {
+            Act::Made => changes.extend(made.iter().map(|tag| Change::Create { tag: tag.clone() })),
+            Act::Tagged => changes.extend(done.iter().map(|given| Change::Assign {
+                items: given.items.iter().filter_map(|item| tags::snapshot(inv, item.id)).collect(),
+                tag: given.tag.clone(),
+            })),
+            Act::Untagged => changes.extend(done.iter().map(|given| Change::Unassign {
+                items: given.items.iter().map(|item| item.subject).collect(),
+                tag: given.tag.clone(),
+            })),
+        }
+        let step = match inv.tags.step(changes, true) {
+            Ok(Some(step)) => step,
+            Ok(None) => return Applied::Refused(Refusal::NothingToChange),
+            Err(why) => {
+                log::warn!("agent link: {job}: tags not changed: {why:?}");
+                return Applied::Refused(REFUSED);
+            }
+        };
+        let mut rows: Vec<Value> = made.iter().map(|tag| Did::tag(Word::TagMade, tag)).collect();
+        for given in &done {
+            Did::things(&mut rows, inv, plan.act.word(), given);
+        }
+        for given in &left {
+            Did::things(&mut rows, inv, Word::Left, given);
+        }
+        self.did.insert(job, rows);
+        let changed: HashSet<Uuid> = done.iter().flat_map(|given| &given.items).map(|item| item.subject).collect();
+        let things = if plan.act == Act::Made { made.len() } else { changed.len() };
+        let things = u32::try_from(things).unwrap_or(u32::MAX);
+        let record = Record {
+            step,
+            act: plan.act,
+            done,
+            made,
+            things,
+            left: 0,
+        };
+        log::info!(
+            "agent link: {job}: tags changed on {things} things in {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        let mut output = Vec::new();
+        if plan.act != Act::Made {
+            output.push(("done", Output::Int(i64::from(things))));
+            let still: HashSet<Uuid> = left.iter().flat_map(|given| &given.items).map(|item| item.subject).collect();
+            output.push(("left_as_they_are", count(still.difference(&changed).count())));
+        }
+        if !record.made.is_empty() {
+            output.push(("new_tags", paths(&record.made)));
+        }
+        self.records.insert(job, record);
+        Applied::Done(Output::Map(output))
+    }
+
+    fn undoable(&mut self, cx: &Context<'_>, job: JobId) -> Option<Undoable> {
+        let record = self.records.get(&job)?;
+        let tags = &cx.world.inventory.tags;
+        let mut since = tags.steps_since(record.step)?;
+        let ours = |step: StepId| self.records.values().any(|record| record.step == step);
+        Some(Undoable {
+            things: record.things,
+            // (its own later changes are undone first)
+            superseded: !since.all(ours) || !tags.ready() || tags.read_only(),
+        })
+    }
+
+    /// What cannot be put back is counted as left: it never keeps the changes
+    /// of other tools from going back.
+    fn undo(&mut self, cx: &mut Context<'_>, job: JobId, target: JobId) -> Applied {
+        let Some(record) = self.records.get_mut(&target) else {
+            return Applied::Refused(Refusal::NothingToUndo);
+        };
+        let inv = &mut cx.world.inventory;
+        let undone = inv.tags.undo_step(record.step);
+        if undone != StepUndo::Undone {
+            log::info!("agent link: {job}: the tags of {target} stay as they are: {undone:?}");
+        }
+        let mut rows = Vec::new();
+        for tag in &record.made {
+            let gone = inv.tags.find(tag).is_none();
+            rows.push(Did::tag(if gone { Word::TagRemoved } else { Word::Left }, tag));
+        }
+        // what the tags say now, not what was asked for
+        let (mut back, mut left) = (HashSet::new(), HashSet::new());
+        for given in &record.done {
+            let tag = inv.tags.find(&given.tag);
+            let (put_back, stays): (Vec<plan::Item>, Vec<plan::Item>) = given.items.iter().partition(|item| {
+                let held = tag.is_some_and(|tag| inv.tags.of(item.subject).contains(&tag));
+                held == (record.act == Act::Untagged)
+            });
+            back.extend(put_back.iter().map(|item| item.subject));
+            left.extend(stays.iter().map(|item| item.subject));
+            let word = if record.act == Act::Untagged {
+                Word::Tagged
+            } else {
+                Word::Untagged
+            };
+            for (word, items) in [(word, put_back), (Word::Left, stays)] {
+                let given = Given {
+                    tag: given.tag.clone(),
+                    items,
+                };
+                Did::things(&mut rows, inv, word, &given);
+            }
+        }
+        let (back, left) = if record.done.is_empty() {
+            let left = record.made.iter().filter(|tag| inv.tags.find(tag).is_some()).count();
+            (record.made.len() - left, left)
+        } else {
+            (back.difference(&left).count(), left.len())
+        };
+        record.left = u32::try_from(left).unwrap_or(u32::MAX);
+        self.did.insert(job, rows);
+        Applied::Done(Output::Map(vec![("put_back", count(back)), ("left_as_they_are", count(left))]))
+    }
+
+    fn undone(&mut self, target: JobId) -> u32 {
+        self.records.remove(&target).map_or(0, |record| record.left)
+    }
+
+    fn forget(&mut self, job: JobId) {
+        self.records.remove(&job);
+    }
+
+    fn changes(&mut self, job: JobId) -> Vec<Value> {
+        self.did.remove(&job).unwrap_or_default()
+    }
+
+    fn describe(&self, cx: &Context<'_>, things: &[Value], friends_and_places: bool) -> Vec<Described> {
+        describe(&cx.world.inventory, things, friends_and_places)
+    }
+}
+
+/// `tags_list`. What the user does not share now is not counted, and a tag
+/// that is on nothing else is not named.
+fn list(inv: &Inventory, args: &Value, friends_and_places: bool) -> Result<Answered, Refusal> {
+    let offset = number(args, "offset", 0..=i64::from(u32::MAX))?.unwrap_or(0) as usize;
+    let limit = number(args, "limit", 1..=MAX_ROWS)?.unwrap_or(DEFAULT_ROWS) as usize;
+    let tags = &inv.tags;
+    let mut wanted: Vec<TagId> = match args.get("under").filter(|value| !value.is_null()) {
+        None => tags.roots().iter().flat_map(|root| tags.subtree(*root)).collect(),
+        Some(under) => {
+            let path = under.as_str().and_then(|under| TagPath::parse(under).ok());
+            let tag = path.and_then(|path| tags.find(&path));
+            tags.subtree(tag.ok_or(Refusal::Tool("There is no such tag."))?)
+        }
+    };
+    let trash = rules::system(inv, TRASH);
+    // the user's own, the Trash left out, as a search without options looks
+    let mine = |id| {
+        let mut around = rules::ancestors(inv, id);
+        around.by_ref().take_while(|at| Some(*at) != trash).any(|at| at == inv.root)
+    };
+    let (mut branch, mut own): (HashMap<TagId, usize>, HashMap<TagId, usize>) = Default::default();
+    let mut withheld: HashSet<TagId> = HashSet::new();
+    let mut tagged = 0;
+    for (id, item) in &inv.items {
+        let held = tags.of(*id);
+        if held.is_empty() || !mine(*id) {
+            continue;
+        }
+        let mut around: Vec<TagId> = held
+            .iter()
+            .flat_map(|tag| std::iter::successors(Some(*tag), |tag| tags.parent(*tag)))
+            .collect();
+        around.sort_unstable();
+        around.dedup();
+        if !friends_and_places && personal(inv, item) {
+            withheld.extend(around);
+            continue;
+        }
+        tagged += 1;
+        held.iter().for_each(|tag| *own.entry(*tag).or_default() += 1);
+        around.iter().for_each(|tag| *branch.entry(*tag).or_default() += 1);
+    }
+    let all = wanted.len();
+    wanted.retain(|tag| branch.contains_key(tag) || !withheld.contains(tag));
+    let rows = wanted.iter().skip(offset).take(limit).map(|tag| {
+        let of = |counts: &HashMap<TagId, usize>| count(counts.get(tag).copied().unwrap_or(0));
+        Output::Map(vec![
+            ("tag", Output::yours(tags.path(*tag).as_str())),
+            ("items", of(&branch)),
+            ("directly", of(&own)),
+        ])
+    });
+    let mut output = vec![
+        ("total", count(wanted.len())),
+        ("tagged_items", count(tagged)),
+        ("tags", Output::List(rows.collect())),
+    ];
+    if all > wanted.len() {
+        output.push(("friends_and_places_left_out", count(all - wanted.len())));
+    }
+    if tags.read_only() {
+        output.push(("read_only", Output::Bool(true)));
+    }
+    note_next(&mut output, offset + limit, wanted.len());
+    Ok(Answered {
+        output: Output::Map(output),
+        found: None,
+        incomplete: missing(inv) != "gone",
+    })
+}
+
+/// What became of a thing, or of a tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Word {
+    Tagged,
+    Untagged,
+    /// It had the tag already, or not any more; or an undo came too late.
+    #[serde(rename = "left_as_it_was")]
+    Left,
+    TagMade,
+    TagRemoved,
+}
+
+impl Word {
+    fn label(self) -> &'static str {
+        match self {
+            Word::Tagged => "tagged",
+            Word::Untagged => "untagged",
+            Word::Left => "left_as_it_was",
+            Word::TagMade => "tag_made",
+            Word::TagRemoved => "tag_removed",
+        }
+    }
+}
+
+/// What a job did, as the log keeps it: a tag, by its path (it has no other
+/// name to look up later), and the item, one row standing for all the items
+/// that became the same ([`pack`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Did {
+    did: Word,
+    tag: String,
+    /// None: the row is about the tag itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<Uuid>,
+    /// A calling card or a landmark: once it is gone, nothing else says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    personal: bool,
+}
+
+impl Did {
+    fn tag(did: Word, tag: &TagPath) -> Value {
+        json!({ "did": did, "tag": tag.as_str() })
+    }
+
+    /// The rows of all the items of `given`.
+    fn things(rows: &mut Vec<Value>, inv: &Inventory, did: Word, given: &Given) {
+        let private = |item: &&plan::Item| inv.items.get(&item.id).is_some_and(|it| personal(inv, it));
+        let (theirs, others): (Vec<plan::Item>, Vec<plan::Item>) = given.items.iter().partition(private);
+        for (items, personal) in [(others, false), (theirs, true)] {
+            if items.is_empty() {
+                continue;
+            }
+            let mut row = Did::tag(did, &given.tag);
+            if personal {
+                row["personal"] = json!(true);
+            }
+            rows.push(pack(row, items.iter().map(|item| item.id)));
+        }
+    }
+}
+
+/// Rows of the log as they may be told now.
+fn describe(inv: &Inventory, things: &[Value], friends_and_places: bool) -> Vec<Described> {
+    let word = std::cell::OnceCell::new();
+    let absent = || (*word.get_or_init(|| missing(inv)), Output::Bool(true));
+    let tell = |thing: &Value| {
+        // (a damaged id is not the tag itself)
+        let whole = thing.get("id").is_none_or(|id| !id.is_null());
+        let Some(row) = Did::deserialize(thing).ok().filter(|_| whole) else {
+            return Described::Unreadable;
+        };
+        let item = row.id.and_then(|id| inv.items.get(&id));
+        if !friends_and_places && (row.personal || item.is_some_and(|it| personal(inv, it))) {
+            return Described::FriendOrPlace;
+        }
+        let known = TagPath::parse(&row.tag).is_ok_and(|tag| inv.tags.find(&tag).is_some());
+        let mut told = vec![("did", Output::Label(row.did.label())), ("tag", Output::yours(row.tag))];
+        if !known && inv.tags.ready() {
+            told.push(("no_such_tag_now", Output::Bool(true)));
+        }
+        if let Some(id) = row.id {
+            told.push(("id", Output::Item(id)));
+            told.push(item.map_or_else(absent, |it| ("name", Output::yours(&it.name))));
+        }
+        Described::Shown(Output::Map(told))
+    };
+    things.iter().map(tell).collect()
+}
+
+mod plan;
+#[cfg(test)]
+mod tests;

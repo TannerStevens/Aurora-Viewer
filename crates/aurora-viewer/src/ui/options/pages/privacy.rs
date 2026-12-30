@@ -301,11 +301,8 @@ pub(super) fn page(cx: &mut Cx) {
     // Agent Link, Aurora's own (docs/AGENT_LINK.md). Turned on, the app asks
     // once, with what an assistant can do and where what it reads goes.
     cx.group(tr!("agent-link-title"), |cx| {
-        cx.keywords("MCP AI IA Agent Link").toggle(
-            tr!("agent-link-enable"),
-            tr!("agent-link-enable-reach"),
-            &field!(agent_link.enabled),
-        );
+        cx.keywords("MCP AI IA Agent Link")
+            .toggle(tr!("agent-link-enable"), tr!("agent-link-enable-does"), &field!(agent_link.enabled));
     });
     // The project's privacy policy, on the website.
     cx.group(tr!("ui-options-your-data"), |cx| {

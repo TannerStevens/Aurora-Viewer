@@ -2457,7 +2457,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_SCRIPTS=<mode>` | Editing and saving scripts offline |
 | `AURORA_DEMO_SCRIPT_RECOVERY=1\|recover\|edit` | Copies of unsaved scripts and their recovery at login |
 | `AURORA_DEMO_EDITOR_SYNC=1\|<port>` | External script editor sync with a local demo editor |
-| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|wear\|look\|log\|small\|organize\|bulk` | Agent Link: a local demo assistant connects, reads or tidies the demo inventory (`organize`, `bulk`: large moves), changes the outfit, asks to see the avatar, or reads back what it changed |
+| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|wear\|look\|log\|small\|organize\|bulk\|tags` | Agent Link: a local demo assistant connects, reads or tidies the demo inventory (`organize`, `bulk`: large moves; `tags`: thousands of items tagged at once), changes the outfit, asks to see the avatar, or reads back what it changed |
 | `AURORA_DEMO_AGENT_PRESENT=1\|0` | Agent Link in the demo: somebody is (1) or is not (0) at the computer, whatever is true |
 | `AURORA_AGENT_LINK=1\|0` | Agent Link on or off for this launch, the setting untouched |
 | `AURORA_AGENT_LINK_PORT=<port>` | Agent Link on this port of 127.0.0.1 (1024 or above) instead of one the system picks |
@@ -3544,7 +3544,8 @@ line 6."; the demo compiler says `(5, 9)`, counted from 0). The log says `demo e
 the computer. A port already in use shows "Could not start external editor
 server on port …" instead.
 
-**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small|organize|bulk`**: Agent Link
+**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small|organize|bulk|tags`**:
+Agent Link
 ([AGENT_LINK.md](AGENT_LINK.md)) in the demo, which never follows the
 user's own setting: the scenario turns the switch of Preferences › Privacy
 on in the demo's own settings at frame 280, and the link follows that switch
@@ -3626,6 +3627,20 @@ the first six. Both lists scroll, and the buttons stay in the window. Approved,
 the move takes about 20 seconds, 50 things a second. With `AURORA_PROFILE=1`,
 `ui` must not grow with the request open, its lists open or not.
 `bulk-auto` approves it (frame 900, or 600 frames later).
+
+`tags`: on the same inventory as `bulk`, with a few tags of the user's already.
+The assistant lists the tags, then asks four times: to make a small hierarchy
+("Make 8 tags"; `object` is there already, so only `.post-animesh` of that one
+is quoted as new); to put `object.pre-animesh` on every object acquired before
+14 November 2018, when animesh came to the grid (thousands, one request, from
+hundreds of folders); to take it off the 12 newest; then to put it back on
+them, from what `activity_log` says and no Undo. Between two requests, look at
+the tag in the inventory's Tags. "Undo its changes" takes back the last request
+approved. Tag an item yourself first and it says instead that its last change can no
+longer be undone there. The log has the time each change took (`tags changed on`).
+`tags-auto` approves the four from frame 900 on, every 600 frames, shows the tag
+in the inventory window at frame 1560, and undoes the last at frame 3300.
+`tags-undo` approves the first two and undoes the thousands at frame 2100.
 
 `move-auto` and `small-auto` click in the user's place, for captures: the connection accepted
 after frame 420, the first request approved at frame 900 and, for

@@ -37,6 +37,8 @@ struct Viewer {
     chunk: u32,
     /// What can be undone.
     undoable: BTreeMap<JobId, u32>,
+    /// Those something else came over.
+    superseded: Vec<JobId>,
     /// What an undo comes to; empty: done at once.
     undos: VecDeque<Applied>,
     /// What each job did, for the log.
@@ -82,6 +84,7 @@ impl Viewer {
             seen: None,
             chunk: 0,
             undoable: BTreeMap::new(),
+            superseded: Vec::new(),
             undos: VecDeque::new(),
             did: BTreeMap::new(),
             files: None,
@@ -176,7 +179,10 @@ impl Host for Viewer {
         self.told.push(format!("cancel {job}"));
     }
     fn undoable(&mut self, job: JobId) -> Option<Undoable> {
-        self.undoable.get(&job).map(|things| Undoable { things: *things })
+        self.undoable.get(&job).map(|things| Undoable {
+            things: *things,
+            superseded: self.superseded.contains(&job),
+        })
     }
     fn undo(&mut self, _: JobId, target: JobId) -> Applied {
         self.told.push(format!("undo {target}"));
@@ -222,6 +228,7 @@ fn tool(name: &'static str, flags: &[Flag], requires: &'static [Requirement], ac
         requires,
         accepts,
         each: None,
+        small_changes: false,
     }
 }
 
@@ -276,6 +283,11 @@ impl Test {
             ToolSpec {
                 scope: Scope::INVENTORY,
                 ..tool("wear", &[Flag::ReachesGrid, Flag::ChangesOwnAvatar], &[], &[EntityKind::Item])
+            },
+            ToolSpec {
+                scope: Scope::INVENTORY,
+                small_changes: true,
+                ..tool("mark", &[Flag::ChangesLocal], &[], &[EntityKind::Item])
             },
             tool("portrait", &[Flag::SendsImage], &[], &[]),
             tool("run_script", &[Flag::RunsScripts], &[], &[]),
@@ -365,7 +377,7 @@ impl Test {
 fn nothing_runs_before_the_user_accepts_the_connection() {
     let mut t = Test::connected();
     assert!(
-        t.core.tools().as_array().is_some_and(|tools| tools.len() == 18),
+        t.core.tools().as_array().is_some_and(|tools| tools.len() == 19),
         "the list is no secret"
     );
     assert_eq!(t.call("plain", json!({})), Reply::AwaitingConnection);
@@ -1290,6 +1302,84 @@ fn one_undo_covers_every_change_that_ran_unasked() {
     t.answer(next, true);
     assert_eq!(t.viewer.told(), [format!("apply {next}"), format!("forget {old}")]);
     assert_eq!(t.core.can_undo(), Some(3));
+}
+
+#[test]
+fn a_change_of_this_pc_alone_runs_unasked_only_when_its_tool_is_made_for_it() {
+    let mut t = Test::new();
+    small_changes(&mut t);
+    let asks = |t: &Test, job| *t.state(job) == State::Asking;
+    // "tag" does not say so: always asked, however small
+    let job = t.pending("tag", Test::one_item());
+    assert!(asks(&t, job));
+    t.answer(job, false);
+    // what each thing gets counts: 3 things here, and 22 more
+    t.viewer.proposal.carried = 22;
+    t.viewer.proposal.count = 1;
+    let job = t.pending("mark", Test::one_item());
+    assert!(matches!(t.state(job), State::Done(_)));
+    assert_eq!(t.core.small_changes_left(), 2);
+    t.viewer.proposal.carried = 2;
+    let job = t.pending("mark", Test::one_item());
+    assert!(asks(&t, job), "3 is past what is left");
+    t.answer(job, true);
+    assert_eq!(t.core.small_changes_left(), 25);
+    // a tag to make is words of the assistant
+    t.viewer.proposal.carried = 0;
+    t.viewer.proposal.makes = vec![crate::diff::Place::Tag(crate::diff::TagPlace::new("object.prim", "object"))];
+    let job = t.pending("mark", Test::one_item());
+    assert!(asks(&t, job));
+}
+
+#[test]
+fn a_change_someone_came_over_holds_no_other_back() {
+    let mut t = Test::new();
+    small_changes(&mut t);
+    let approved = moving(&mut t, 50);
+    t.answer(approved, true);
+    t.viewer.steps.push_back(Step::Done(Output::Int(1)));
+    t.poll(100);
+    t.viewer.proposal = Proposal {
+        count: 1,
+        ..Proposal::default()
+    };
+    let local = t.pending("mark", Test::one_item());
+    assert!(matches!(t.state(local), State::Done(_)));
+    assert_eq!((t.core.can_undo(), t.core.undo_superseded()), (Some(3), false));
+    // the user changed the same since: it is passed over, and may come back
+    t.viewer.superseded.push(local);
+    t.poll(100);
+    assert_eq!((t.core.can_undo(), t.core.undo_superseded()), (Some(50), true));
+    t.viewer.superseded.clear();
+    t.poll(100);
+    assert_eq!((t.core.can_undo(), t.core.undo_superseded()), (Some(3), false));
+    // alone, the refusal says why
+    t.viewer.superseded.push(local);
+    let now = t.now();
+    assert!(t.core.undo_last(&mut t.viewer, now).is_ok());
+    assert_eq!(t.viewer.told().last(), Some(&format!("undo {approved}")));
+    assert_eq!(t.refused("undo_last_batch", json!({})), Refusal::ChangedSince);
+    assert_eq!(t.core.undo_last(&mut t.viewer, now), Err(Refusal::ChangedSince));
+    // taken back in a window of the viewer: nothing of it is left here
+    t.viewer.undoable.remove(&local);
+    t.poll(100);
+    assert!(!t.core.undo_superseded());
+    assert_eq!(t.refused("undo_last_batch", json!({})), Refusal::NothingToUndo);
+}
+
+#[test]
+fn an_undo_of_this_pc_alone_does_not_wait_for_the_grid() {
+    let mut t = Test::new();
+    let job = t.pending("tag", Test::one_item());
+    t.answer(job, true);
+    t.core.pause_grid();
+    let undo = t.pending("undo_last_batch", json!({}));
+    t.answer(undo, true);
+    assert!(matches!(t.state(undo), State::Done(_)));
+    let job = t.pending("tag", Test::one_item());
+    t.answer(job, true);
+    let now = t.now();
+    assert!(t.core.undo_last(&mut t.viewer, now).is_ok());
 }
 
 #[test]

@@ -108,6 +108,7 @@ fn asking(activity: &VecDeque<Row>) -> View<'_> {
         prompt: None,
         running: None,
         undo: None,
+        undo_superseded: false,
         names: &|id| format!("Thing {}", id.as_u128()),
         places: &|mut place| {
             while let Place::NewFolder { within, .. } = place {
@@ -182,6 +183,7 @@ fn prompt(quoted: &str, characters: usize) -> Prompt {
         given: Some(20),
         diff: Vec::new(),
         places: Vec::new(),
+        sources: Vec::new(),
         lines: vec![Line {
             label: "tag",
             value: Shown::FromAssistant {
@@ -276,6 +278,7 @@ fn a_look_names_its_angles_and_shows_what_was_sent() {
         given: None,
         diff: Vec::new(),
         places: Vec::new(),
+        sources: Vec::new(),
         lines: vec![angle("right"), angle("face")],
         query: Vec::new(),
         ids: None,
@@ -865,4 +868,95 @@ fn a_count_stays_with_the_folder_it_goes_to() {
         let texts = plain(read(&change("move_items", moves(50, &made_in(name, folder(900))))));
         assert!(texts.contains(&"in Folder 900\u{a0}\u{a0}+50".to_owned()), "{name}: {texts:?}");
     }
+}
+
+fn tag(path: &str, known: &str) -> Place {
+    Place::Tag(aurora_mcp::diff::TagPlace::new(path, known))
+}
+
+/// `count` things in folders of ten that get `to`.
+fn tagged(count: u128, to: &Place) -> Prompt {
+    let diff: Vec<Delta> = (1..=count)
+        .map(|n| Delta::own(Uuid::from_u128(n), Place::Nowhere, to.clone()))
+        .collect();
+    let sources = (0..count.div_ceil(10))
+        .map(|n| aurora_mcp::diff::Source {
+            folder: Uuid::from_u128(70_000 + n),
+            things: (n as usize * 10..(n as usize * 10 + 10).min(count as usize)).collect(),
+        })
+        .collect();
+    Prompt {
+        sources,
+        ..change("tags_assign", diff)
+    }
+}
+
+fn unmarked(text: &str) -> String {
+    text.replace(['\u{2068}', '\u{2069}'], "")
+}
+
+#[test]
+fn a_request_about_tags_opens_with_the_exact_count() {
+    let made = Prompt {
+        count: 12,
+        ..change("tags_create", Vec::new())
+    };
+    let off = |tags: &[&str]| {
+        let own = |tag: &&str| Delta::own(Uuid::from_u128(1), self::tag(tag, tag), Place::Nowhere);
+        Prompt {
+            count: 1,
+            ..change("tags_unassign", tags.iter().map(own).collect())
+        }
+    };
+    let prompts = [
+        tagged(3412, &tag("object.prim", "object.prim")),
+        tagged(1, &tag("object.prim", "object.prim")),
+        off(&["a"]),
+        off(&["a", "b"]),
+        made,
+    ];
+    let titles = prompts.each_ref().map(|prompt| unmarked(&read(prompt).remove(0)));
+    assert_eq!(
+        titles,
+        [
+            "Tag 3,412 items",
+            "Tag 1 item",
+            "Remove a tag from 1 item",
+            "Remove 2 tags from 1 item",
+            "Make 12 tags"
+        ]
+    );
+}
+
+#[test]
+fn a_new_tag_is_drawn_after_the_one_it_goes_under_and_quoted() {
+    let texts = read(&tagged(11_400, &tag("object.pre-animesh", "object")));
+    let has = |wanted: &str| texts.iter().any(|text| unmarked(text) == wanted);
+    for wanted in [
+        "object",
+        tr!("agent-link-diff-new"),
+        "“.pre-animesh”",
+        "+11,400",
+        "In 1,140 folders",
+    ] {
+        assert!(has(wanted), "{wanted}: {texts:?}");
+    }
+    assert!(count_of(&texts, "Thing ") < 40, "only what is in sight is drawn");
+    let texts = read(&tagged(1, &tag("object.prim", "object.prim")));
+    assert!(texts.iter().any(|text| text == "object.prim"));
+    assert!(!texts.iter().any(|text| text == tr!("agent-link-diff-new")));
+}
+
+#[test]
+fn a_change_of_tags_the_user_came_over_is_said() {
+    let activity = VecDeque::new();
+    let view = View {
+        undo_superseded: true,
+        ..accepted_view(&activity)
+    };
+    let mut screen = Screen::new();
+    screen.frame(&view, 0.0, vec![]);
+    let (_, output) = screen.frame(&view, 1.0, vec![]);
+    assert!(Screen::at(&output, tr!("agent-link-undo-superseded")).is_some());
+    assert!(Screen::at(&output, tr!("agent-link-undo")).is_none());
 }

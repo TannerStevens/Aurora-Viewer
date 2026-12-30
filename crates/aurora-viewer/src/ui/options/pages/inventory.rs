@@ -74,7 +74,7 @@ pub fn page(cx: &mut Cx) {
         cx.track(&field!(inventory.folder_colors));
         cx.toggle(
             tr!("inventory-tags"),
-            tr!("inventory-tags-enable-help"),
+            tr!("inventory-tags-enable-about"),
             &field!(inventory.tags_enabled),
         );
         let off = !cx.s.inventory.tags_enabled;

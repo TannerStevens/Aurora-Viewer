@@ -577,7 +577,7 @@ fn the_window_keeps_its_size() {
     widgets::steady_tests::assert_window_steady(
         &window_id(ui_id),
         &[SIZE, Vec2::new(300.0, 320.0)],
-        aurora_i18n::tr!("inventory-tags-private-export"),
+        aurora_i18n::tr!("inventory-tags-private-assistant"),
         || {
             let mut inv = inventory();
             for n in 0..40 {
@@ -1008,7 +1008,7 @@ fn the_editor_shows_the_items_of_a_tag() {
     window.st.was_open = true;
     // the first tag's row, its first button
     let at = window.at("animation");
-    let right = window.at(aurora_i18n::tr!("inventory-tags-private-export"));
+    let right = window.at(aurora_i18n::tr!("inventory-tags-private-assistant"));
     window.frame(vec![egui::Event::PointerMoved(at)]);
     let mut x = at.x;
     while window.st.tag_view.is_none() && x < right.x + 400.0 {
@@ -1220,7 +1220,7 @@ fn the_lost_items_stay_at_the_bottom_and_only_when_there_are_some() {
     assert!(!window.shows(&title));
     let mut window = Window::new(with_a_lost_item(), &[]);
     // in sight without a scroll, above the note, and closed at first
-    let private = aurora_i18n::tr!("inventory-tags-private-export");
+    let private = aurora_i18n::tr!("inventory-tags-private-assistant");
     let place = window.at(&title);
     assert!(place.y > window.at("animation").y && place.y < window.at(private).y);
     assert!(!window.shows("Old lamp"));

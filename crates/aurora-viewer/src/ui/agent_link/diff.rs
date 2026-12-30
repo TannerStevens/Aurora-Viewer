@@ -6,8 +6,8 @@ use super::{LIST, View, own_name, quoted, value};
 use crate::theme::Palette;
 use crate::ui::widgets;
 use aurora_i18n::tr;
-use aurora_mcp::approval::Prompt;
-use aurora_mcp::diff::{At, Delta, Holds, Place, Thing, Worn};
+use aurora_mcp::approval::{Prompt, Shown};
+use aurora_mcp::diff::{At, Delta, Holds, Place, TagPlace, Thing, Worn};
 use aurora_mcp::job::JobId;
 use egui::{RichText, Vec2};
 
@@ -64,6 +64,9 @@ impl Side {
 enum Row {
     Place(usize),
     Thing(usize, Side),
+    /// A folder of `Prompt::sources`, and a thing that stays in it.
+    Source(usize),
+    Stays(usize),
 }
 
 /// Places under one line that opens.
@@ -95,6 +98,8 @@ pub(super) struct Layout {
     /// Those that gain some.
     pub gain: Vec<usize>,
     pub more_gain: Folded,
+    /// The folders the things are in and stay in.
+    pub sources: Folded,
     /// The sides in sight that have things.
     sides: usize,
     /// The places that lose things are all folders.
@@ -110,12 +115,12 @@ fn in_sight(all: usize, room: usize) -> usize {
 }
 
 impl Layout {
-    /// A folder to make is always in sight, for its name, and so is the place
-    /// of what must be.
+    /// A folder to make is always in sight, for its name, and so are a tag,
+    /// which is what the request is about, and the place of what must be.
     pub(super) fn of(prompt: &Prompt) -> Layout {
         let kept = |at: &At| {
             let mut things = at.leaves.iter().chain(&at.arrives);
-            matches!(at.place, Place::NewFolder { .. }) || things.any(|n| prompt.diff[*n].in_sight())
+            at.place.is_new() || matches!(at.place, Place::Tag(_)) || things.any(|n| prompt.diff[*n].in_sight())
         };
         let lose = prompt.places.iter().take_while(|at| at.only_loses()).count();
         let mut layout = Layout {
@@ -144,6 +149,11 @@ impl Layout {
         let seen = layout.lose.iter().chain(&layout.gain);
         let sides = seen.flat_map(|at| Side::ALL.map(|side| side.of(&prompt.places[*at])));
         layout.sides = sides.filter(|side| !side.is_empty()).count();
+        for (n, source) in prompt.sources.iter().enumerate() {
+            layout.sources.places += 1;
+            layout.sources.rows.push(Row::Source(n));
+            layout.sources.rows.extend(source.things.iter().map(|n| Row::Stays(*n)));
+        }
         for holds in prompt.diff.iter().filter_map(|delta| delta.holds) {
             *layout.holds.get_or_insert_default() += holds;
         }
@@ -179,6 +189,17 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, job: JobId, prompt: &Prompt, 
     }
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
+        let title = match &prompt.sources[..] {
+            [one] => {
+                let name = aurora_mcp::one_line(&(view.places)(&Place::Folder(one.folder)), 120);
+                tr!("agent-link-diff-from-folder", place = name)
+            }
+            all => {
+                let count = all.len() as i64;
+                tr!("agent-link-tags-in-folders", count = count, shown = aurora_i18n::integer(count))
+            }
+        };
+        folded(ui, p, ("agent_link_stays", job.0), title, prompt, &layout.sources, view);
         for number in &layout.lose {
             one_place(ui, p, job, prompt, layout, *number, view);
         }
@@ -223,14 +244,16 @@ fn place_and_things(ui: &mut egui::Ui, p: &Palette, job: JobId, prompt: &Prompt,
     for side in Side::ALL {
         let (first, others) = cut(side);
         for n in first {
-            thing(ui, p, &prompt.diff[*n], side, view);
+            thing(ui, p, &prompt.diff[*n], Some(side), view);
         }
         if others.is_empty() {
             continue;
         }
         let more = tr!("agent-link-diff-more", count = others.len() as i64);
         widgets::collapsing(ui, p, ("agent_link_more", job.0, number, side == Side::Leaves), more, false, |ui| {
-            list(ui, others.len(), &mut |ui, n| thing(ui, p, &prompt.diff[others[n]], side, view));
+            list(ui, others.len(), &mut |ui, n| {
+                thing(ui, p, &prompt.diff[others[n]], Some(side), view)
+            });
         });
     }
     ui.add_space(4.0);
@@ -244,7 +267,9 @@ fn folded(ui: &mut egui::Ui, p: &Palette, id: (&str, u64), title: String, prompt
     widgets::collapsing(ui, p, id, title, false, |ui| {
         list(ui, folded.rows.len(), &mut |ui, n| match folded.rows[n] {
             Row::Place(at) => place(ui, p, &prompt.places[at], Side::ALL.into_iter(), view),
-            Row::Thing(n, side) => thing(ui, p, &prompt.diff[n], side, view),
+            Row::Thing(n, side) => thing(ui, p, &prompt.diff[n], Some(side), view),
+            Row::Source(n) => source(ui, p, prompt.sources[n].folder, view),
+            Row::Stays(n) => thing(ui, p, &prompt.diff[n], None, view),
         });
     });
     ui.add_space(4.0);
@@ -292,6 +317,7 @@ fn place(ui: &mut egui::Ui, p: &Palette, at: &At, sides: impl Iterator<Item = Si
         Place::NewFolder { .. } => "folder-plus",
         Place::Worn(Worn::Point(_) | Worn::WhereLast) => "paperclip",
         Place::Worn(Worn::Layer(_)) => "shirt-filled",
+        Place::Tag(tag) => return tag_place(ui, p, tag, at, sides),
     };
     let name = aurora_mcp::one_line(&(view.places)(place), 120);
     if let Place::NewFolder { name: new, within } = place {
@@ -315,6 +341,49 @@ fn place(ui: &mut egui::Ui, p: &Palette, at: &At, sides: impl Iterator<Item = Si
         let room = COUNT * sides.len() as f32;
         cut_name(ui, RichText::new(name.as_str()).strong().color(p.ink), room);
         sides.iter().for_each(|side| count(ui, p, *side, at));
+    });
+}
+
+/// A tag, as the viewer draws one wherever it shows it; what of it is new is
+/// the assistant's, and is quoted whole.
+fn tag_place(ui: &mut egui::Ui, p: &Palette, place: &TagPlace, at: &At, sides: impl Iterator<Item = Side>) {
+    let (known, new) = place.parts();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        widgets::glyph(ui, "tag-filled", p.violet_light, 15.0);
+        if place.is_new() {
+            tag(ui, p, tr!("agent-link-diff-new"));
+        }
+        if !known.is_empty() {
+            let pill = widgets::TagPill {
+                label: known,
+                max_width: ui.max_rect().width() - COUNT,
+                ..widgets::TagPill::default()
+            };
+            widgets::tag_pill(ui, p, &pill);
+        }
+        if place.is_new() {
+            // the dot says that it goes on
+            let text = if known.is_empty() { new.to_owned() } else { format!(".{new}") };
+            let characters = text.chars().count();
+            value(ui, p, &Shown::FromAssistant { quoted: text, characters });
+        }
+        for side in sides {
+            let count = side.of(at).len();
+            if count > 0 {
+                let text = format!("{}{}", side.sign().1, aurora_i18n::integer(count as i64));
+                ui.add(egui::Label::new(RichText::new(text).size(12.0).strong().color(side.color(p))).extend());
+            }
+        }
+    });
+}
+
+/// A folder the things stay in.
+fn source(ui: &mut egui::Ui, p: &Palette, folder: uuid::Uuid, view: &View<'_>) {
+    let name = aurora_mcp::one_line(&(view.places)(&Place::Folder(folder)), 120);
+    row(ui, &mut |ui| {
+        widgets::glyph(ui, "folder-filled", p.violet_light, 15.0);
+        cut_name(ui, RichText::new(name.as_str()).strong().color(p.ink), 0.0);
     });
 }
 
@@ -353,8 +422,13 @@ fn cut_name(ui: &mut egui::Ui, name: RichText, room: f32) {
     });
 }
 
-fn thing(ui: &mut egui::Ui, p: &Palette, delta: &Delta, side: Side, view: &View<'_>) {
-    let (icon, color) = (side.sign().0, side.color(p));
+/// `side`: it leaves the place above it, or arrives there; None: it stays.
+fn thing(ui: &mut egui::Ui, p: &Palette, delta: &Delta, side: Option<Side>, view: &View<'_>) {
+    let sign = |ui: &mut egui::Ui| {
+        if let Some(side) = side {
+            widgets::glyph(ui, side.sign().0, side.color(p), 13.0);
+        }
+    };
     // what the call did not name says so
     let too = match (delta.along, &delta.to) {
         (false, _) => None,
@@ -368,7 +442,7 @@ fn thing(ui: &mut egui::Ui, p: &Palette, delta: &Delta, side: Side, view: &View<
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.add_space(INDENT);
-                widgets::glyph(ui, icon, color, 13.0);
+                sign(ui);
                 if let (Place::Nowhere, Place::Folder(_)) = (&delta.from, &delta.to) {
                     tag(ui, p, tr!("agent-link-diff-new"));
                 }
@@ -382,7 +456,7 @@ fn thing(ui: &mut egui::Ui, p: &Palette, delta: &Delta, side: Side, view: &View<
     };
     row(ui, &mut |ui| {
         ui.add_space(INDENT);
-        widgets::glyph(ui, icon, color, 13.0);
+        sign(ui);
         let name = RichText::new(own_name(id, view.names)).size(12.5).color(p.ink);
         let gap = ui.spacing().item_spacing.x;
         let holds = delta.holds.map(|holds| {

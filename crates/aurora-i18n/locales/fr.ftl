@@ -16569,7 +16569,7 @@ inventory-folder-color-private = Ces couleurs ne sont visibles que par vous.
 inventory-folder-color-many = { $count } dossiers
 inventory-folder-color-none = Sélectionnez un dossier pour le colorer.
 inventory-tags = Étiquettes
-inventory-tags-enable-help = Ajoute « Étiquettes… » au menu d’un élément, pour classer et retrouver vos éléments avec vos propres étiquettes, et montre celles d’un élément dans ses détails. Les étiquettes restent sur cet ordinateur, sauf si vous les exportez : personne d’autre ne les voit.
+inventory-tags-enable-about = Ajoute « Étiquettes… » au menu d’un élément, pour classer et retrouver vos éléments avec vos propres étiquettes, et montre celles d’un élément dans ses détails. Les étiquettes restent sur cet ordinateur, sauf si vous les exportez ou connectez un assistant IA qui les lit : aucun autre résident ne les voit.
 inventory-tags-copy = Les copies gardent les étiquettes de leur original
 inventory-tags-copy-help = Quand vous copiez et collez des éléments dans l’inventaire, les copies reçoivent les mêmes étiquettes.
 inventory-tags-menu = Étiquettes…
@@ -16637,7 +16637,7 @@ inventory-tags-lost-forget-all-confirm = { $count ->
    *[other] Oublier les étiquettes de ces { $count } objets ?
 }
 inventory-tags-untagged = Sans étiquette
-inventory-tags-private-export = Les étiquettes restent sur cet ordinateur, sauf si vous les exportez. Personne d’autre ne les voit.
+inventory-tags-private-assistant = Les étiquettes restent sur cet ordinateur, sauf si vous les exportez ou connectez un assistant IA qui les lit. Aucun autre résident ne les voit.
 inventory-tags-export = Exporter…
 inventory-tags-import = Importer…
 inventory-tags-file-type = Étiquettes d’inventaire Aurora
@@ -18595,12 +18595,12 @@ import-li-levels-head = D’où vient le poids du téléchargement
 # Agent Link : l’assistant IA de l’utilisateur
 agent-link-title = Assistant IA
 agent-link-enable = Laisser mon assistant IA se connecter
-agent-link-enable-reach = Votre propre assistant IA, sur cet ordinateur, peut demander à chercher, lire et ranger votre inventaire, à changer ce que vous portez, et à voir des images de votre avatar. Vous acceptez chaque connexion dans le viewer, chaque image, et chaque modification sauf choix contraire. Désactivé, rien ne peut se connecter.
+agent-link-enable-does = Votre propre assistant IA, sur cet ordinateur, peut demander à chercher, lire, étiqueter et ranger votre inventaire, à changer ce que vous portez, et à voir des images de votre avatar. Vous acceptez chaque connexion dans le viewer, chaque image, et chaque modification sauf choix contraire. Désactivé, rien ne peut se connecter.
 agent-link-asks = Un assistant IA demande à se connecter
 agent-link-asks-hint = Répondez dans la fenêtre Assistant IA.
 agent-link-calls-itself = Il se présente comme « { $client } ».
 agent-link-claim = N’importe quel programme de cet ordinateur peut prendre ce nom. N’autorisez que si vous venez de lancer votre assistant.
-agent-link-accept-means = Autorisé, il peut lire votre inventaire jusqu’à sa déconnexion. Ce qu’il lit part chez la société de l’assistant. Il vous demande avant toute modification, et avant de voir votre avatar.
+agent-link-accept-grants = Autorisé, il peut lire votre inventaire et vos étiquettes jusqu’à sa déconnexion. Ce qu’il lit part chez la société de l’assistant. Il vous demande avant toute modification, et avant de voir votre avatar.
 agent-link-allow = Autoriser
 agent-link-refuse = Refuser
 agent-link-connected = Un assistant IA est connecté
@@ -18651,14 +18651,14 @@ agent-link-log-stopped = Vous l’avez déconnecté
 agent-link-log-turned-away = Vous avez refusé la connexion
 agent-link-log-off = Le lien a été fermé
 agent-link-disclosure-title = Avant de connecter un assistant IA
-agent-link-disclosure-what = Votre propre assistant IA, un programme de cet ordinateur, peut demander au viewer de chercher dans votre inventaire et de décrire vos objets : noms, descriptions, dossiers, dates, droits. Vous acceptez chaque connexion et pouvez y mettre fin à tout moment.
+agent-link-disclosure-reads = Votre propre assistant IA, un programme de cet ordinateur, peut demander au viewer de chercher dans votre inventaire et de décrire vos objets : noms, descriptions, dossiers, dates, droits, et vos propres étiquettes. Vous acceptez chaque connexion et pouvez y mettre fin à tout moment.
 agent-link-disclosure-provider = Ce qu’il lit quitte cet ordinateur : cela part chez la société de l’assistant que vous avez choisi, selon ses conditions et non celles d’Aurora.
 agent-link-disclosure-never = Il ne peut ni discuter, ni envoyer de messages, ni déplacer votre avatar, ni dépenser d’argent, ni rien supprimer, ni toucher au monde qui vous entoure. Il ne lit jamais vos conversations ni votre liste d’amis. Les cartes de visite et les repères sont exclus, sauf si vous les activez pour une connexion.
 agent-link-disclosure-log-read = Tout ce qu’il demande, tout ce qui lui est envoyé et ce que ses modifications ont fait est gardé dans un journal sur cet ordinateur pendant 30 jours. Vous pouvez le lire et le supprimer. Un assistant que vous autorisez peut relire ce que les modifications ont fait, y compris lors des connexions précédentes, pour remettre les choses en place.
 agent-link-disclosure-scripted = Un compte surtout piloté par un programme doit être déclaré à Second Life comme agent scripté. Ce lien est fait pour un assistant que vous dirigez vous-même.
 agent-link-turn-on = Activer
 agent-link-small-changes = Petites modifications de l’inventaire sans demander
-agent-link-small-changes-scope = Il peut déplacer vos affaires sans demande, jusqu’à { $cap } depuis votre dernière approbation, et seulement quand vous êtes à l’ordinateur. Au-delà, pour un nouveau dossier ou un changement de tenue, il demande toujours.
+agent-link-small-changes-reach = Il peut déplacer vos affaires, y mettre vos étiquettes existantes ou les en retirer, sans demande, jusqu’à { $cap } depuis votre dernière approbation, et seulement quand vous êtes à l’ordinateur. Au-delà, pour un nouveau dossier, une nouvelle étiquette ou un changement de tenue, il demande toujours.
 agent-link-small-changes-left = { $count ->
     [one] Encore { $count } élément avant qu’il demande
    *[other] Encore { $count } éléments avant qu’il demande
@@ -18688,13 +18688,43 @@ agent-link-value-only = Seulement ceux-ci
 agent-link-changing = Modification en cours : { $done } sur { $total }
 agent-link-running-waits = En attente : { $done } sur { $total }
 agent-link-undo = Annuler ses modifications
+agent-link-do-tag = { $count ->
+    [one] Étiqueter { $shown } objet
+   *[other] Étiqueter { $shown } objets
+    }
+agent-link-do-untag = { $count ->
+    [one] Retirer une étiquette de { $shown } objet
+   *[other] Retirer une étiquette de { $shown } objets
+    }
+agent-link-do-untag-several = { $count ->
+    [one] Retirer { $tags } étiquettes de { $shown } objet
+   *[other] Retirer { $tags } étiquettes de { $shown } objets
+    }
+agent-link-do-make-tags = { $count ->
+    [one] Créer { $shown } étiquette
+   *[other] Créer { $shown } étiquettes
+    }
+agent-link-tags-given = { $count ->
+    [one] Sur { $shown } qu’il a désigné.
+   *[other] Sur { $shown } qu’il a désignés ; les autres restent comme ils sont.
+    }
+agent-link-tags-in-folders = { $count ->
+    [one] Dans { $shown } dossier
+   *[other] Dans { $shown } dossiers
+    }
+agent-link-line-left-tagged = Laissés, déjà étiquetés :
+agent-link-line-left-not-tagged = Laissés, sans l’étiquette :
+agent-link-line-left-not-taggable = Laissés, dans la Corbeille ou dossiers :
+agent-link-line-tag = Avec l’étiquette :
+agent-link-line-tagged = Étiquetés :
+agent-link-undo-superseded = Sa dernière modification de vos étiquettes ne peut plus être annulée ici, car vos étiquettes ont changé depuis. L’annulation de la fenêtre Étiquettes revient en arrière pas à pas.
 agent-link-undo-scope = { $count ->
     [one] Remet { $count } élément comme avant, si vous ne l’avez pas changé depuis.
    *[other] Remet jusqu’à { $count } éléments comme avant : ceux que vous n’avez pas changés depuis.
     }
 agent-link-log-unasked = Modifié sans demander : { $tool }, { $count }
 agent-link-log-put-back-except = Une modification a été annulée, sauf { $count } laissés tels quels
-agent-link-disclosure-can-change = Il peut aussi déplacer les objets et les dossiers de votre inventaire, créer des dossiers, et mettre ou enlever vos vêtements et vos accessoires, ce que les autres voient. Vous approuvez chaque modification dans le viewer, sauf si vous laissez passer les petites de l’inventaire pour une connexion : un changement de tenue demande toujours. Vous pouvez annuler ce qu’il a fait.
+agent-link-disclosure-changes = Il peut aussi déplacer les objets et les dossiers de votre inventaire, créer des dossiers, étiqueter vos objets, et mettre ou enlever vos vêtements et vos accessoires, ce que les autres voient. Vous approuvez chaque modification dans le viewer, sauf si vous laissez passer les petites de l’inventaire pour une connexion : un changement de tenue demande toujours. Vous pouvez annuler ce qu’il a fait.
 agent-link-line-left-worn = Laissés, déjà portés :
 agent-link-line-left-not-worn = Laissés, non portés :
 agent-link-disclosure-pictures = Il peut demander des images de votre avatar, seul : personne d’autre et rien du lieu n’y figure. La question vous est posée à chaque fois, pour une image ou plusieurs angles à la fois, et l’activité montre chaque image envoyée.

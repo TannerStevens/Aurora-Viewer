@@ -79,6 +79,7 @@ fn look<'a>(inv: &'a Inventory, worn: &'a HashSet<Uuid>, friends_and_places: boo
         inv,
         worn,
         friends_and_places,
+        tags_on: true,
     }
 }
 

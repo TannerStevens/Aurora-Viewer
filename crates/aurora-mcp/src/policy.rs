@@ -142,10 +142,14 @@ pub fn needs_attention(spec: &ToolSpec) -> bool {
 
 /// Whether the user's choice for the session can stand for the approval of a
 /// small change: of their own inventory, that nobody else sees and that can
-/// be undone. It is the user's choice, never something a tool can claim; the
-/// core still counts what changes, and asks past [`crate::budget::SOFT_CAP`].
+/// be undone; or of this PC alone, for a tool made for it
+/// ([`ToolSpec::small_changes`]). It is the user's choice, never something a
+/// tool can claim; the core still counts what changes, and asks past
+/// [`crate::budget::SOFT_CAP`].
 pub fn may_run_unasked(spec: &ToolSpec, grants: &Grants, approval: Kind) -> bool {
-    grants.small_changes() && approval == Kind::Batch && spec.scope == Scope::INVENTORY && spec.flags == Flags::of(&[Flag::ReachesGrid])
+    let moves = spec.flags == Flags::of(&[Flag::ReachesGrid]);
+    let local = spec.small_changes && spec.flags == Flags::of(&[Flag::ChangesLocal]);
+    grants.small_changes() && approval == Kind::Batch && spec.scope == Scope::INVENTORY && (moves || local)
 }
 
 /// Applies the rules of every flag of the tool.
@@ -197,6 +201,7 @@ mod tests {
             requires: &[Requirement::BuildRightOnTarget(Coverage::All)],
             accepts: &[],
             each: None,
+            small_changes: false,
         }
     }
 

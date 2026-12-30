@@ -122,7 +122,7 @@ fn every_kind_of_change_has_its_name_in_the_log() {
     let tools = core.tools();
     let log = tools.as_array().into_iter().flatten().find(|tool| tool["name"] == "activity_log");
     let kinds = &log.expect("the tool")["inputSchema"]["properties"]["kind"]["enum"];
-    assert_eq!(kinds, &json!(["inventory", "outfit"]));
+    assert_eq!(kinds, &json!(["inventory", "outfit", "tags"]));
 }
 
 /// The cases of AGENTS.md, "Creators' permissions", through the whole of

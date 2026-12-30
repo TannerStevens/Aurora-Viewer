@@ -153,6 +153,10 @@ pub struct ToolSpec {
     /// that does not do the same to all of them: the core then reads `ids`,
     /// `set` and `kind` in each entry. None: once, beside the arguments.
     pub each: Option<&'static str>,
+    /// A change of this PC alone (a tag) that the user's choice for small
+    /// changes may cover too, as it does the moves of their inventory: only
+    /// for one that writes no word of the assistant's own without asking.
+    pub small_changes: bool,
 }
 
 /// The arguments the core reads and checks: a tool never declares them.
@@ -181,6 +185,9 @@ pub enum SpecError {
     /// Sends a picture and changes something: the request would say one of
     /// the two.
     ImageAndChange,
+    /// Counted with the small changes, yet not a change of the user's own
+    /// inventory on this PC alone.
+    NotSmall,
 }
 
 impl ToolSpec {
@@ -241,6 +248,9 @@ impl ToolSpec {
         }
         if has(Flag::SendsImage) && self.flags.writes() {
             return Err(SpecError::ImageAndChange);
+        }
+        if self.small_changes && !(self.scope == Scope::INVENTORY && self.flags == Flags::of(&[Flag::ChangesLocal])) {
+            return Err(SpecError::NotSmall);
         }
         Ok(())
     }
@@ -339,6 +349,7 @@ mod tests {
             requires,
             accepts: &[],
             each: None,
+            small_changes: false,
         }
     }
 
@@ -384,6 +395,14 @@ mod tests {
         for change in [ChangesLocal, ReachesGrid] {
             assert_eq!(tool(&[SendsImage, change], &[]).check(), Err(SpecError::ImageAndChange));
         }
+        let small = |scope, flags: &[Flag]| ToolSpec {
+            small_changes: true,
+            scope,
+            ..tool(flags, &[])
+        };
+        assert_eq!(small(Scope::INVENTORY, &[ChangesLocal]).check(), Ok(()));
+        assert_eq!(small(Scope::WORLD, &[ChangesLocal]).check(), Err(SpecError::NotSmall));
+        assert_eq!(small(Scope::INVENTORY, &[ReachesGrid]).check(), Err(SpecError::NotSmall));
     }
 
     #[test]
@@ -422,6 +441,7 @@ mod tests {
         let full = ToolSpec {
             accepts: &[EntityKind::Item, EntityKind::Folder],
             each: None,
+            small_changes: false,
             schema: || json!({ "type": "object", "properties": { "tag": {} }, "required": ["tag"] }),
             ..tool(&[], CLIP)
         };
@@ -438,6 +458,7 @@ mod tests {
         let list = ToolSpec {
             accepts: &[EntityKind::Item, EntityKind::Folder],
             each: Some("moves"),
+            small_changes: false,
             schema: || {
                 let entry = json!({ "type": "object", "properties": { "to": {} }, "required": ["to"] });
                 json!({ "type": "object", "properties": { "moves": { "type": "array", "items": entry } } })

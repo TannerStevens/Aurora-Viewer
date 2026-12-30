@@ -49,6 +49,7 @@ impl Builtin {
             requires: &[],
             accepts: &[],
             each: None,
+            small_changes: false,
         };
         match self {
             Builtin::Status => read(
@@ -63,9 +64,9 @@ impl Builtin {
                 "What your own changes did, the newest first, so that you can put things back yourself where undo_last_batch does \
 not do: each thing with where it was before (`from`) and where it went (`to`). It lists only the changes made through this link, \
 those of earlier connections included, and the undoing of them; never what the user did in the viewer, nor what you read. Names \
-are those of now. `did` counts what became of the things; `sent_not_seen` was sent and never seen done. The first 10 things of \
+are those of now. For tags, a row is one thing and one `tag`. `did` counts what became of the things; `sent_not_seen` was sent and never seen done. The first 10 things of \
 each change are shown: when `more_things` is there, call again with its `job` to page through all of them. Read further with \
-`offset`, from `next_offset`. It changes nothing: move or wear things with the other tools.",
+`offset`, from `next_offset`. It changes nothing: move, wear or tag things with the other tools.",
                 super::activity::schema,
             ),
             Builtin::Undo => ToolSpec {
@@ -73,7 +74,8 @@ each change are shown: when `more_things` is there, call again with its `job` to
                 ..read(
                     "undo_last_batch",
                     "Asks the user to undo your last change of this session: what is still where that change left it goes back. \
-Small changes made without asking are undone together.",
+Small changes made without asking are undone together. A change of tags is passed over when the tags were changed since, \
+by the user for one: activity_log tells what it did.",
                     nothing,
                 )
             },

@@ -161,7 +161,9 @@ pub trait Host {
     /// The job is over, whatever it was doing.
     fn cancel(&mut self, job: JobId);
     /// What can be put back of the change `job` made: all of it, or what was
-    /// done before it failed or was stopped. None: nothing.
+    /// done before it failed or was stopped. None: nothing. For a change of
+    /// this PC alone it is asked at each frame: the user may have taken it
+    /// back in a window of the viewer.
     fn undoable(&mut self, job: JobId) -> Option<Undoable>;
     /// Put back what `target` changed, only where nothing changed it since.
     /// If it lasts, the steps come under `job`.
@@ -357,6 +359,10 @@ struct UndoStep {
     /// The user approved it, rather than let it run unasked.
     approved: bool,
     things: u32,
+    /// Putting it back sends something.
+    grid: bool,
+    /// See [`crate::job::Undoable::superseded`]: it is passed over for now.
+    superseded: bool,
 }
 
 pub struct Core {
@@ -618,7 +624,9 @@ impl Core {
         // a client may leave out the arguments of a tool that has none
         let arguments = if arguments.is_null() { json!({}) } else { arguments };
         ToolSpec::check_shape(&self.schema(&spec, builtin), &arguments)?;
-        self.check_grid(&spec, 1, now)?;
+        if builtin != Some(Builtin::Undo) || self.any_reaches_grid(&self.undo_group(self.session_jobs_from)) {
+            self.check_grid(&spec, 1, now)?;
+        }
         let session = self.session.as_mut().ok_or(Refusal::NoSession)?;
         let selections = select(&spec, &arguments, session, now)?;
         let need = need(&spec, &arguments, verdict.area.as_ref(), host)?;
@@ -806,19 +814,21 @@ impl Core {
         }
         self.room_for_a_job()?;
         let id = self.next_job();
+        self.refresh_undos(host);
         let undoes = match ready.builtin {
             Some(Builtin::Undo) => self.undo_group(self.session_jobs_from),
             _ => Vec::new(),
         };
         let proposal = if ready.builtin == Some(Builtin::Undo) {
             if undoes.is_empty() {
-                return Err(Refusal::NothingToUndo);
+                return Err(self.no_undo(self.session_jobs_from));
             }
             builtin::undo_proposal(self.things(&undoes))
         } else {
             host.prepare(id, &ready.call)?
         };
-        let checked = self.check_proposal(host, &ready, kind, &proposal, now).and_then(|()| {
+        let local = !undoes.is_empty() && !self.any_reaches_grid(&undoes);
+        let checked = self.check_proposal(host, &ready, kind, &proposal, local, now).and_then(|()| {
             // (last: a call refused for another reason uses nothing up)
             if ready.spec.flags.has(Flag::SendsImage) && !self.looks.take(now.instant) {
                 return Err(Refusal::LooksTooSoon);
@@ -875,7 +885,16 @@ impl Core {
             .find(|job| job.is_change() && matches!(job.state, State::Running { .. }))
     }
 
-    fn check_proposal(&mut self, host: &mut dyn Host, ready: &Ready, kind: Kind, proposal: &Proposal, now: Now) -> Result<(), Refusal> {
+    /// `local`: an undo that sends nothing, whatever its tool declares.
+    fn check_proposal(
+        &mut self,
+        host: &mut dyn Host,
+        ready: &Ready,
+        kind: Kind,
+        proposal: &Proposal,
+        local: bool,
+        now: Now,
+    ) -> Result<(), Refusal> {
         if kind == Kind::Plan && !proposal.preview {
             return Err(Refusal::NoPreview);
         }
@@ -888,7 +907,9 @@ impl Core {
                 return Err(Refusal::NothingToChange);
             }
         }
-        self.check_grid(&ready.spec, proposal.grid_actions, now)?;
+        if !local {
+            self.check_grid(&ready.spec, proposal.grid_actions, now)?;
+        }
         let room = host.facts().room.map_or(0, |room| room.left());
         if proposal.creations > room {
             return Err(Refusal::TooManyObjects);
@@ -929,9 +950,13 @@ impl Core {
 
     fn apply(&mut self, host: &mut dyn Host, job: &mut Job, now: Now) {
         // the world has moved on while the user read: the rules again
-        let checked = self
-            .recheck(host, &mut job.ready)
-            .and_then(|()| self.check_grid(&job.ready.spec, job.actions_left.unwrap_or(0), now));
+        let local = !job.undoes.is_empty() && !self.any_reaches_grid(&job.undoes);
+        let checked = self.recheck(host, &mut job.ready).and_then(|()| {
+            if local {
+                return Ok(());
+            }
+            self.check_grid(&job.ready.spec, job.actions_left.unwrap_or(0), now)
+        });
         if let Err(why) = checked {
             self.stop_job(host, job, State::Failed(why), now);
             return;
@@ -1035,14 +1060,50 @@ impl Core {
 
     /// The changes one undo puts back, among those from the job `from` on:
     /// the last one when the user approved it, else all those that ran
-    /// unasked since. The one to put back first is the last.
+    /// unasked since. The one to put back first is the last. One that
+    /// something else came over is passed over: it holds no other back.
     fn undo_group(&self, from: u64) -> Vec<JobId> {
-        let approved = self.undos.last().is_some_and(|step| step.approved);
-        let group = self.undos.iter().rev().take_while(|step| !step.approved).count();
+        let steps: Vec<&UndoStep> = self.undos.iter().filter(|step| !step.superseded).collect();
+        let approved = steps.last().is_some_and(|step| step.approved);
+        let group = steps.iter().rev().take_while(|step| !step.approved).count();
         let group = if approved { 1 } else { group };
-        let start = self.undos.len() - group;
-        let own = |step: &&UndoStep| step.job.0 >= from;
-        self.undos[start..].iter().filter(own).map(|step| step.job).collect()
+        let own = |step: &&&UndoStep| step.job.0 >= from;
+        steps[steps.len() - group..].iter().filter(own).map(|step| step.job).collect()
+    }
+
+    fn any_reaches_grid(&self, jobs: &[JobId]) -> bool {
+        self.undos.iter().any(|step| step.grid && jobs.contains(&step.job))
+    }
+
+    /// Why there is no undo, among the changes from the job `from` on.
+    fn no_undo(&self, from: u64) -> Refusal {
+        if self.undos.iter().any(|step| step.superseded && step.job.0 >= from) {
+            Refusal::ChangedSince
+        } else {
+            Refusal::NothingToUndo
+        }
+    }
+
+    /// The changes of this PC alone are the user's to take back or to go over
+    /// in the viewer's own windows: what of them can still be undone here.
+    fn refresh_undos(&mut self, host: &mut dyn Host) {
+        let mut gone = Vec::new();
+        for step in self.undos.iter_mut().filter(|step| !step.grid) {
+            match host.undoable(step.job) {
+                Some(undo) => (step.things, step.superseded) = (undo.things, undo.superseded),
+                None => gone.push(step.job),
+            }
+        }
+        for job in gone {
+            self.undos.retain(|step| step.job != job);
+            host.forget(job);
+        }
+    }
+
+    /// The last change can no longer be undone here, because something else
+    /// changed the same things since.
+    pub fn undo_superseded(&self) -> bool {
+        self.undos.last().is_some_and(|step| step.superseded)
     }
 
     fn things(&self, jobs: &[JobId]) -> u32 {
@@ -1067,7 +1128,11 @@ impl Core {
         if host.facts().rlva_held {
             return Err(Refusal::RlvaHeld);
         }
-        self.grid.open()?;
+        self.refresh_undos(host);
+        // (a change that runs goes first in the group once it is stopped)
+        if self.changing().is_some() || self.any_reaches_grid(&self.undo_group(0)) {
+            self.grid.open()?;
+        }
         if self.changing().is_some_and(|job| !job.undoes.is_empty()) {
             return Err(Refusal::ChangeRunning);
         }
@@ -1082,7 +1147,7 @@ impl Core {
         }
         let group = self.undo_group(0);
         if group.is_empty() {
-            return Err(Refusal::NothingToUndo);
+            return Err(self.no_undo(0));
         }
         let id = self.next_job();
         let spec = Builtin::Undo.spec();
@@ -1125,8 +1190,13 @@ impl Core {
     fn undo_next(&mut self, host: &mut dyn Host, job: &mut Job, now: Now) {
         while let Some(target) = job.undoes.last().copied() {
             if !self.undos.iter().any(|step| step.job == target) {
-                self.finish(host, job, State::Failed(Refusal::NothingToUndo), now);
-                return;
+                // taken back in the viewer since: it holds no other back
+                job.undoes.pop();
+                if job.undoes.is_empty() && job.outputs.is_empty() {
+                    self.finish(host, job, State::Failed(Refusal::NothingToUndo), now);
+                    return;
+                }
+                continue;
             }
             match host.undo(job.id, target) {
                 Applied::Done(output) => self.undone(host, job, output, now),
@@ -1190,6 +1260,8 @@ impl Core {
             tool: job.ready.spec.name,
             approved: !job.ready.unasked,
             things: undo.things,
+            grid: job.ready.spec.flags.has(Flag::ReachesGrid),
+            superseded: undo.superseded,
         });
     }
 
@@ -1227,6 +1299,7 @@ impl Core {
             }
             self.jobs.insert(at, job);
         }
+        self.refresh_undos(host);
         replies
     }
 

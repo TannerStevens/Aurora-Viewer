@@ -94,6 +94,10 @@ enum Demo {
     /// It gathers a creator's oldest objects, close to the thousand a request
     /// may move, from hundreds of folders.
     Gathers { auto: bool },
+    /// It makes tags, puts one on a creator's thousands of objects from before
+    /// animesh, takes it off a few, and puts it back from what the log says.
+    /// `undo`: the user takes back the thousands instead.
+    Tags { auto: bool, undo: bool },
 }
 
 impl Demo {
@@ -109,6 +113,7 @@ impl Demo {
                 | Demo::Small { auto: true }
                 | Demo::Organizes { auto: true }
                 | Demo::Gathers { auto: true }
+                | Demo::Tags { auto: true, .. }
         )
     }
 }
@@ -132,6 +137,9 @@ fn demo_mode() -> Option<Demo> {
         "organize-auto" => Some(Demo::Organizes { auto: true }),
         "bulk" => Some(Demo::Gathers { auto: false }),
         "bulk-auto" => Some(Demo::Gathers { auto: true }),
+        "tags" => Some(Demo::Tags { auto: false, undo: false }),
+        "tags-auto" => Some(Demo::Tags { auto: true, undo: false }),
+        "tags-undo" => Some(Demo::Tags { auto: true, undo: true }),
         "" | "0" => None,
         _ => Some(Demo::Asks),
     }
@@ -186,6 +194,7 @@ impl App {
             // (the links of objects that just arrived included: they are
             // written to the outfit too)
             busy: !self.inventory_ui.external_edit_ready() || self.world.inventory.undo.busy() || self.appearance_ui.pending.is_some(),
+            tags_on: self.settings.inventory.tags_enabled,
             look: self.agent_look_readiness(),
             now: crate::mcp::now(),
         };
@@ -363,6 +372,7 @@ impl App {
             prompt: self.mcp.prompt(),
             running: self.mcp.running(),
             undo: self.mcp.can_undo(),
+            undo_superseded: self.mcp.undo_superseded(),
             names: &|id| crate::world::inventory::actions::name(&self.world.inventory, id),
             places: &|place| crate::mcp::place_name(&self.world, place),
             activity: self.mcp.activity(),
@@ -413,7 +423,7 @@ impl App {
     }
 
     /// AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small|
-    /// organize|bulk: the link in the demo, with an assistant (`aurora_mcp_link::demo_client`) that
+    /// organize|bulk|tags: the link in the demo, with an assistant (`aurora_mcp_link::demo_client`) that
     /// connects and reads or tidies the demo's inventory. Everything stays on
     /// 127.0.0.1.
     pub(super) fn demo_agent_link_steps(&mut self) {
@@ -439,10 +449,14 @@ impl App {
                 let now = crate::mcp::now().unix as i64;
                 crate::world::inventory::demo::seed_products(&mut self.world.inventory, self.world.agent_id, now);
             }
-            if let Demo::Gathers { .. } = mode
+            if let Demo::Gathers { .. } | Demo::Tags { .. } = mode
                 && !crate::world::inventory::demo::creator()
             {
                 self.seed_demo_creator();
+            }
+            if let Demo::Tags { .. } = mode {
+                self.settings.inventory.tags_enabled = true;
+                crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
             }
         }
         if self.frame_count > 300
@@ -472,20 +486,35 @@ impl App {
     /// approved after a while on screen; then, for `move-auto` and
     /// `organize-auto`, Undo. For `wear-auto`, both requests are approved, then
     /// the last one is undone; for `look-auto`, `log-auto` and `bulk-auto`, all
-    /// are approved.
+    /// are approved; for `tags-auto` too, then the last is undone, with the tag
+    /// in sight in the inventory; for `tags-undo`, the second is undone.
     fn demo_agent_link_clicks(&mut self, mode: Demo) {
         if let Demo::Wears { auto: true }
         | Demo::Looks { auto: true }
         | Demo::Logs { auto: true }
         | Demo::Organizes { auto: true }
-        | Demo::Gathers { auto: true } = mode
+        | Demo::Gathers { auto: true }
+        | Demo::Tags { auto: true, .. } = mode
         {
+            if let Demo::Tags { .. } = mode
+                && self.frame_count == 1560
+                && let Ok(tag) = crate::world::inventory::tags::TagPath::parse("object.pre-animesh")
+            {
+                self.panels.inventory = true;
+                crate::ui::inventory::browse_tag(&self.world.inventory, &mut self.inventory_ui, &self.settings.inventory, &tag);
+            }
             if self.frame_count >= 900 && self.frame_count % 600 == 300 {
-                if let Some(job) = self.mcp.prompt().map(|(job, _)| job) {
+                if let Demo::Tags { undo: true, .. } = mode
+                    && self.frame_count >= 2100
+                {
+                    if self.frame_count == 2100 {
+                        self.agent_link_action(Action::Undo);
+                    }
+                } else if let Some(job) = self.mcp.prompt().map(|(job, _)| job) {
                     self.agent_link_action(Action::Answer(job, true));
                 } else if matches!(
                     (mode, self.frame_count),
-                    (Demo::Wears { .. }, 3300) | (Demo::Organizes { .. }, 2100)
+                    (Demo::Wears { .. }, 3300) | (Demo::Organizes { .. }, 2100) | (Demo::Tags { .. }, 3300)
                 ) {
                     self.agent_link_action(Action::Undo);
                 }
@@ -657,6 +686,49 @@ fn script(mode: Demo) -> Script {
                 }
             })
         }
+        Demo::Tags { .. } => Box::new(move |last| {
+            const TAG: &str = "object.pre-animesh";
+            step += 1;
+            let result = &last["result"];
+            Some(match step {
+                1 => ("tags_list", json!({})),
+                2 => {
+                    let tags = [
+                        "object.post-animesh",
+                        "style.modern.kitchen",
+                        "style.modern.lounge",
+                        "style.rustic.garden",
+                        "style.rustic.kitchen",
+                    ];
+                    ("tags_create", json!({ "tags": tags }))
+                }
+                3 => {
+                    let days = (crate::mcp::now().unix as i64 - crate::world::inventory::demo::ANIMESH) / 86_400;
+                    (
+                        "inventory_search",
+                        json!({ "types": ["object"], "older_than_days": days, "limit": 3 }),
+                    )
+                }
+                4 => ("tags_assign", json!({ "changes": [{ "tags": [TAG], "set": last["set"]["id"] }] })),
+                5 => ("inventory_search", json!({ "tag": TAG, "sort": "newest", "limit": 12 })),
+                6 => {
+                    let rows = result["rows"].as_array().cloned().unwrap_or_default();
+                    let ids: Vec<Value> = rows.iter().map(|row| id(&row["id"], "item")).collect();
+                    ("tags_unassign", json!({ "changes": [{ "tags": [TAG], "ids": ids }] }))
+                }
+                7 => ("activity_log", json!({ "kind": "tags", "minutes": 5, "limit": 20 })),
+                // (that one shows the first ten things of each change)
+                8 => ("activity_log", json!({ "job": result["changes"][0]["job"], "limit": 200 })),
+                9 => {
+                    let rows = result["change"]["things"].as_array().cloned().unwrap_or_default();
+                    let off = rows.iter().filter(|row| row["did"] == "untagged");
+                    let ids: Vec<Value> = off.map(|row| id(&row["id"], "item")).collect();
+                    ("tags_assign", json!({ "changes": [{ "tags": [TAG], "ids": ids }] }))
+                }
+                10 => ("tags_list", json!({ "under": "object" })),
+                _ => return None,
+            })
+        }),
         Demo::Small { .. } => Box::new(move |last| {
             step += 1;
             let result = &last["result"];

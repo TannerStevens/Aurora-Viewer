@@ -1,0 +1,551 @@
+//! Through the core and the real tools.
+
+use super::*;
+use crate::mcp::{Around, Providers, Viewer, all_providers};
+use crate::world::World;
+use crate::world::inventory::{FetchState, Folder};
+use aurora_mcp::approval::{Prompt, Shown};
+use aurora_mcp::budget::Limits;
+use aurora_mcp::diff::Place;
+use aurora_mcp::policy::Attended;
+use aurora_mcp::session::Choice;
+use aurora_mcp::{Core, Now, Reply};
+use aurora_net::inventory::{InvFolder, InvItem};
+use std::time::{Duration, Instant};
+
+const ME: Uuid = Uuid::from_u128(0xA);
+const ROOT: Uuid = Uuid::from_u128(1);
+const LIBRARY: Uuid = Uuid::from_u128(2);
+const BIN: Uuid = Uuid::from_u128(3);
+const BOXES: Uuid = Uuid::from_u128(4);
+
+struct Test {
+    core: Core,
+    providers: Providers,
+    world: World,
+    around: Around,
+    start: Instant,
+    seconds: u64,
+}
+
+impl Test {
+    /// Items 100 to 109 at the top, a session accepted, the user present.
+    fn new() -> Test {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = ME;
+        let inv = &mut world.inventory;
+        (inv.owner, inv.root, inv.lib_root) = (ME, ROOT, LIBRARY);
+        for (id, parent, name, kind) in [
+            (ROOT, Uuid::nil(), "My Inventory", 8),
+            (LIBRARY, Uuid::nil(), "Library", 8),
+            (BIN, ROOT, "Trash", TRASH),
+            (BOXES, ROOT, "Boxes", -1),
+        ] {
+            let info = InvFolder {
+                id,
+                parent,
+                name: name.into(),
+                type_default: kind,
+                ..InvFolder::default()
+            };
+            let folder = Folder {
+                info,
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: id == LIBRARY,
+            };
+            inv.folders.insert(id, folder);
+            if let Some(parent) = inv.folders.get_mut(&parent) {
+                parent.children.push(id);
+            }
+        }
+        let start = Instant::now();
+        let now = Now { instant: start, unix: 0 };
+        let mut core = Core::new(Limits::default(), Default::default(), now);
+        let providers = Providers::new(all_providers(), &mut core);
+        assert!(core.connect("Test", now).is_ok());
+        core.accept(now);
+        let mut test = Test {
+            core,
+            providers,
+            world,
+            around: Around {
+                attended: Attended::Present,
+                ..Around::default()
+            },
+            start,
+            seconds: 0,
+        };
+        for n in 100..110 {
+            test.add(n, ROOT, |_| {});
+        }
+        test
+    }
+
+    fn add(&mut self, n: u128, parent: Uuid, change: impl FnOnce(&mut InvItem)) -> Uuid {
+        let mut item = InvItem {
+            id: Uuid::from_u128(n),
+            parent,
+            name: format!("item {n}"),
+            asset_type: 6,
+            inv_type: 6,
+            asset_id: Uuid::from_u128(n + 0x10_0000),
+            owner: ME,
+            ..InvItem::default()
+        };
+        change(&mut item);
+        let id = item.id;
+        self.world.inventory.items.insert(id, item);
+        if let Some(parent) = self.world.inventory.folders.get_mut(&parent) {
+            parent.items.push(id);
+        }
+        self.world.inventory.generation += 1;
+        id
+    }
+
+    fn with<R>(&mut self, act: impl FnOnce(&mut Core, &mut Viewer<'_>, Now) -> R) -> R {
+        let now = Now {
+            instant: self.start + Duration::from_secs(self.seconds),
+            unix: self.seconds,
+        };
+        let mut sends = Vec::new();
+        let mut viewer = Viewer {
+            providers: &mut self.providers,
+            world: &mut self.world,
+            around: &self.around,
+            look: &mut crate::mcp::look::Desk::default(),
+            sends: &mut sends,
+            log: None,
+        };
+        let result = act(&mut self.core, &mut viewer, now);
+        assert!(sends.is_empty(), "a tag never goes to the grid: {sends:?}");
+        result
+    }
+
+    fn call(&mut self, tool: &str, args: Value) -> Reply {
+        self.seconds += 1;
+        self.with(|core, viewer, now| core.call(viewer, 1, tool, args, now))
+            .expect("no land needed")
+    }
+
+    fn refused(&mut self, tool: &str, args: Value) -> Refusal {
+        match self.call(tool, args) {
+            Reply::Refused(why) => why,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn done(&mut self, tool: &str, args: Value) -> Value {
+        match self.call(tool, args) {
+            Reply::Done(body) => body,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn asked(&mut self, tool: &str, args: Value) -> JobId {
+        match self.call(tool, args) {
+            Reply::Pending(job) => job,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn prompt(&self) -> &Prompt {
+        self.core.prompts().next().expect("a request").1
+    }
+
+    fn answer(&mut self, job: JobId) -> Result<Value, Refusal> {
+        self.with(|core, viewer, now| core.answer(viewer, job, true, now));
+        self.outcome(job)
+    }
+
+    fn outcome(&mut self, job: JobId) -> Result<Value, Refusal> {
+        for _ in 0..3 {
+            self.seconds += 1;
+            self.with(|core, viewer, now| core.poll(viewer, now));
+        }
+        match self.core.jobs().find(|(id, ..)| *id == job).expect("the job").2 {
+            aurora_mcp::job::State::Done(body) => Ok(body["result"].clone()),
+            aurora_mcp::job::State::Failed(why) => Err(*why),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Without a request.
+    fn unasked(&mut self, tool: &str, args: Value) -> Value {
+        let job = self.asked(tool, args);
+        assert!(self.core.prompts().next().is_none(), "it asks");
+        self.outcome(job).expect("done")
+    }
+
+    fn approved(&mut self, tool: &str, args: Value) -> Value {
+        let job = self.asked(tool, args);
+        self.answer(job).expect("done")
+    }
+
+    fn undo(&mut self) -> Result<Value, Refusal> {
+        let job = self.with(|core, viewer, now| core.undo_last(viewer, now))?;
+        // (the last of the group)
+        self.outcome(job).map(|undone| undone[0].clone())
+    }
+
+    /// The user's own change of the tags.
+    fn user(&mut self, items: &[u128], tag: &str) {
+        let inv = &mut self.world.inventory;
+        let items = items.iter().filter_map(|n| tags::snapshot(inv, Uuid::from_u128(*n))).collect();
+        let tag = TagPath::parse(tag).expect("a path");
+        inv.tags.step(vec![Change::Assign { items, tag }], true).expect("tagged");
+    }
+
+    fn tags_of(&self, n: u128) -> Vec<String> {
+        let tags = &self.world.inventory.tags;
+        tags.of(Uuid::from_u128(n)).iter().map(|tag| tags.path(*tag).to_string()).collect()
+    }
+
+    fn last_change(&mut self) -> Value {
+        self.done("activity_log", json!({ "limit": 1 }))["result"]["changes"][0].clone()
+    }
+}
+
+fn ids(items: impl IntoIterator<Item = u128>) -> Vec<String> {
+    items.into_iter().map(|n| Uuid::from_u128(n).to_string()).collect()
+}
+
+fn on(tags: &[&str], items: impl IntoIterator<Item = u128>) -> Value {
+    json!({ "changes": [{ "tags": tags, "ids": ids(items) }] })
+}
+
+fn line(prompt: &Prompt, label: &str) -> i64 {
+    let find = |line: &&aurora_mcp::approval::Line| line.label == label;
+    match prompt.lines.iter().find(find).map(|line| &line.value) {
+        Some(Shown::Number(n)) => *n,
+        None => 0,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn makes(prompt: &Prompt) -> Vec<(String, String)> {
+    let tag = |at: &aurora_mcp::diff::At| match &at.place {
+        Place::Tag(tag) if tag.is_new() => Some((tag.parts().0.to_owned(), tag.parts().1.to_owned())),
+        _ => None,
+    };
+    prompt.places.iter().filter_map(tag).collect()
+}
+
+#[test]
+fn what_can_have_a_tag_gets_it_and_the_rest_is_counted() {
+    let mut t = Test::new();
+    t.user(&[100], "object.prim");
+    t.add(200, BIN, |_| {});
+    t.add(201, LIBRARY, |_| {});
+    // a link stands for what it points at
+    t.add(202, ROOT, |it| {
+        it.asset_type = 24;
+        it.asset_id = Uuid::from_u128(101);
+    });
+    t.add(203, ROOT, |it| (it.asset_type, it.inv_type) = (3, 3));
+    let job = t.asked("tags_assign", on(&["object.prim"], [100, 101, 200, 201, 202, 203, 4, 999]));
+    let prompt = t.prompt();
+    assert_eq!((prompt.action, prompt.count), ("tags_assign", 2), "101 and the Library's");
+    assert!(!prompt.words, "the tag is the user's own");
+    assert_eq!(line(prompt, "left_tagged"), 1);
+    assert_eq!(line(prompt, "left_not_taggable"), 2, "in the Trash, and a folder");
+    assert_eq!(line(prompt, "left_protected"), 1, "a landmark, not shared");
+    assert_eq!(line(prompt, "left_unknown"), 1);
+    assert_eq!(prompt.sources.len(), 2, "each folder once");
+    let result = t.answer(job).expect("done");
+    assert_eq!(result["done"], 2);
+    for n in [101, 201] {
+        assert_eq!(t.tags_of(n), ["object.prim"]);
+    }
+    assert!(t.tags_of(200).is_empty() && t.tags_of(203).is_empty());
+    assert_eq!(t.refused("tags_assign", on(&["object.prim"], [100, 101])), Refusal::NothingToChange);
+}
+
+#[test]
+fn a_search_is_tagged_whole_in_one_request_and_one_undo() {
+    let mut t = Test::new();
+    for n in 0..5000 {
+        t.add(10_000 + n, if n % 2 == 0 { ROOT } else { BOXES }, |it| {
+            it.name = format!("chair {n}")
+        });
+    }
+    let found = t.done("inventory_search", json!({ "text": "chair", "limit": 1 }));
+    let args = json!({ "changes": [{ "tags": ["object.old", "style.wood"], "set": found["set"]["id"] }] });
+    let job = t.asked("tags_assign", args);
+    let prompt = t.prompt();
+    assert_eq!((prompt.count, prompt.diff.len()), (5000, 10_000), "things are counted, not tags");
+    assert_eq!(
+        prompt.sources.iter().map(|from| from.things.len()).collect::<Vec<_>>(),
+        [2500, 2500]
+    );
+    let new = [("", "object"), ("", "object.old"), ("", "style"), ("", "style.wood")];
+    assert_eq!(makes(prompt), new.map(|(known, new)| (known.to_owned(), new.to_owned())));
+    assert!(prompt.words);
+    let result = t.answer(job).expect("done");
+    assert_eq!((&result["done"], &result["left_as_they_are"]), (&json!(5000), &json!(0)));
+    assert_eq!(result["new_tags"].as_array().map(Vec::len), Some(4));
+    assert_eq!(t.tags_of(12_345), ["object.old", "style.wood"]);
+    assert_eq!(t.core.can_undo(), Some(5000));
+    // the log goes through them, a page at a time
+    let change = t.last_change();
+    assert_eq!((&change["kind"], &change["outcome"]), (&json!("tags"), &json!("done")));
+    assert_eq!(change["did"]["tagged"], 10_000);
+    let page = t.done("activity_log", json!({ "job": change["job"], "offset": 9000, "limit": 200 }));
+    let things = page["result"]["change"]["things"].as_array().expect("rows");
+    assert_eq!(things.len(), 200);
+    assert_eq!(
+        (&things[0]["did"], &things[0]["tag"]["untrusted"]),
+        (&json!("tagged"), &json!("style.wood"))
+    );
+    let back = t.undo().expect("undone");
+    assert_eq!((&back["put_back"], &back["left_as_they_are"]), (&json!(5000), &json!(0)));
+    assert!(t.tags_of(12_345).is_empty());
+    assert!(t.world.inventory.tags.roots().is_empty(), "the tags it made go too");
+}
+
+#[test]
+fn a_new_tag_shows_what_of_it_is_new() {
+    let mut t = Test::new();
+    t.user(&[100], "object.prim");
+    t.asked("tags_assign", on(&["object.old.wood"], [101]));
+    let new = [("object", "old"), ("object", "old.wood")];
+    assert_eq!(makes(t.prompt()), new.map(|(known, new)| (known.to_owned(), new.to_owned())));
+}
+
+#[test]
+fn tags_are_made_alone_and_always_with_the_users_word() {
+    let mut t = Test::new();
+    t.core.choose(Choice::SmallChanges, true, Now { instant: t.start, unix: 0 });
+    let job = t.asked("tags_create", json!({ "tags": ["style.modern", "style.old", "Style.Modern"] }));
+    let prompt = t.prompt();
+    assert_eq!((prompt.action, prompt.count), ("tags_create", 3), "style itself is made too");
+    let result = t.answer(job).expect("done");
+    assert_eq!(result["new_tags"].as_array().map(Vec::len), Some(3));
+    assert_eq!(t.refused("tags_create", json!({ "tags": ["style.old"] })), Refusal::NothingToChange);
+    let back = t.undo().expect("undone");
+    assert_eq!(back["put_back"], 3);
+    assert!(t.world.inventory.tags.roots().is_empty());
+    let many: Vec<String> = (0..100).map(|n| format!("a.b{n}")).collect();
+    assert_eq!(t.refused("tags_create", json!({ "tags": many })), plan_too_many());
+}
+
+fn plan_too_many() -> Refusal {
+    Refusal::BadArguments("One call names, or makes with those above them, 100 tags at most.")
+}
+
+#[test]
+fn a_new_name_hides_nothing() {
+    let mut t = Test::new();
+    for name in ["a\u{3164}b", "a\u{115f}", "z\u{301}\u{302}\u{303}\u{304}"] {
+        assert!(
+            matches!(t.refused("tags_create", json!({ "tags": [name] })), Refusal::BadArguments(_)),
+            "{name:?}"
+        );
+    }
+    // words of languages with marks, and of any script
+    for name in ["vêtements.été", "หมวก.ใหญ่", "कपड़े", "服.帽子"] {
+        t.asked("tags_create", json!({ "tags": [name] }));
+        t.with(|core, viewer, now| {
+            let job = core.prompts().next().expect("a request").0;
+            core.answer(viewer, job, false, now)
+        });
+        t.seconds += 60;
+        t.with(|core, viewer, now| core.poll(viewer, now));
+    }
+}
+
+#[test]
+fn small_changes_run_unasked_and_count_each_tag_on_each_thing() {
+    let mut t = Test::new();
+    t.user(&[109], "one");
+    t.user(&[109], "two");
+    t.core.choose(Choice::SmallChanges, true, Now { instant: t.start, unix: 0 });
+    // 9 things with 2 tags: 18 of the 25
+    let result = t.unasked("tags_assign", on(&["one", "two"], 100..109));
+    assert_eq!(result["done"], 9);
+    // a new tag always asks
+    let job = t.asked("tags_assign", on(&["three"], [100]));
+    t.with(|core, viewer, now| core.answer(viewer, job, false, now));
+    // 8 more would be 26
+    t.seconds += 60;
+    t.asked("tags_unassign", on(&["one"], 100..108));
+    assert_eq!(t.prompt().count, 8);
+}
+
+#[test]
+fn only_the_very_tag_is_taken_off() {
+    let mut t = Test::new();
+    t.user(&[100, 101], "object.prim");
+    t.user(&[100], "object");
+    assert!(matches!(
+        t.refused("tags_unassign", on(&["objects"], [100])),
+        Refusal::BadArguments(_)
+    ));
+    let job = t.asked("tags_unassign", on(&["object"], [100, 101]));
+    assert_eq!((t.prompt().count, line(t.prompt(), "left_not_tagged")), (1, 1));
+    t.answer(job).expect("done");
+    assert_eq!(t.tags_of(100), ["object.prim"]);
+    t.undo().expect("undone");
+    assert_eq!(t.tags_of(100).len(), 2);
+}
+
+#[test]
+fn what_changed_while_the_user_read_is_judged_again() {
+    let mut t = Test::new();
+    t.user(&[100], "object");
+    let job = t.asked("tags_assign", on(&["object"], [101, 102, 103]));
+    t.user(&[101], "object");
+    t.world.inventory.items.get_mut(&Uuid::from_u128(102)).expect("there").parent = BIN;
+    let result = t.answer(job).expect("done");
+    assert_eq!((&result["done"], &result["left_as_they_are"]), (&json!(1), &json!(2)));
+    // the tag read as new is there now: another request says so
+    let job = t.asked("tags_assign", on(&["later"], [104]));
+    t.user(&[105], "later");
+    assert_eq!(t.answer(job), Err(CHANGED));
+    assert!(t.tags_of(104).is_empty());
+}
+
+#[test]
+fn a_change_of_the_users_since_is_never_taken_back() {
+    let mut t = Test::new();
+    t.user(&[104], "mine");
+    t.core.choose(Choice::SmallChanges, true, Now { instant: t.start, unix: 0 });
+    for (args, things) in [(on(&["mine"], [100, 101]), 2), (on(&["mine"], [102]), 3)] {
+        t.unasked("tags_assign", args);
+        assert_eq!(t.core.can_undo(), Some(things), "its own later change is no obstacle");
+    }
+    t.user(&[103], "mine");
+    t.with(|core, viewer, now| core.poll(viewer, now));
+    assert!(t.core.can_undo().is_none() && t.core.undo_superseded());
+    assert_eq!(t.undo(), Err(Refusal::ChangedSince));
+    assert_eq!(t.tags_of(102), ["mine"]);
+    // the user goes back to it: they can be undone again
+    assert!(t.world.inventory.tags.undo());
+    t.with(|core, viewer, now| core.poll(viewer, now));
+    assert!(!t.core.undo_superseded());
+    t.undo().expect("undone");
+    assert!(t.tags_of(100).is_empty() && t.tags_of(102).is_empty());
+}
+
+#[test]
+fn a_step_that_is_gone_leaves_nothing_to_undo() {
+    let mut t = Test::new();
+    t.approved("tags_assign", on(&["mine"], [100]));
+    for n in 0..40 {
+        t.user(&[101], &format!("user{n}"));
+    }
+    t.with(|core, viewer, now| core.poll(viewer, now));
+    assert!(t.core.can_undo().is_none() && !t.core.undo_superseded());
+    assert_eq!(t.undo(), Err(Refusal::NothingToUndo));
+    assert_eq!(t.tags_of(100), ["mine"]);
+}
+
+#[test]
+fn the_log_is_enough_to_put_tags_back() {
+    let mut t = Test::new();
+    t.user(&[100, 101, 102], "object.prim");
+    t.approved("tags_unassign", on(&["object.prim"], [100, 101, 103]));
+    let change = t.last_change();
+    let rows = change["things"].as_array().expect("rows").clone();
+    let did = |word: &str| rows.iter().filter(|row| row["did"] == word).cloned().collect::<Vec<_>>();
+    assert_eq!((did("untagged").len(), did("left_as_it_was").len()), (2, 1));
+    assert_eq!(rows[0]["name"]["untrusted"], "item 100");
+    let back: Vec<Value> = did("untagged").iter().map(|row| row["id"]["item"].clone()).collect();
+    let tag = rows[0]["tag"]["untrusted"].clone();
+    t.approved("tags_assign", json!({ "changes": [{ "tags": [tag], "ids": back }] }));
+    assert_eq!((t.tags_of(100), t.tags_of(103).len()), (vec!["object.prim".to_owned()], 0));
+}
+
+#[test]
+fn a_search_finds_by_tag_and_tells_the_tags() {
+    let mut t = Test::new();
+    t.user(&[100, 101], "object.prim");
+    t.user(&[102], "object");
+    let total = |t: &mut Test, args| t.done("inventory_search", args)["result"]["total"].clone();
+    assert_eq!(total(&mut t, json!({ "tag": "object" })), 3, "and what is under it");
+    assert_eq!(total(&mut t, json!({ "tag": "Object.Prim" })), 2);
+    assert_eq!(total(&mut t, json!({ "tag": "*.prim" })), 2);
+    assert_eq!(total(&mut t, json!({ "tagged": false })), 7);
+    assert_eq!(total(&mut t, json!({ "tagged": true })), 3);
+    let none = t.done("inventory_search", json!({ "tag": "objects" }));
+    assert_eq!(
+        (&none["result"]["total"], &none["result"]["no_such_tag"]),
+        (&json!(0), &json!(true))
+    );
+    assert!(matches!(
+        t.refused("inventory_search", json!({ "tag": "" })),
+        Refusal::BadArguments(_)
+    ));
+    let found = t.done("inventory_search", json!({ "tag": "object.prim", "limit": 1 }));
+    assert_eq!(found["result"]["rows"][0]["tags"][0]["untrusted"], "object.prim");
+}
+
+#[test]
+fn the_list_counts_what_a_search_finds() {
+    let mut t = Test::new();
+    t.add(300, ROOT, |it| (it.asset_type, it.inv_type) = (3, 3));
+    t.add(301, BIN, |_| {});
+    t.user(&[100, 101], "object.prim");
+    t.user(&[102], "object");
+    t.user(&[300], "places.home");
+    let body = t.done("tags_list", json!({}));
+    let list = &body["result"];
+    let row = |n: usize| {
+        let row = &list["tags"][n];
+        (row["tag"]["untrusted"].clone(), row["items"].clone(), row["directly"].clone())
+    };
+    assert_eq!(row(0), (json!("object"), json!(3), json!(1)));
+    assert_eq!(row(1), (json!("object.prim"), json!(2), json!(2)));
+    assert_eq!((&list["total"], &list["friends_and_places_left_out"]), (&json!(2), &json!(2)));
+    assert!(!body.to_string().contains("places.home"), "what is not shared is not named");
+    t.core.choose(Choice::FriendsAndPlaces, true, Now { instant: t.start, unix: 0 });
+    assert_eq!(t.done("tags_list", json!({}))["result"]["total"], 4);
+    let page = t.done("tags_list", json!({ "under": "object", "limit": 1 }));
+    assert_eq!((&page["result"]["total"], &page["result"]["next_offset"]), (&json!(2), &json!(1)));
+}
+
+#[test]
+fn turned_off_or_not_loaded_the_tools_say_so() {
+    let mut t = Test::new();
+    t.user(&[100], "object");
+    let calls = [
+        ("tags_list", json!({})),
+        ("tags_create", json!({ "tags": ["a"] })),
+        ("tags_assign", on(&["a"], [100])),
+        ("tags_unassign", on(&["object"], [100])),
+    ];
+    t.around.tags_on = false;
+    for (tool, args) in calls.clone() {
+        assert_eq!(t.refused(tool, args), OFF, "{tool}");
+    }
+    assert!(matches!(
+        t.refused("inventory_search", json!({ "tag": "object" })),
+        Refusal::Tool(_)
+    ));
+    let found = t.done("inventory_search", json!({ "text": "item 100" }));
+    assert!(found["result"]["rows"][0].get("tags").is_none());
+    t.around.tags_on = true;
+    t.world.inventory.tags = Tags::open(std::env::temp_dir().join(format!("aurora-tags-{}", Uuid::new_v4())));
+    for (tool, args) in calls {
+        assert_eq!(t.refused(tool, args), LOADING, "{tool}");
+    }
+}
+
+#[test]
+fn a_row_of_the_log_keeps_to_what_is_shared() {
+    let mut t = Test::new();
+    t.add(300, ROOT, |it| (it.asset_type, it.inv_type) = (3, 3));
+    let row = json!({ "did": "tagged", "tag": "a", "id": Uuid::from_u128(300) });
+    let gone = json!({ "did": "tagged", "tag": "a", "id": Uuid::from_u128(999), "personal": true });
+    let told = describe(&t.world.inventory, &[row, gone, json!({ "did": "tagged" }), json!(3)], false);
+    assert!(matches!(
+        told[..],
+        [
+            Described::FriendOrPlace,
+            Described::FriendOrPlace,
+            Described::Unreadable,
+            Described::Unreadable
+        ]
+    ));
+}

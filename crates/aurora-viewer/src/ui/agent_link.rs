@@ -201,6 +201,9 @@ pub struct View<'a> {
     pub running: Option<Progress>,
     /// The things Undo would put back, at most.
     pub undo: Option<u32>,
+    /// Its last change can no longer be undone here: the user changed the same
+    /// since.
+    pub undo_superseded: bool,
     /// The name of one of the user's own things.
     pub names: &'a dyn Fn(Uuid) -> String,
     /// The name of a place of a request.
@@ -391,7 +394,7 @@ fn connection(ui: &mut egui::Ui, p: &Palette, client: &str, settled: bool, out: 
     heading(ui, p, ICON, tr!("agent-link-asks"));
     ui.add(egui::Label::new(RichText::new(tr!("agent-link-calls-itself", client = client)).color(p.ink)).wrap());
     note(ui, p, tr!("agent-link-claim"));
-    note(ui, p, tr!("agent-link-accept-means"));
+    note(ui, p, tr!("agent-link-accept-grants"));
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         let allow = widgets::action_button_if(ui, p, "check", tr!("agent-link-allow"), ActionKind::Primary, BUTTON, settled);
@@ -413,7 +416,7 @@ fn connected(ui: &mut egui::Ui, p: &Palette, session: &SessionView<'_>, out: &mu
     ui.add(egui::Label::new(RichText::new(tr!("agent-link-calls-itself", client = session.client)).color(p.ink)).wrap());
     ui.add_space(2.0);
     note(ui, p, tr!("agent-link-session-only"));
-    let small = tr!("agent-link-small-changes-scope", cap = i64::from(SOFT_CAP));
+    let small = tr!("agent-link-small-changes-reach", cap = i64::from(SOFT_CAP));
     for (choice, on, label, hint) in [
         (
             Choice::FriendsAndPlaces,
@@ -505,7 +508,16 @@ fn request(
         heading_quoting(ui, p, "help-circle-filled", &text, &theirs);
     }
     if let Some(given) = prompt.given.filter(|given| *given != prompt.count) {
-        note(ui, p, &tr!("agent-link-change-given", count = given as i64));
+        let count = given as i64;
+        note(
+            ui,
+            p,
+            &if matches!(prompt.action, "tags_assign" | "tags_unassign") {
+                tr!("agent-link-tags-given", count = count, shown = aurora_i18n::integer(count))
+            } else {
+                tr!("agent-link-change-given", count = count)
+            },
+        );
     }
     if let Some(holds) = layout.holds {
         ui.horizontal_wrapped(|ui| {
@@ -606,6 +618,7 @@ fn title(prompt: &Prompt, names: &dyn Fn(Uuid) -> String) -> (String, String) {
         ("wear", _) => tr!("agent-link-do-wear", count = count),
         ("wear_replacing", _) => tr!("agent-link-do-wear-replacing", count = count),
         ("take_off", _) => tr!("agent-link-do-take-off", count = count),
+        ("tags_assign" | "tags_unassign" | "tags_create", _) => return (tags_title(prompt), String::new()),
         ("undo", _) => tr!("agent-link-do-undo", count = count),
         // of a group of tools another part of the viewer added
         _ => tr!("agent-link-change-things", count = count),
@@ -636,6 +649,20 @@ fn organize_title(prompt: &Prompt) -> String {
         tr!("agent-link-do-organize-into-new", things = things, count = new)
     } else {
         tr!("agent-link-do-organize-with-new", things = things, count = new)
+    }
+}
+
+/// The title of a change of tags. The tags themselves are drawn below, as the
+/// viewer draws them.
+fn tags_title(prompt: &Prompt) -> String {
+    let count = prompt.count as i64;
+    let shown = aurora_i18n::integer(count);
+    let tags = prompt.places.len() as i64;
+    match prompt.action {
+        "tags_create" => tr!("agent-link-do-make-tags", count = count, shown = shown),
+        "tags_assign" => tr!("agent-link-do-tag", count = count, shown = shown),
+        _ if tags == 1 => tr!("agent-link-do-untag", count = count, shown = shown),
+        _ => tr!("agent-link-do-untag-several", count = count, shown = shown, tags = tags),
     }
 }
 
@@ -694,6 +721,12 @@ fn label_of(label: &'static str) -> &'static str {
         "folder" => tr!("agent-link-line-folder"),
         "left_already_worn" => tr!("agent-link-line-left-worn"),
         "left_not_worn" => tr!("agent-link-line-left-not-worn"),
+        "left_tag_there" => tr!("agent-link-line-left-there"),
+        "left_tagged" => tr!("agent-link-line-left-tagged"),
+        "left_not_tagged" => tr!("agent-link-line-left-not-tagged"),
+        "left_not_taggable" => tr!("agent-link-line-left-not-taggable"),
+        "tag" => tr!("agent-link-line-tag"),
+        "tagged" => tr!("agent-link-line-tagged"),
         // of a group of tools another part of the viewer added
         other => other,
     }
@@ -736,7 +769,7 @@ fn value_of(value: &'static str) -> &'static str {
 /// The work that runs, and the user's Undo: there whatever became of the
 /// connection.
 fn changes(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, out: &mut Option<Action>) {
-    if view.running.is_none() && view.undo.is_none() {
+    if view.running.is_none() && view.undo.is_none() && !view.undo_superseded {
         return;
     }
     widgets::divider(ui, p);
@@ -759,6 +792,9 @@ fn changes(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, out: &mut Option<Act
             }
             note(ui, p, &tr!("agent-link-undo-scope", count = i64::from(things)));
         });
+    }
+    if view.undo_superseded {
+        note(ui, p, tr!("agent-link-undo-superseded"));
     }
 }
 
@@ -900,9 +936,9 @@ pub fn disclosure(ctx: &egui::Context, p: &Palette) -> Option<bool> {
         ui.label(RichText::new(tr!("agent-link-disclosure-title")).size(17.0).strong().color(p.ink));
         ui.add_space(6.0);
         for text in [
-            tr!("agent-link-disclosure-what"),
+            tr!("agent-link-disclosure-reads"),
             tr!("agent-link-disclosure-provider"),
-            tr!("agent-link-disclosure-can-change"),
+            tr!("agent-link-disclosure-changes"),
             tr!("agent-link-disclosure-pictures"),
             tr!("agent-link-disclosure-never"),
             tr!("agent-link-disclosure-log-read"),

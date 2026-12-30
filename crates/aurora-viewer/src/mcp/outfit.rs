@@ -84,6 +84,7 @@ experience put on for a while are listed apart. `incomplete` means the outfit is
         requires: &[],
         accepts: &[],
         each: None,
+        small_changes: false,
     },
     ToolSpec {
         name: "attach_points",
@@ -95,6 +96,7 @@ worn on it now.",
         requires: &[],
         accepts: &[],
         each: None,
+        small_changes: false,
     },
     ToolSpec {
         name: "outfit_wear",
@@ -109,6 +111,7 @@ shown all that comes off or moves. Others see the result. It can be undone with 
         requires: &[],
         accepts: &[EntityKind::Item],
         each: None,
+        small_changes: false,
     },
     ToolSpec {
         name: "outfit_take_off",
@@ -121,6 +124,7 @@ undo_last_batch.",
         requires: &[],
         accepts: &[EntityKind::Item],
         each: None,
+        small_changes: false,
     },
 ];
 
@@ -691,9 +695,9 @@ impl Provider for OutfitProvider {
         self.plans.remove(&job);
     }
 
-    fn undoable(&mut self, job: JobId) -> Option<Undoable> {
+    fn undoable(&mut self, _cx: &Context<'_>, job: JobId) -> Option<Undoable> {
         let things = self.records.get(&job)?.entries.len() as u32;
-        (things > 0).then_some(Undoable { things })
+        (things > 0).then_some(Undoable { things, superseded: false })
     }
 
     fn undo(&mut self, _cx: &mut Context<'_>, job: JobId, target: JobId) -> Applied {

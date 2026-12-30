@@ -37,8 +37,11 @@ pub struct JobSpec {
 /// the job's id, and says so with this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Undoable {
-    /// What putting it back would send, at most.
+    /// What putting it back would change, at most.
     pub things: u32,
+    /// Something else changed the same data since, and is not the link's to
+    /// take back: an undo would leave all of it as it is, for now.
+    pub superseded: bool,
 }
 
 /// One step of a job.

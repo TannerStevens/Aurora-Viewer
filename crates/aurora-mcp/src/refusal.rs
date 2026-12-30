@@ -51,6 +51,8 @@ pub enum Refusal {
     ChangeRunning,
     UnknownJob,
     NothingToUndo,
+    /// Only by going over what someone else changed since.
+    ChangedSince,
     /// The change would change nothing.
     NothingToChange,
     /// The user took back the choice a change ran under.
@@ -94,6 +96,7 @@ impl Refusal {
             Refusal::ChangeRunning => "change_running",
             Refusal::UnknownJob => "unknown_job",
             Refusal::NothingToUndo => "nothing_to_undo",
+            Refusal::ChangedSince => "changed_since",
             Refusal::NothingToChange => "nothing_to_change",
             Refusal::ChoiceTakenBack => "choice_taken_back",
             Refusal::Tool(_) => "tool_refused",
@@ -136,6 +139,10 @@ impl Refusal {
             Refusal::ChangeRunning => "Another change is still running: wait for its job to end.",
             Refusal::UnknownJob => "There is no job of that id.",
             Refusal::NothingToUndo => "There is nothing to undo.",
+            Refusal::ChangedSince => {
+                "Something else changed the same things after your last change: it can no longer be undone here. \
+activity_log tells what it did, so that you can put it back with the other tools."
+            }
             Refusal::NothingToChange => "That would change nothing: everything is there already, or may not be changed.",
             Refusal::ChoiceTakenBack => "The user no longer lets small changes run without asking: the work stopped.",
         }
