@@ -653,6 +653,34 @@ fn small_changes_are_a_choice_that_starts_off() {
     assert_eq!(screen.click(&view, label), Some(Action::Choose(Choice::SmallChanges, true)));
 }
 
+/// A request that expires under the pointer leaves the switches where its
+/// buttons were: the click meant for Approve turns nothing on.
+#[test]
+fn what_takes_the_place_of_a_request_waits_before_it_takes_a_click() {
+    let activity = VecDeque::new();
+    let prompt = gathered(12, 2);
+    let asked = View {
+        prompt: Some((job(), &prompt)),
+        ..accepted_view(&activity)
+    };
+    let view = accepted_view(&activity);
+    let mut screen = Screen::new();
+    screen.frame(&asked, 0.0, vec![]);
+    screen.frame(&asked, 1.0, vec![]);
+    let (_, output) = screen.frame(&view, 0.01, vec![]);
+    for label in [
+        tr!("agent-link-world-read"),
+        tr!("agent-link-small-changes"),
+        tr!("agent-link-disconnect"),
+    ] {
+        let at = Screen::at(&output, label).expect("drawn");
+        assert_eq!(screen.click(&view, at), None, "{label}: the request has just left");
+    }
+    screen.frame(&view, 1.0, vec![]);
+    let world = Screen::at(&output, tr!("agent-link-world-read")).expect("drawn");
+    assert_eq!(screen.click(&view, world), Some(Action::Choose(Choice::WorldRead, true)));
+}
+
 /// The window keeps its size with a long activity.
 #[test]
 fn the_window_keeps_its_size() {
