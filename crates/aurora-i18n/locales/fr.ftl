@@ -18603,6 +18603,7 @@ agent-link-look-count = { $count ->
    *[other] { $count } images lui seront envoyées
     }
 agent-link-look-shows = Votre avatar tel qu’il est maintenant, seul sur un fond uni : personne d’autre, rien du lieu, aucun HUD. Les images partent chez la société de l’assistant.
+agent-link-look-rules = Les règles de contenu de cette société s’appliquent : l’assistant peut refuser certaines images, la nudité par exemple.
 agent-link-line-angle = Vu :
 agent-link-value-front = De face
 agent-link-value-back = De dos

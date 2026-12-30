@@ -543,6 +543,9 @@ fn request(
             }
             if look {
                 note(ui, p, tr!("agent-link-look-shows"));
+                // the viewer cannot know those rules, and never takes them
+                // from the assistant: its words do not belong in a consent
+                note(ui, p, tr!("agent-link-look-rules"));
             }
             if let Some(ids) = prompt.ids.as_deref() {
                 widgets::collapsing(ui, p, ("agent_link_all", job.0), tr!("agent-link-change-all"), false, |ui| {

@@ -292,12 +292,11 @@ fn a_look_names_its_angles_and_shows_what_was_sent() {
     for text in [
         tr!("agent-link-look"),
         tr!("agent-link-look-count", count = 2).as_str(),
+        tr!("agent-link-look-rules"),
         tr!("agent-link-value-right"),
         tr!("agent-link-value-face"),
-        // the ones sent, in the activity
+        // the last one sent, in the activity (those before are further down)
         tr!("agent-link-value-left"),
-        tr!("agent-link-value-front"),
-        tr!("agent-link-value-back"),
     ] {
         assert!(Screen::at(&output, text).is_some(), "{text}");
     }
