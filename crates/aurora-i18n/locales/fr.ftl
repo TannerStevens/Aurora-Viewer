@@ -18703,6 +18703,44 @@ agent-link-do-make-tags = { $count ->
     [one] Créer { $shown } étiquette
    *[other] Créer { $shown } étiquettes
     }
+agent-link-do-delete-tags = { $count ->
+    [one] Supprimer { $shown } étiquette
+   *[other] Supprimer { $shown } étiquettes
+    }
+agent-link-do-rename-tags = { $count ->
+    [one] Renommer { $shown } étiquette
+   *[other] Renommer { $shown } étiquettes
+    }
+agent-link-do-merge-tag = Fusionner une étiquette avec une autre
+agent-link-tag-items-lose = { $count ->
+    [0] Aucun objet ne l’a.
+    [one] { $shown } objet perd une étiquette.
+   *[other] { $shown } objets perdent une étiquette.
+    }
+agent-link-tag-under-deleted = { $count ->
+    [one] L’étiquette qu’elle contient est supprimée aussi.
+   *[other] Les { $shown } étiquettes qu’elle contient sont supprimées aussi.
+    }
+agent-link-tag-under-moves = { $count ->
+    [one] L’étiquette qu’elle contient la suit.
+   *[other] Les { $shown } étiquettes qu’elle contient la suivent.
+    }
+agent-link-tag-items-go = { $count ->
+    [0] Aucun objet ne l’a.
+    [one] { $shown } objet passe à « { $into } ».
+   *[other] { $shown } objets passent à « { $into } ».
+    }
+agent-link-tag-items-go-under = { $count ->
+    [0] Aucun objet ne l’a.
+    [one] { $shown } objet passe à « { $into } » ou à une étiquette qu’elle contient.
+   *[other] { $shown } objets passent à « { $into } » ou à une étiquette qu’elle contient.
+    }
+agent-link-tag-merged-gone = { $count ->
+    [0] « { $tag } » est ensuite supprimée.
+    [one] « { $tag } » et l’étiquette qu’elle contient sont ensuite supprimées.
+   *[other] « { $tag } » et les { $shown } étiquettes qu’elle contient sont ensuite supprimées.
+    }
+agent-link-tag-merged-searches = Vos recherches enregistrées qui l’utilisent chercheront l’autre étiquette, même si vous annulez la fusion.
 agent-link-tags-given = { $count ->
     [one] Sur { $shown } qu’il a désigné.
    *[other] Sur { $shown } qu’il a désignés ; les autres restent comme ils sont.
@@ -18723,7 +18761,7 @@ agent-link-undo-scope = { $count ->
     }
 agent-link-log-unasked = Modifié sans demander : { $tool }, { $count }
 agent-link-log-put-back-except = Une modification a été annulée, sauf { $count } laissés tels quels
-agent-link-disclosure-changes = Il peut aussi déplacer les objets et les dossiers de votre inventaire, créer des dossiers, étiqueter vos objets, et mettre ou enlever vos vêtements et vos accessoires, ce que les autres voient. Vous approuvez chaque modification dans le viewer, sauf si vous laissez passer les petites de l’inventaire pour une connexion : un changement de tenue demande toujours. Vous pouvez annuler ce qu’il a fait.
+agent-link-disclosure-changes-tags = Il peut aussi déplacer les objets et les dossiers de votre inventaire, créer des dossiers, étiqueter vos objets, renommer, fusionner ou supprimer vos étiquettes, et mettre ou enlever vos vêtements et vos accessoires, ce que les autres voient. Vous approuvez chaque modification dans le viewer, sauf si vous laissez passer les petites de l’inventaire pour une connexion : un changement de tenue demande toujours. Vous pouvez annuler ce qu’il a fait.
 agent-link-line-left-worn = Laissés, déjà portés :
 agent-link-line-left-not-worn = Laissés, non portés :
 agent-link-disclosure-pictures = Il peut demander des images de votre avatar, seul : personne d’autre et rien du lieu n’y figure. La question vous est posée à chaque fois, pour une image ou plusieurs angles à la fois, et l’activité montre chaque image envoyée.

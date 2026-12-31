@@ -7,7 +7,7 @@ use crate::theme::Palette;
 use crate::ui::widgets;
 use aurora_i18n::tr;
 use aurora_mcp::approval::{Prompt, Shown};
-use aurora_mcp::diff::{At, Delta, Holds, Place, TagPlace, Thing, Worn};
+use aurora_mcp::diff::{At, Becomes, Delta, Holds, Place, TagChange, TagPlace, Thing, Worn};
 use aurora_mcp::job::JobId;
 use egui::{RichText, Vec2};
 
@@ -49,6 +49,10 @@ impl Side {
             Side::Leaves => ("minus", '\u{2212}'),
             Side::Arrives => ("plus", '+'),
         }
+    }
+
+    fn glyph(self, p: &Palette) -> (&'static str, egui::Color32) {
+        (self.sign().0, self.color(p))
     }
 
     fn color(self, p: &Palette) -> egui::Color32 {
@@ -183,7 +187,70 @@ pub(super) fn holds_text(holds: Holds) -> String {
     }
 }
 
+/// Every tag that changes whole, each with what becomes of it: all of them,
+/// as none of them can be known from the others.
+fn whole_tags(ui: &mut egui::Ui, p: &Palette, changes: &[TagChange]) {
+    for change in changes {
+        let (under, items) = (change.under as i64, change.items as i64);
+        let (under_shown, items_shown) = (aurora_i18n::integer(under), aurora_i18n::integer(items));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (icon, color) = match change.becomes {
+                Becomes::Gone => Side::Leaves.glyph(p),
+                Becomes::Renamed(_) | Becomes::Merged(_) => ("tag-filled", p.violet_light),
+            };
+            widgets::glyph(ui, icon, color, 15.0);
+            pill(ui, p, &change.tag);
+            if let Becomes::Renamed(to) | Becomes::Merged(to) = &change.becomes {
+                widgets::glyph(ui, "arrow-right", p.muted, 15.0);
+                tag_path(ui, p, to);
+            }
+        });
+        let mut notes: Vec<String> = Vec::new();
+        match &change.becomes {
+            Becomes::Gone => {
+                notes.push(tr!("agent-link-tag-items-lose", count = items, shown = items_shown));
+                if under > 0 {
+                    notes.push(tr!("agent-link-tag-under-deleted", count = under, shown = under_shown));
+                }
+            }
+            Becomes::Renamed(_) => {
+                if under > 0 {
+                    notes.push(tr!("agent-link-tag-under-moves", count = under, shown = under_shown));
+                }
+            }
+            Becomes::Merged(into) => {
+                notes.push(if under > 0 {
+                    tr!(
+                        "agent-link-tag-items-go-under",
+                        count = items,
+                        shown = items_shown,
+                        into = into.path()
+                    )
+                } else {
+                    tr!("agent-link-tag-items-go", count = items, shown = items_shown, into = into.path())
+                });
+                notes.push(tr!(
+                    "agent-link-tag-merged-gone",
+                    count = under,
+                    shown = under_shown,
+                    tag = &*change.tag
+                ));
+                notes.push(tr!("agent-link-tag-merged-searches").to_owned());
+            }
+        }
+        for text in notes {
+            ui.horizontal(|ui| {
+                ui.add_space(INDENT);
+                super::note(ui, p, &text);
+            });
+        }
+        ui.add_space(4.0);
+    }
+}
+
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, job: JobId, prompt: &Prompt, layout: &Layout, view: &View<'_>) {
+    whole_tags(ui, p, &prompt.tags);
     if prompt.places.is_empty() {
         return;
     }
@@ -344,30 +411,39 @@ fn place(ui: &mut egui::Ui, p: &Palette, at: &At, sides: impl Iterator<Item = Si
     });
 }
 
-/// A tag, as the viewer draws one wherever it shows it; what of it is new is
-/// the assistant's, and is quoted whole.
-fn tag_place(ui: &mut egui::Ui, p: &Palette, place: &TagPlace, at: &At, sides: impl Iterator<Item = Side>) {
+/// A tag, as the viewer draws one wherever it shows it.
+fn pill(ui: &mut egui::Ui, p: &Palette, label: &str) {
+    let pill = widgets::TagPill {
+        label,
+        max_width: ui.max_rect().width() - COUNT,
+        ..widgets::TagPill::default()
+    };
+    widgets::tag_pill(ui, p, &pill);
+}
+
+/// A tag; what of it is new is the assistant's, and is quoted whole.
+fn tag_path(ui: &mut egui::Ui, p: &Palette, place: &TagPlace) {
     let (known, new) = place.parts();
+    if place.is_new() {
+        tag(ui, p, tr!("agent-link-diff-new"));
+    }
+    if !known.is_empty() {
+        pill(ui, p, known);
+    }
+    if place.is_new() {
+        // the dot says that it goes on
+        let text = if known.is_empty() { new.to_owned() } else { format!(".{new}") };
+        let characters = text.chars().count();
+        value(ui, p, &Shown::FromAssistant { quoted: text, characters });
+    }
+}
+
+/// A tag that things get or lose, and how many of them.
+fn tag_place(ui: &mut egui::Ui, p: &Palette, place: &TagPlace, at: &At, sides: impl Iterator<Item = Side>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         widgets::glyph(ui, "tag-filled", p.violet_light, 15.0);
-        if place.is_new() {
-            tag(ui, p, tr!("agent-link-diff-new"));
-        }
-        if !known.is_empty() {
-            let pill = widgets::TagPill {
-                label: known,
-                max_width: ui.max_rect().width() - COUNT,
-                ..widgets::TagPill::default()
-            };
-            widgets::tag_pill(ui, p, &pill);
-        }
-        if place.is_new() {
-            // the dot says that it goes on
-            let text = if known.is_empty() { new.to_owned() } else { format!(".{new}") };
-            let characters = text.chars().count();
-            value(ui, p, &Shown::FromAssistant { quoted: text, characters });
-        }
+        tag_path(ui, p, place);
         for side in sides {
             let count = side.of(at).len();
             if count > 0 {

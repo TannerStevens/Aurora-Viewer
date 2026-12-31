@@ -6,9 +6,9 @@ propose, later, a narrow set of actions: tidy the inventory, look at the land
 where the user may build, build inside an area the user drew.
 
 **What exists today reads the user's own inventory, moves things in it, makes
-folders, puts the user's own tags on it, puts on or takes off what the user's
-avatar wears, and can be shown
-pictures of that avatar, alone.** The outfit is the only thing it can change
+folders, puts the user's own tags on it and tidies those tags, puts on or takes
+off what the user's avatar wears, and can be shown pictures of that avatar,
+alone.** The outfit is the only thing it can change
 that others see. Each change of it is asked, and so is each look.
 It is off until the user turns it on (Preferences › Privacy › AI assistant).
 
@@ -19,6 +19,7 @@ It is off until the user turns it on (Preferences › Privacy › AI assistant).
 | `inventory_move`, `inventory_organize`, `inventory_create_folder`, with their approval; `undo_last_batch` and the user's Undo | there |
 | `activity_log`: what the assistant's own changes did, to put things back | there |
 | `tags_list`, `tags_create`, `tags_assign`, `tags_unassign`, and searches by tag, while the user has inventory tags on | there |
+| `tags_rename`, `tags_merge`, `tags_delete`, asked every time, with the same Undo | there |
 | `outfit_current`, `attach_points` | there |
 | `outfit_wear`, `outfit_take_off`, asked every time, with the same Undo | there |
 | `look_at_me`: pictures of the user's own avatar, alone, asked every time | there |
@@ -293,7 +294,7 @@ arrangement:
   new folders inside each other; the same `key` or, in one folder, the same
   name twice.
 
-There is no tool to rename, delete, copy or link. General rule: a tool
+There is no tool to rename, delete, copy or link an item or a folder. General rule: a tool
 accepts no value of the assistant's longer than the request can show.
 
 The changes go 50 at a time, one group a second, and the next one leaves only
@@ -326,7 +327,28 @@ goes to its provider like the rest. The texts of the tags feature say it too.
   its things (`ids`, or the `set` of a search). Thousands of items in one
   call is the normal case: 50,000 items at most, and 100,000 tags on them in
   all. Assigning a tag that does not exist makes it. Unassigning takes off the
-  very tag named, not those under it.
+  very tag named, not those under it;
+- `tags_rename` takes `renames`, 100 a call, each a `tag` and the whole path it
+  goes `to`: a new name, or another place in the hierarchy. All of them or
+  none, in the order given, so that two tags can swap names through a third
+  one. A name that a tag has already is refused, with a word on `tags_merge`;
+- `tags_merge` joins the tag `from` to `into`, which must be there: the items
+  of `from` get `into`, those of a tag under `from` the one of the same name
+  under `into`, made if need be; then `from` and what is under it are removed.
+  One merge a call;
+- `tags_delete` takes 100 `tags` a call. A tag goes off every item that has it.
+
+These three take a tag with all that is under it, and **always ask**, whatever
+the user turned on. They change the tag wherever it is, on items in the Trash or
+not loaded too. When a tag they are about, or what is under it, is not what the
+request said any more (for a merge or a delete, the number of items too), nothing
+changes and the assistant has to ask again.
+
+The user's saved searches, and the inventory windows, follow a tag that is renamed
+or merged. Undoing a rename turns them back; undoing a merge brings the tag back
+on its items, but **not those searches**: they go on looking for the tag it was
+joined to. The request for a merge says so. A deleted tag stays in the searches
+that name it, which find nothing until it is there again.
 
 What can have a tag is the tags' own rule: any item, the Library's included,
 not a folder nor what is in the Trash. A link stands for the item it points at.
@@ -342,8 +364,12 @@ draws nothing, nor more than three accents on one letter.
 Undo takes back that very step. It can only while no other change of the tags
 came after: the user's would be lost with it. The AI assistant window then says
 that it cannot be undone there any more, and the changes of the other tools can
-still be. `activity_log` says which thing got or lost which tag, so that the
-assistant can put them back with another request. Beyond the tags' 32 steps, the
+still be. `activity_log` says which thing got or lost which tag, and which tags
+were made, removed, renamed or merged (`tag_renamed` and `tag_merged` give the
+other tag as `to`), so that the
+assistant can put them back with another request. What a merge or a delete did
+to items that are not in the inventory, or not loaded yet, is not in the log:
+only the Undo puts their tags back. Beyond the tags' 32 steps, the
 change is no longer proposed for undoing.
 
 With inventory tags turned off (Preferences › Inventory), these tools and the
@@ -519,7 +545,8 @@ ones run.
 each opens with its own action and count, in the viewer's words: "Move 6 items
 to Hats", "Move 3 folders to a new folder “2023”", "Reorganize: 6 folders into
 3 new folders", "Make a new folder in Clothes", "Put on 2 items", "Take off 1
-item", "Tag 3,412 items", "Remove a tag from 40 items", "Make 12 tags".
+item", "Tag 3,412 items", "Remove a tag from 40 items", "Make 12 tags", "Rename 2 tags",
+"Merge a tag into another one", "Delete 1 tag".
 Then what changes, as a diff **by place**: first the places that lose things,
 then those that gain some. A place is a folder (with where it is), a folder to
 make, marked "new", an attachment point, a type of clothing, or a tag. Under it, each
@@ -548,6 +575,10 @@ the call did not name says so ("comes off too", "moves too").
   stay where they are: one line says where ("In 1,140 folders") and opens on
   them. Several tags are several places, and an item that gets two counts once
   in the title.
+- **A tag that is renamed, merged or deleted** has a row of its own, all of them
+  in sight: the tag, an arrow and what it becomes (the new part of a name marked
+  and quoted, as for a new tag), then how many tags under it go along or are
+  removed, and how many items lose it or go to the other tag.
 - The conditions of the search the things came from are under the diff, in the
   user's terms: an age in days is the day it goes back to ("Acquired before: 20
   Jul 2012"). When a plan uses several searches, each says how many things it
@@ -576,7 +607,8 @@ without a request while all of this holds:
   counts for one. Past it, the next change
   asks, whatever is turned on, and approving starts the count again. Turning
   the choice off and on, or connecting again, does not;
-- it makes no folder and no tag, and shows no word of the assistant's: those always ask;
+- it makes no folder and no tag, renames, merges or deletes no tag, and shows no
+  word of the assistant's: those always ask;
 - it changes nothing that the avatar wears.
 
 The count runs over all the changes, not for each one, because an assistant
@@ -628,7 +660,7 @@ These numbers are ours. They do not come from a rule of Linden Lab.
 | Actions others see | one at a time, 2 a second, 1,500 a day |
 | Inventory changes | 1,000 things a plan and 100 new folders, 50 things or one folder a second; no limit a day |
 | Inventory changes without asking | 25 things since the user's last approval |
-| Tags | 50,000 items and 100,000 tags on them a call, 100 new tags; no limit a day |
+| Tags | 50,000 items and 100,000 tags on them a call, 100 new tags, 100 renamed or deleted, one merge; no limit a day |
 | Changes of outfit | 20 things a call; each call is one of the actions others see |
 | Pictures of the avatar | one request every 10 seconds, five pictures each |
 | Parcels looked up | one a call at a time, 8 a second, 2,000 a day |
@@ -696,7 +728,8 @@ The `diff` (`aurora_mcp::diff`) says before what the rows of the log say
 after: the thing, from where, to where, and whether it came along. A tool
 makes both from the same facts. Its action gets a sentence in
 `ui/agent_link.rs` (`title`); without one the request says how many things
-will change. `sources` gives the folders of things that stay where they are. A
+will change. `sources` gives the folders of things that stay where they are, and
+`tags` the tags that change whole, beside an empty `diff`. A
 place of another kind is one more entry of
 `Place`, with its name in `mcp::place_name` and its icon in
 `ui/agent_link/diff.rs`. The text drawing is then there. A drawing in place is

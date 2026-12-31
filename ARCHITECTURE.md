@@ -3566,7 +3566,8 @@ Undo; `mcp/inventory/edit/plan.rs`: what a call asks for, checked and turned
 into one plan (new folders, then moves) and its request; `mcp/tags.rs`: the
 user's own tags (`world/inventory/tags.rs`), listed, made, put on and taken off,
 each call one step of their journal, nothing sent to the grid, with
-`mcp/tags/plan.rs` for what a call asks; `mcp/outfit.rs`: what is worn and the attachment points, putting on and
+`mcp/tags/plan.rs` for what a call asks about items, and `mcp/tags/whole.rs` for
+the tags renamed, merged or deleted with what is under them; `mcp/outfit.rs`: what is worn and the attachment points, putting on and
 taking off, with its own record for Undo (`world/dressing.rs` works out what a
 change takes off or moves); `mcp/look.rs`: pictures of the user's own avatar,
 asked every time, an order that `app/agent_look.rs` draws (one frame in a view

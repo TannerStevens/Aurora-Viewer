@@ -18372,6 +18372,36 @@ agent-link-do-untag-several = { $count ->
 agent-link-do-make-tags = { $count ->
    *[other] タグを{ $shown }個作成
     }
+agent-link-do-delete-tags = { $count ->
+   *[other] タグを{ $shown }個削除
+    }
+agent-link-do-rename-tags = { $count ->
+   *[other] { $shown }個のタグの名前を変更
+    }
+agent-link-do-merge-tag = タグを別のタグに統合
+agent-link-tag-items-lose = { $count ->
+    [0] このタグの付いたアイテムはありません。
+   *[other] { $shown }件のアイテムからタグが外れます。
+    }
+agent-link-tag-under-deleted = { $count ->
+   *[other] 下の階層のタグ{ $shown }個も削除されます。
+    }
+agent-link-tag-under-moves = { $count ->
+   *[other] 下の階層のタグ{ $shown }個も一緒に移動します。
+    }
+agent-link-tag-items-go = { $count ->
+    [0] このタグの付いたアイテムはありません。
+   *[other] { $shown }件のアイテムが「{ $into }」に移ります。
+    }
+agent-link-tag-items-go-under = { $count ->
+    [0] このタグの付いたアイテムはありません。
+   *[other] { $shown }件のアイテムが「{ $into }」またはその下の階層のタグに移ります。
+    }
+agent-link-tag-merged-gone = { $count ->
+    [0] その後「{ $tag }」は削除されます。
+   *[other] その後「{ $tag }」と下の階層のタグ{ $shown }個は削除されます。
+    }
+agent-link-tag-merged-searches = 保存した検索も統合先のタグに変わります。統合を元に戻しても、検索は戻りません。
 agent-link-tags-given = { $count ->
    *[other] アシスタントの指定は{ $shown }件です。残りはそのままです。
     }
@@ -18387,7 +18417,7 @@ agent-link-undo-superseded = その後タグが変更されたため、アシス
 agent-link-undo-scope = 最大{ $count }件を元に戻します。その後に変更したものはそのままです。
 agent-link-log-unasked = 確認なしで変更：{ $tool }、{ $count }
 agent-link-log-put-back-except = 変更を元に戻しました（そのまま残した{ $count }件を除く）
-agent-link-disclosure-changes = インベントリのアイテムやフォルダの移動、フォルダの作成、アイテムへのタグ付け、衣類やアタッチメントの着脱もできます。着脱は他の人にも見えます。接続ごとにインベントリの小さな変更を許可しない限り、変更のたびにビューアーで承認します。アウトフィットの変更は必ず確認します。行われた変更は元に戻せます。
+agent-link-disclosure-changes-tags = インベントリのアイテムやフォルダの移動、フォルダの作成、アイテムへのタグ付け、タグの名前の変更・統合・削除、衣類やアタッチメントの着脱もできます。着脱は他の人にも見えます。接続ごとにインベントリの小さな変更を許可しない限り、変更のたびにビューアーで承認します。アウトフィットの変更は必ず確認します。行われた変更は元に戻せます。
 agent-link-line-left-worn = 対象外（着用済み）：
 agent-link-line-left-not-worn = 対象外（着用していない）：
 agent-link-disclosure-pictures = アバターだけを写した画像を求めることもできます。ほかの人や場所は写りません。1枚でも複数の角度でも、そのつど確認します。送信した画像はすべてアクティビティに表示されます。

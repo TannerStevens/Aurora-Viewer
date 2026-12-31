@@ -98,6 +98,9 @@ enum Demo {
     /// animesh, takes it off a few, and puts it back from what the log says.
     /// `undo`: the user takes back the thousands instead.
     Tags { auto: bool, undo: bool },
+    /// It makes a few tags on a few things, then renames one, joins one to
+    /// another and deletes one, each with what is under it.
+    TagsEdit { auto: bool },
     /// A second assistant asks while the first one is connected, and the user
     /// picks it in the window.
     Switches { auto: bool },
@@ -117,6 +120,7 @@ impl Demo {
                 | Demo::Organizes { auto: true }
                 | Demo::Gathers { auto: true }
                 | Demo::Tags { auto: true, .. }
+                | Demo::TagsEdit { auto: true }
                 | Demo::Switches { auto: true }
         )
     }
@@ -144,6 +148,8 @@ fn demo_mode() -> Option<Demo> {
         "tags" => Some(Demo::Tags { auto: false, undo: false }),
         "tags-auto" => Some(Demo::Tags { auto: true, undo: false }),
         "tags-undo" => Some(Demo::Tags { auto: true, undo: true }),
+        "tags-edit" => Some(Demo::TagsEdit { auto: false }),
+        "tags-edit-auto" => Some(Demo::TagsEdit { auto: true }),
         "switch" => Some(Demo::Switches { auto: false }),
         "switch-auto" => Some(Demo::Switches { auto: true }),
         "" | "0" => None,
@@ -440,7 +446,7 @@ impl App {
     }
 
     /// AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small|
-    /// organize|bulk|tags|switch: the link in the demo, with an assistant (`aurora_mcp_link::demo_client`) that
+    /// organize|bulk|tags|tags-edit|switch: the link in the demo, with an assistant (`aurora_mcp_link::demo_client`) that
     /// connects and reads or tidies the demo's inventory, or two of them.
     /// Everything stays on 127.0.0.1.
     pub(super) fn demo_agent_link_steps(&mut self) {
@@ -466,12 +472,12 @@ impl App {
                 let now = crate::mcp::now().unix as i64;
                 crate::world::inventory::demo::seed_products(&mut self.world.inventory, self.world.agent_id, now);
             }
-            if let Demo::Gathers { .. } | Demo::Tags { .. } = mode
+            if let Demo::Gathers { .. } | Demo::Tags { .. } | Demo::TagsEdit { .. } = mode
                 && !crate::world::inventory::demo::creator()
             {
                 self.seed_demo_creator();
             }
-            if let Demo::Tags { .. } = mode {
+            if let Demo::Tags { .. } | Demo::TagsEdit { .. } = mode {
                 self.settings.inventory.tags_enabled = true;
                 crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
             }
@@ -517,7 +523,8 @@ impl App {
     /// `organize-auto`, Undo. For `wear-auto`, both requests are approved, then
     /// the last one is undone; for `look-auto`, `log-auto` and `bulk-auto`, all
     /// are approved; for `tags-auto` too, then the last is undone, with the tag
-    /// in sight in the inventory; for `tags-undo`, the second is undone.
+    /// in sight in the inventory; for `tags-undo`, the second is undone; for
+    /// `tags-edit-auto`, all four are approved, then the last is undone.
     /// For `switch-auto`, the second assistant is picked once.
     fn demo_agent_link_clicks(&mut self, mode: Demo) {
         if let Demo::Switches { auto: true } = mode {
@@ -533,7 +540,8 @@ impl App {
         | Demo::Logs { auto: true }
         | Demo::Organizes { auto: true }
         | Demo::Gathers { auto: true }
-        | Demo::Tags { auto: true, .. } = mode
+        | Demo::Tags { auto: true, .. }
+        | Demo::TagsEdit { auto: true } = mode
         {
             if let Demo::Tags { .. } = mode
                 && self.frame_count == 1560
@@ -553,7 +561,7 @@ impl App {
                     self.agent_link_action(Action::Answer(job, true));
                 } else if matches!(
                     (mode, self.frame_count),
-                    (Demo::Wears { .. }, 3300) | (Demo::Organizes { .. }, 2100) | (Demo::Tags { .. }, 3300)
+                    (Demo::Wears { .. }, 3300) | (Demo::Organizes { .. }, 2100) | (Demo::Tags { .. } | Demo::TagsEdit { .. }, 3300)
                 ) {
                     self.agent_link_action(Action::Undo);
                 }
@@ -765,6 +773,37 @@ fn script(mode: Demo) -> Script {
                     ("tags_assign", json!({ "changes": [{ "tags": [TAG], "ids": ids }] }))
                 }
                 10 => ("tags_list", json!({ "under": "object" })),
+                _ => return None,
+            })
+        }),
+        Demo::TagsEdit { .. } => Box::new(move |last| {
+            step += 1;
+            let result = &last["result"];
+            Some(match step {
+                1 => ("inventory_search", json!({ "types": ["object"], "sort": "newest", "limit": 20 })),
+                2 => {
+                    let rows = result["rows"].as_array().cloned().unwrap_or_default();
+                    let mut some = rows.iter().map(|row| id(&row["id"], "item"));
+                    let mut on = |tag: &str, count| json!({ "tags": [tag], "ids": some.by_ref().take(count).collect::<Vec<_>>() });
+                    // (the first one is misspelled)
+                    let changes = [
+                        on("style.modren", 4),
+                        on("style.modren.kitchen", 3),
+                        on("style.rustic.garden", 5),
+                        on("rustic", 2),
+                        on("rustic.garden", 2),
+                        on("rustic.barn", 2),
+                    ];
+                    ("tags_assign", json!({ "changes": changes }))
+                }
+                3 => (
+                    "tags_rename",
+                    json!({ "renames": [{ "tag": "style.modren", "to": "style.modern" }] }),
+                ),
+                4 => ("tags_merge", json!({ "from": "rustic", "into": "style.rustic" })),
+                5 => ("tags_delete", json!({ "tags": ["style.modern"] })),
+                6 => ("activity_log", json!({ "kind": "tags", "minutes": 5 })),
+                7 => ("tags_list", json!({ "under": "style" })),
                 _ => return None,
             })
         }),

@@ -4,7 +4,7 @@
 //! quotes its start on one line: the user sees what they approve, and a
 //! sentence written to persuade has a few marked words to do it in.
 
-use crate::diff::{At, Delta, Place, Source, Thing, by_place, named};
+use crate::diff::{At, Becomes, Delta, Place, Source, TagChange, Thing, by_place, named};
 use crate::one_line;
 use crate::result_set::{Condition, ConditionValue};
 use serde_json::Value;
@@ -89,6 +89,8 @@ pub struct Proposal {
     /// the one that holds it, or the tags it makes: those that nothing goes
     /// straight into have no other mention.
     pub makes: Vec<Place>,
+    /// The tags it deletes, renames or merges whole, beside an empty `diff`.
+    pub tags: Vec<TagChange>,
     /// The folders the things of the `diff` are in, when it does not take them
     /// from there.
     pub sources: Vec<Source>,
@@ -140,7 +142,7 @@ pub struct Prompt {
     /// What it does ([`Proposal::action`]).
     pub action: &'static str,
     /// The things that will change, of those the call named; of a change that
-    /// only makes folders or tags, those.
+    /// only makes folders or tags, or is about whole tags, those.
     pub count: usize,
     /// The things the call gave, when it gave some: more than `count` when
     /// some are left out.
@@ -149,6 +151,8 @@ pub struct Prompt {
     pub diff: Vec<Delta>,
     /// The same, by place.
     pub places: Vec<At>,
+    /// The tags that change whole ([`Proposal::tags`]).
+    pub tags: Vec<TagChange>,
     /// The folders the things stay in ([`Proposal::sources`]).
     pub sources: Vec<Source>,
     pub lines: Vec<Line>,
@@ -187,6 +191,8 @@ impl Prompt {
         // the new part of a tag is the assistant's, whatever the arguments say
         let new_tag = |place: &Place| matches!(place, Place::Tag(tag) if tag.is_new());
         words |= makes.iter().chain(diff.iter().map(|delta| &delta.to)).any(new_tag);
+        let renamed = |change: &TagChange| matches!(&change.becomes, Becomes::Renamed(to) if to.is_new());
+        words |= proposal.tags.iter().any(renamed);
         let named = named(&diff);
         Prompt {
             tool,
@@ -194,12 +200,13 @@ impl Prompt {
             irreversible,
             action: proposal.action,
             count: if told {
-                if named == 0 { makes.len() } else { named }
+                if named == 0 { makes.len() + proposal.tags.len() } else { named }
             } else {
                 ids.as_ref().map_or(proposal.count, |ids| ids.len())
             },
             given: selected.map(|(ids, _)| ids.len()),
             places: by_place(&diff, &makes),
+            tags: proposal.tags,
             sources: proposal.sources,
             lines,
             query: selected.map(|(_, query)| query.iter().map(condition).collect()).unwrap_or_default(),
@@ -365,6 +372,29 @@ mod tests {
         let prompt = Prompt::new("t", Kind::Batch, false, proposal, Some((&ids, &[])), &json!({}));
         assert_eq!((prompt.count, prompt.given), (150, Some(214)));
         assert_eq!(prompt.ids.map(|all| all.len()), Some(150));
+    }
+
+    #[test]
+    fn whole_tags_are_counted_and_a_new_name_is_the_assistants() {
+        use crate::diff::TagPlace;
+        let ask = |becomes: Becomes| {
+            let change = TagChange {
+                tag: "object.prim".into(),
+                becomes,
+                under: 3,
+                items: 40,
+            };
+            let proposal = Proposal {
+                diff: Some(Vec::new()),
+                tags: vec![change.clone(), change],
+                ..Proposal::default()
+            };
+            Prompt::new("t", Kind::Batch, false, proposal, None, &json!({}))
+        };
+        let new = ask(Becomes::Renamed(TagPlace::new("object.mesh", "object")));
+        assert_eq!((new.count, new.tags.len(), new.has_words()), (2, 2, true));
+        assert!(!ask(Becomes::Gone).has_words());
+        assert!(!ask(Becomes::Merged(TagPlace::new("object", "object"))).has_words());
     }
 
     /// `count` things that go into a new folder of this name.

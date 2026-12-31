@@ -303,6 +303,7 @@ fn prompt(quoted: &str, characters: usize) -> Prompt {
         given: Some(20),
         diff: Vec::new(),
         places: Vec::new(),
+        tags: Vec::new(),
         sources: Vec::new(),
         lines: vec![Line {
             label: "tag",
@@ -401,6 +402,7 @@ fn a_look_names_its_angles_and_shows_what_was_sent() {
         given: None,
         diff: Vec::new(),
         places: Vec::new(),
+        tags: Vec::new(),
         sources: Vec::new(),
         lines: vec![angle("right"), angle("face")],
         query: Vec::new(),
@@ -1112,4 +1114,92 @@ fn a_change_of_tags_the_user_came_over_is_said() {
     let (_, output) = screen.frame(&view, 1.0, vec![]);
     assert!(Screen::at(&output, tr!("agent-link-undo-superseded")).is_some());
     assert!(Screen::at(&output, tr!("agent-link-undo")).is_none());
+}
+
+/// A request about whole tags.
+fn whole(action: &'static str, tags: Vec<aurora_mcp::diff::TagChange>) -> Prompt {
+    Prompt {
+        count: tags.len(),
+        tags,
+        ..change(action, Vec::new())
+    }
+}
+
+fn becomes(tag: &str, becomes: aurora_mcp::diff::Becomes, under: usize, items: usize) -> aurora_mcp::diff::TagChange {
+    aurora_mcp::diff::TagChange {
+        tag: tag.into(),
+        becomes,
+        under,
+        items,
+    }
+}
+
+#[test]
+fn a_request_about_whole_tags_says_what_becomes_of_each() {
+    use aurora_mcp::diff::{Becomes, TagPlace};
+    let all = |prompt: &Prompt| read(prompt).iter().map(|text| unmarked(text)).collect::<Vec<_>>();
+    let holds = |texts: &[String], wanted: &[&str]| {
+        for wanted in wanted {
+            assert!(texts.iter().any(|text| text == wanted), "{wanted}: {texts:?}");
+        }
+    };
+    let texts = all(&whole(
+        "tags_delete",
+        vec![becomes("object", Becomes::Gone, 5, 3412), becomes("style.old", Becomes::Gone, 0, 0)],
+    ));
+    assert_eq!(texts[0], "Delete 2 tags");
+    holds(
+        &texts,
+        &[
+            "object",
+            "3,412 items lose a tag.",
+            "The 5 tags under it are deleted too.",
+            "style.old",
+            "No item has it.",
+        ],
+    );
+
+    let to = Becomes::Renamed(TagPlace::new("object.mesh", "object"));
+    let texts = all(&whole("tags_rename", vec![becomes("object.prim", to, 1, 0)]));
+    assert_eq!(texts[0], "Rename 1 tag");
+    let new = tr!("agent-link-diff-new");
+    holds(&texts, &["object.prim", new, "object", "“.mesh”", "The tag under it moves along."]);
+
+    let into = || Becomes::Merged(TagPlace::new("style.rustic", "style.rustic"));
+    let texts = all(&whole("tags_merge", vec![becomes("rustic", into(), 2, 40)]));
+    assert_eq!(texts[0], "Merge a tag into another one");
+    holds(
+        &texts,
+        &[
+            "rustic",
+            "style.rustic",
+            "40 items go to “style.rustic” or a tag under it.",
+            "“rustic” and the 2 tags under it are then removed.",
+            tr!("agent-link-tag-merged-searches"),
+        ],
+    );
+    assert!(!texts.iter().any(|text| text == new), "{texts:?}");
+    let texts = all(&whole("tags_merge", vec![becomes("rustic", into(), 0, 1)]));
+    holds(&texts, &["1 item goes to “style.rustic”.", "“rustic” is then removed."]);
+}
+
+#[test]
+fn a_hundred_whole_tags_scroll_between_the_title_and_the_buttons() {
+    use aurora_mcp::diff::Becomes;
+    let tags = (0..100).map(|n| becomes(&format!("tag{n}"), Becomes::Gone, 0, 7)).collect();
+    let prompt = whole("tags_delete", tags);
+    let activity = VecDeque::new();
+    let view = View {
+        prompt: Some((job(), &prompt)),
+        ..accepted_view(&activity)
+    };
+    let mut screen = Screen::new();
+    screen.frame(&view, 0.0, vec![]);
+    let (_, output) = screen.frame(&view, 1.0, vec![]);
+    let rect = screen.ctx.memory(|memory| memory.area_rect(egui::Id::unique(WINDOW)));
+    let approve = Screen::at(&output, tr!("agent-link-approve")).expect("the button");
+    assert!(
+        rect.is_some_and(|rect| rect.contains(approve) && rect.height() < 580.0),
+        "{approve:?} in {rect:?}"
+    );
 }

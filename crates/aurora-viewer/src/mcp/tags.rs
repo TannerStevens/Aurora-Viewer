@@ -9,7 +9,8 @@
 //! inventory's tools. A call is read and checked in [`plan`], then done at
 //! once, as one step of the tags' own journal: "Undo its changes" takes that
 //! step back while it is the newest. Later, the step is the user's to reach in
-//! the Tags window, and the log says what it did ([`Did`]).
+//! the Tags window, and the log says what it did ([`Did`]). What changes a tag
+//! itself, deleting, renaming or joining it with all under it, is in [`whole`].
 
 use super::inventory::{missing, note_next, number, personal};
 use super::{Context, Provider};
@@ -28,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+use whole::{Held, Whole};
 
 /// The tags of one answer: a whole hierarchy, most of the time.
 const MAX_ROWS: i64 = 1000;
@@ -95,6 +97,47 @@ branch, name each of its tags. The tags themselves stay. The user approves it on
         each: Some("changes"),
         small_changes: true,
     },
+    ToolSpec {
+        name: "tags_rename",
+        description: "Rename tags, or move them elsewhere in the hierarchy, up to 100 in one request: all of them or none. Each \
+goes with what is under it, and the items keep their tags under the new names. They are done in the order given: two tags \
+swap names through a third one. A name that a tag has already is refused: tags_merge joins two. The user's saved searches \
+follow the new names. The user approves it once; undo_last_batch takes it back, in the saved searches too.",
+        schema: rename_schema,
+        scope: Scope::INVENTORY,
+        flags: Flags::of(&[Flag::ChangesLocal]),
+        requires: &[],
+        accepts: &[],
+        each: None,
+        small_changes: false,
+    },
+    ToolSpec {
+        name: "tags_merge",
+        description: "Join a tag to another one that is there: the items of `from` get `into`, those of a tag under `from` the \
+one of the same name under `into`, made if need be; then `from` and what is under it are gone. One merge a call. The user's \
+saved searches for `from` look for `into` from then on. The user approves it; undo_last_batch brings `from` back on its \
+items, but does not turn those searches back.",
+        schema: merge_schema,
+        scope: Scope::INVENTORY,
+        flags: Flags::of(&[Flag::ChangesLocal]),
+        requires: &[],
+        accepts: &[],
+        each: None,
+        small_changes: false,
+    },
+    ToolSpec {
+        name: "tags_delete",
+        description: "Delete tags, up to 100 in one request, each with all that is under it: they come off every item that has \
+them. The items themselves stay. To take a tag off some items only, use tags_unassign. The user approves it once; \
+undo_last_batch brings the tags back on their items.",
+        schema: delete_schema,
+        scope: Scope::INVENTORY,
+        flags: Flags::of(&[Flag::ChangesLocal]),
+        requires: &[],
+        accepts: &[],
+        each: None,
+        small_changes: false,
+    },
 ];
 
 fn list_schema() -> Value {
@@ -133,25 +176,67 @@ fn unassign_schema() -> Value {
     changes_schema("Whole paths of tags that are there.")
 }
 
+fn rename_schema() -> Value {
+    json!({ "type": "object", "properties": {
+        "renames": { "type": "array", "minItems": 1, "maxItems": MAX_TAGS, "items": {
+            "type": "object",
+            "properties": {
+                "tag": { "type": "string", "description": "The whole path of a tag that is there." },
+                "to": { "type": "string", "description": "Its new whole path, not its last part alone: those above it are made if need be." },
+            },
+            "required": ["tag", "to"],
+            "additionalProperties": false,
+        } },
+    }, "required": ["renames"] })
+}
+
+fn merge_schema() -> Value {
+    json!({ "type": "object", "properties": {
+        "from": { "type": "string", "description": "The whole path of the tag that goes." },
+        "into": { "type": "string", "description": "The whole path of the tag that stays: one that is there, not under `from`." },
+    }, "required": ["from", "into"] })
+}
+
+fn delete_schema() -> Value {
+    json!({ "type": "object", "properties": {
+        "tags": paths_schema("Whole paths of tags that are there. What is under them goes too, named or not."),
+    }, "required": ["tags"] })
+}
+
+/// What a request that waits is about.
+#[derive(Debug)]
+enum Asked {
+    Items(Plan),
+    Whole(Whole),
+}
+
 /// What a job did, for its undo.
 #[derive(Debug)]
 struct Record {
     step: StepId,
-    act: Act,
-    /// Each tag, and the items it was put on or taken off.
-    done: Vec<Given>,
-    /// The tags it made.
-    made: Vec<TagPath>,
-    /// The things it changed, each once; the tags, when it only made some.
+    what: Done,
+    /// The things it changed, each once; the tags, when it is about them only.
     /// (counted once: it is asked at each frame)
     things: u32,
     /// What an undo left as it is.
     left: u32,
 }
 
+#[derive(Debug)]
+enum Done {
+    Items {
+        act: Act,
+        /// Each tag, and the items it was put on or taken off.
+        done: Vec<Given>,
+        /// The tags it made.
+        made: Vec<TagPath>,
+    },
+    Whole(Whole),
+}
+
 #[derive(Default)]
 pub struct TagsProvider {
-    plans: HashMap<JobId, Plan>,
+    plans: HashMap<JobId, Asked>,
     records: HashMap<JobId, Record>,
     /// What each job did, until the core takes it for the log.
     did: HashMap<JobId, Vec<Value>>,
@@ -198,8 +283,16 @@ impl Provider for TagsProvider {
 
     fn prepare(&mut self, cx: &mut Context<'_>, job: JobId, call: &ApprovedCall) -> Result<Proposal, Refusal> {
         editable(cx)?;
-        let (plan, proposal) = Plan::of(&cx.world.inventory, call)?;
-        self.plans.insert(job, plan);
+        let inv = &cx.world.inventory;
+        let (asked, proposal) = if Whole::is_for(call.tool()) {
+            let whole = Whole::of(&inv.tags, call)?;
+            let proposal = whole.request(&inv.tags);
+            (Asked::Whole(whole), proposal)
+        } else {
+            let (plan, proposal) = Plan::of(inv, call)?;
+            (Asked::Items(plan), proposal)
+        };
+        self.plans.insert(job, asked);
         Ok(proposal)
     }
 
@@ -209,12 +302,16 @@ impl Provider for TagsProvider {
 
     /// All of it, at once: a step of the tags is made whole or not at all.
     fn apply(&mut self, cx: &mut Context<'_>, job: JobId, call: &ApprovedCall) -> Applied {
-        let Some(plan) = self.plans.remove(&job) else {
+        let Some(asked) = self.plans.remove(&job) else {
             return Applied::Refused(Refusal::UnknownJob);
         };
         if let Err(why) = editable(cx) {
             return Applied::Refused(why);
         }
+        let plan = match asked {
+            Asked::Items(plan) => plan,
+            Asked::Whole(whole) => return self.apply_whole(&mut cx.world.inventory, job, call, whole),
+        };
         let inv = &mut cx.world.inventory;
         if !plan.still_holds(&inv.tags) {
             return Applied::Refused(CHANGED);
@@ -262,14 +359,6 @@ impl Provider for TagsProvider {
         let changed: HashSet<Uuid> = done.iter().flat_map(|given| &given.items).map(|item| item.subject).collect();
         let things = if plan.act == Act::Made { made.len() } else { changed.len() };
         let things = u32::try_from(things).unwrap_or(u32::MAX);
-        let record = Record {
-            step,
-            act: plan.act,
-            done,
-            made,
-            things,
-            left: 0,
-        };
         log::info!(
             "agent link: {job}: tags changed on {things} things in {:.1} ms",
             started.elapsed().as_secs_f64() * 1000.0
@@ -280,9 +369,15 @@ impl Provider for TagsProvider {
             let still: HashSet<Uuid> = left.iter().flat_map(|given| &given.items).map(|item| item.subject).collect();
             output.push(("left_as_they_are", count(still.difference(&changed).count())));
         }
-        if !record.made.is_empty() {
-            output.push(("new_tags", paths(&record.made)));
+        if !made.is_empty() {
+            output.push(("new_tags", paths(&made)));
         }
+        let record = Record {
+            step,
+            what: Done::Items { act: plan.act, done, made },
+            things,
+            left: 0,
+        };
         self.records.insert(job, record);
         Applied::Done(Output::Map(output))
     }
@@ -306,30 +401,48 @@ impl Provider for TagsProvider {
             return Applied::Refused(Refusal::NothingToUndo);
         };
         let inv = &mut cx.world.inventory;
+        // (what a delete or a merge took off, or put on, is not in the record)
+        let before = match &record.what {
+            Done::Whole(whole) => Some(Held::of(inv, &whole.touches())),
+            Done::Items { .. } => None,
+        };
         let undone = inv.tags.undo_step(record.step);
         if undone != StepUndo::Undone {
             log::info!("agent link: {job}: the tags of {target} stay as they are: {undone:?}");
         }
+        let (act, done, made) = match (&record.what, before) {
+            (Done::Items { act, done, made }, _) => (*act, done, made),
+            (Done::Whole(whole), before) => {
+                let (mut rows, back, left) = if undone == StepUndo::Undone {
+                    (whole.rows_back(), record.things, 0)
+                } else {
+                    (whole.rows_left(), 0, record.things)
+                };
+                if let Some(before) = before {
+                    before.changes(&Held::of(inv, &whole.touches()), inv, &mut rows);
+                }
+                record.left = left;
+                self.did.insert(job, rows);
+                let count = |n| Output::Int(i64::from(n));
+                return Applied::Done(Output::Map(vec![("put_back", count(back)), ("left_as_they_are", count(left))]));
+            }
+        };
         let mut rows = Vec::new();
-        for tag in &record.made {
+        for tag in made {
             let gone = inv.tags.find(tag).is_none();
             rows.push(Did::tag(if gone { Word::TagRemoved } else { Word::Left }, tag));
         }
         // what the tags say now, not what was asked for
         let (mut back, mut left) = (HashSet::new(), HashSet::new());
-        for given in &record.done {
+        for given in done {
             let tag = inv.tags.find(&given.tag);
             let (put_back, stays): (Vec<plan::Item>, Vec<plan::Item>) = given.items.iter().partition(|item| {
                 let held = tag.is_some_and(|tag| inv.tags.of(item.subject).contains(&tag));
-                held == (record.act == Act::Untagged)
+                held == (act == Act::Untagged)
             });
             back.extend(put_back.iter().map(|item| item.subject));
             left.extend(stays.iter().map(|item| item.subject));
-            let word = if record.act == Act::Untagged {
-                Word::Tagged
-            } else {
-                Word::Untagged
-            };
+            let word = if act == Act::Untagged { Word::Tagged } else { Word::Untagged };
             for (word, items) in [(word, put_back), (Word::Left, stays)] {
                 let given = Given {
                     tag: given.tag.clone(),
@@ -338,9 +451,9 @@ impl Provider for TagsProvider {
                 Did::things(&mut rows, inv, word, &given);
             }
         }
-        let (back, left) = if record.done.is_empty() {
-            let left = record.made.iter().filter(|tag| inv.tags.find(tag).is_some()).count();
-            (record.made.len() - left, left)
+        let (back, left) = if done.is_empty() {
+            let left = made.iter().filter(|tag| inv.tags.find(tag).is_some()).count();
+            (made.len() - left, left)
         } else {
             (back.difference(&left).count(), left.len())
         };
@@ -363,6 +476,43 @@ impl Provider for TagsProvider {
 
     fn describe(&self, cx: &Context<'_>, things: &[Value], friends_and_places: bool) -> Vec<Described> {
         describe(&cx.world.inventory, things, friends_and_places)
+    }
+}
+
+impl TagsProvider {
+    /// All of it, at once, when it is still what the user read.
+    fn apply_whole(&mut self, inv: &mut Inventory, job: JobId, call: &ApprovedCall, whole: Whole) -> Applied {
+        if Whole::of(&inv.tags, call).as_ref() != Ok(&whole) {
+            return Applied::Refused(CHANGED);
+        }
+        let started = std::time::Instant::now();
+        let touches = whole.touches();
+        let before = Held::of(inv, &touches);
+        let step = match whole.make(&mut inv.tags) {
+            Ok(Some(step)) => step,
+            Ok(None) => return Applied::Refused(Refusal::NothingToChange),
+            Err(why) => {
+                log::warn!("agent link: {job}: tags not changed: {why:?}");
+                return Applied::Refused(REFUSED);
+            }
+        };
+        let mut rows = whole.rows();
+        before.changes(&Held::of(inv, &touches), inv, &mut rows);
+        self.did.insert(job, rows);
+        let tags = whole.count();
+        log::info!(
+            "agent link: {job}: {tags} tags changed whole in {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        let record = Record {
+            step,
+            what: Done::Whole(whole),
+            things: u32::try_from(tags).unwrap_or(u32::MAX),
+            left: 0,
+        };
+        self.records.insert(job, record);
+        // (those under the ones named are counted too)
+        Applied::Done(Output::Map(vec![("tags_changed", count(tags))]))
     }
 }
 
@@ -448,6 +598,10 @@ enum Word {
     Left,
     TagMade,
     TagRemoved,
+    /// With what is under it: `to` is its name since.
+    TagRenamed,
+    /// Its items have `to` instead.
+    TagMerged,
 }
 
 impl Word {
@@ -458,6 +612,8 @@ impl Word {
             Word::Left => "left_as_it_was",
             Word::TagMade => "tag_made",
             Word::TagRemoved => "tag_removed",
+            Word::TagRenamed => "tag_renamed",
+            Word::TagMerged => "tag_merged",
         }
     }
 }
@@ -469,6 +625,9 @@ impl Word {
 struct Did {
     did: Word,
     tag: String,
+    /// The name it was given, or the tag it was joined to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    to: Option<String>,
     /// None: the row is about the tag itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<Uuid>,
@@ -480,6 +639,10 @@ struct Did {
 impl Did {
     fn tag(did: Word, tag: &TagPath) -> Value {
         json!({ "did": did, "tag": tag.as_str() })
+    }
+
+    fn tag_to(did: Word, tag: &TagPath, to: &TagPath) -> Value {
+        json!({ "did": did, "tag": tag.as_str(), "to": to.as_str() })
     }
 
     /// The rows of all the items of `given`.
@@ -515,6 +678,9 @@ fn describe(inv: &Inventory, things: &[Value], friends_and_places: bool) -> Vec<
         }
         let known = TagPath::parse(&row.tag).is_ok_and(|tag| inv.tags.find(&tag).is_some());
         let mut told = vec![("did", Output::Label(row.did.label())), ("tag", Output::yours(row.tag))];
+        if let Some(to) = row.to {
+            told.push(("to", Output::yours(to)));
+        }
         if !known && inv.tags.ready() {
             told.push(("no_such_tag_now", Output::Bool(true)));
         }
@@ -530,3 +696,4 @@ fn describe(inv: &Inventory, things: &[Value], friends_and_places: bool) -> Vec<
 mod plan;
 #[cfg(test)]
 mod tests;
+mod whole;

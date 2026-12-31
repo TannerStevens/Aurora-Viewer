@@ -746,6 +746,9 @@ fn title(prompt: &Prompt, names: &dyn Fn(Uuid) -> String) -> (String, String) {
         ("wear_replacing", _) => tr!("agent-link-do-wear-replacing", count = count),
         ("take_off", _) => tr!("agent-link-do-take-off", count = count),
         ("tags_assign" | "tags_unassign" | "tags_create", _) => return (tags_title(prompt), String::new()),
+        ("tags_delete", _) => tr!("agent-link-do-delete-tags", count = count, shown = aurora_i18n::integer(count)),
+        ("tags_rename", _) => tr!("agent-link-do-rename-tags", count = count, shown = aurora_i18n::integer(count)),
+        ("tags_merge", _) => tr!("agent-link-do-merge-tag").to_owned(),
         ("undo", _) => tr!("agent-link-do-undo", count = count),
         // of a group of tools another part of the viewer added
         _ => tr!("agent-link-change-things", count = count),
@@ -1065,7 +1068,7 @@ pub fn disclosure(ctx: &egui::Context, p: &Palette) -> Option<bool> {
         for text in [
             tr!("agent-link-disclosure-reads"),
             tr!("agent-link-disclosure-provider"),
-            tr!("agent-link-disclosure-changes"),
+            tr!("agent-link-disclosure-changes-tags"),
             tr!("agent-link-disclosure-pictures"),
             tr!("agent-link-disclosure-never"),
             tr!("agent-link-disclosure-log-read"),

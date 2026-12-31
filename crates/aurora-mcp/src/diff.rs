@@ -218,6 +218,29 @@ pub struct Source {
     pub things: Vec<usize>,
 }
 
+/// What becomes of a whole tag, with all that is under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Becomes {
+    /// Off all its items.
+    Gone,
+    Renamed(TagPlace),
+    /// Its items get this one, which is there, and it is gone.
+    Merged(TagPlace),
+}
+
+/// A change of a tag itself, not of what one thing has: the things are
+/// counted, as they may be the whole inventory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagChange {
+    /// Its path, the user's own text.
+    pub tag: Arc<str>,
+    pub becomes: Becomes,
+    /// The tags under it, at any depth.
+    pub under: usize,
+    /// The things that have it or one under it, each once.
+    pub items: usize,
+}
+
 /// How many things `diff` is about, what comes along left out: one that gets
 /// several tags is one.
 pub(crate) fn named(diff: &[Delta]) -> usize {

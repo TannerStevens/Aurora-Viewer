@@ -18688,6 +18688,44 @@ agent-link-do-make-tags = { $count ->
     [one] Make { $shown } tag
    *[other] Make { $shown } tags
     }
+agent-link-do-delete-tags = { $count ->
+    [one] Delete { $shown } tag
+   *[other] Delete { $shown } tags
+    }
+agent-link-do-rename-tags = { $count ->
+    [one] Rename { $shown } tag
+   *[other] Rename { $shown } tags
+    }
+agent-link-do-merge-tag = Merge a tag into another one
+agent-link-tag-items-lose = { $count ->
+    [0] No item has it.
+    [one] { $shown } item loses a tag.
+   *[other] { $shown } items lose a tag.
+    }
+agent-link-tag-under-deleted = { $count ->
+    [one] The tag under it is deleted too.
+   *[other] The { $shown } tags under it are deleted too.
+    }
+agent-link-tag-under-moves = { $count ->
+    [one] The tag under it moves along.
+   *[other] The { $shown } tags under it move along.
+    }
+agent-link-tag-items-go = { $count ->
+    [0] No item has it.
+    [one] { $shown } item goes to “{ $into }”.
+   *[other] { $shown } items go to “{ $into }”.
+    }
+agent-link-tag-items-go-under = { $count ->
+    [0] No item has it.
+    [one] { $shown } item goes to “{ $into }” or a tag under it.
+   *[other] { $shown } items go to “{ $into }” or a tag under it.
+    }
+agent-link-tag-merged-gone = { $count ->
+    [0] “{ $tag }” is then removed.
+    [one] “{ $tag }” and the tag under it are then removed.
+   *[other] “{ $tag }” and the { $shown } tags under it are then removed.
+    }
+agent-link-tag-merged-searches = Your saved searches for it look for the other tag instead, even if you undo the merge.
 agent-link-tags-given = { $count ->
     [one] Out of { $shown } it named.
    *[other] Out of { $shown } it named; the others stay as they are.
@@ -18708,7 +18746,7 @@ agent-link-undo-scope = { $count ->
     }
 agent-link-log-unasked = Changed without asking: { $tool }, { $count }
 agent-link-log-put-back-except = A change was put back, except { $count } left as they are
-agent-link-disclosure-changes = It can also move your inventory items and folders, make folders, tag your items, and put on or take off your clothes and attachments, which others see. You approve each change in the viewer, unless you let small inventory ones run for a connection: a change of outfit always asks. You can undo what it did.
+agent-link-disclosure-changes-tags = It can also move your inventory items and folders, make folders, tag your items, rename, merge or delete your tags, and put on or take off your clothes and attachments, which others see. You approve each change in the viewer, unless you let small inventory ones run for a connection: a change of outfit always asks. You can undo what it did.
 agent-link-line-left-worn = Left out, worn already:
 agent-link-line-left-not-worn = Left out, not worn:
 agent-link-disclosure-pictures = It can ask for pictures of your avatar, alone: nobody else and nothing of the place is in them. You are asked every time, for one picture or several angles at once, and the activity shows each picture sent.

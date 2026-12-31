@@ -22,15 +22,16 @@ const MAX_PAIRS: usize = 100_000;
 /// two or three, a pile of them runs over the lines above and below.
 const MAX_MARKS: usize = 3;
 
-const PATH: Refusal = Refusal::BadArguments(
-    "One of `tags` is not a tag: a path of 1 to 8 parts between dots, each of letters, digits, - and _, 48 characters at most, \
+pub(super) const PATH: Refusal = Refusal::BadArguments(
+    "One of the tags given is not a tag: a path of 1 to 8 parts between dots, each of letters, digits, - and _, 48 characters at most, \
 200 in all.",
 );
-const HIDDEN: Refusal = Refusal::BadArguments("A new tag may not hold a letter that shows nothing, nor a pile of accents on one letter.");
+pub(super) const HIDDEN: Refusal =
+    Refusal::BadArguments("A new tag may not hold a letter that shows nothing, nor a pile of accents on one letter.");
 const TOO_MANY: Refusal = Refusal::BadArguments("One call names, or makes with those above them, 100 tags at most.");
 const TOO_MUCH: Refusal =
     Refusal::BadArguments("One call changes 50000 items at most, and 100000 tags on them in all: ask for the rest in another one.");
-const UNKNOWN: Refusal = Refusal::BadArguments("One of `tags` is not a tag of the user's: tags_list gives those there are.");
+pub(super) const UNKNOWN: Refusal = Refusal::BadArguments("One of `tags` is not a tag of the user's: tags_list gives those there are.");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Act {
@@ -110,7 +111,7 @@ fn holds(tags: &Tags, subject: Uuid, tag: Option<tags::TagId>) -> bool {
 }
 
 /// The paths of one list, as the tags write them.
-fn read(list: Option<&Value>) -> Result<Vec<TagPath>, Refusal> {
+pub(super) fn read(list: Option<&Value>) -> Result<Vec<TagPath>, Refusal> {
     let list = list.and_then(Value::as_array).filter(|list| !list.is_empty()).ok_or(PATH)?;
     if list.len() > MAX_TAGS {
         return Err(TOO_MANY);
@@ -121,7 +122,7 @@ fn read(list: Option<&Value>) -> Result<Vec<TagPath>, Refusal> {
 
 /// What the user reads is what the tag is: a letter that shows nothing, or
 /// accents piled on one letter, is no word of any language.
-fn readable(text: &str) -> bool {
+pub(super) fn readable(text: &str) -> bool {
     let empty = |c: char| {
         matches!(c, '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
             | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{e0100}'..='\u{e01ef}')
@@ -139,7 +140,7 @@ fn readable(text: &str) -> bool {
 }
 
 /// The part of `path` that is there: the nearest tag above it, or itself.
-fn known<'a>(tags: &Tags, path: &'a TagPath) -> &'a str {
+pub(super) fn known<'a>(tags: &Tags, path: &'a TagPath) -> &'a str {
     let mut at = Some(path.clone());
     while let Some(tag) = at {
         if tags.find(&tag).is_some() {

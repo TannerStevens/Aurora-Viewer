@@ -513,6 +513,9 @@ fn turned_off_or_not_loaded_the_tools_say_so() {
         ("tags_create", json!({ "tags": ["a"] })),
         ("tags_assign", on(&["a"], [100])),
         ("tags_unassign", on(&["object"], [100])),
+        ("tags_rename", rename(&[("object", "a")])),
+        ("tags_merge", json!({ "from": "object", "into": "a" })),
+        ("tags_delete", json!({ "tags": ["object"] })),
     ];
     t.around.tags_on = false;
     for (tool, args) in calls.clone() {
@@ -547,4 +550,337 @@ fn a_row_of_the_log_keeps_to_what_is_shared() {
             Described::Unreadable
         ]
     ));
+}
+
+fn rename(renames: &[(&str, &str)]) -> Value {
+    let one = |(tag, to): &(&str, &str)| json!({ "tag": tag, "to": to });
+    json!({ "renames": renames.iter().map(one).collect::<Vec<_>>() })
+}
+
+fn merge(from: &str, into: &str) -> Value {
+    json!({ "from": from, "into": into })
+}
+
+fn delete(tags: &[&str]) -> Value {
+    json!({ "tags": tags })
+}
+
+/// The tag, what becomes of it, the tags under it and its items.
+fn whole(prompt: &Prompt) -> Vec<(String, String, usize, usize)> {
+    use aurora_mcp::diff::Becomes;
+    let becomes = |becomes: &Becomes| match becomes {
+        Becomes::Gone => "gone".to_owned(),
+        Becomes::Renamed(to) => format!("{}|{}", to.parts().0, to.parts().1),
+        Becomes::Merged(into) => format!("into {}", into.path()),
+    };
+    let told = |change: &aurora_mcp::diff::TagChange| (change.tag.to_string(), becomes(&change.becomes), change.under, change.items);
+    prompt.tags.iter().map(told).collect()
+}
+
+impl Test {
+    /// Every tag, and the items that have it.
+    fn all(&self) -> Vec<(String, Vec<u128>)> {
+        let tags = &self.world.inventory.tags;
+        let all = tags.roots().iter().flat_map(|root| tags.subtree(*root));
+        let items = |tag: TagId| {
+            let has = |n: &u128| tags.of(Uuid::from_u128(*n)).contains(&tag);
+            (100..400).filter(has).collect()
+        };
+        all.map(|tag| (tags.path(tag).to_string(), items(tag))).collect()
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.all().into_iter().map(|(tag, _)| tag).collect()
+    }
+
+    /// The rows of the last change, as (word, tag, `to` or the item's name).
+    fn rows(&mut self) -> Vec<(String, String, String)> {
+        let change = self.last_change();
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let row = |row: &Value| {
+            let to = [&row["to"]["untrusted"], &row["name"]["untrusted"]];
+            (text(&row["did"]), text(&row["tag"]["untrusted"]), to.map(text).concat())
+        };
+        change["things"].as_array().expect("rows").iter().map(row).collect()
+    }
+}
+
+fn row(did: &str, tag: &str, more: &str) -> (String, String, String) {
+    (did.to_owned(), tag.to_owned(), more.to_owned())
+}
+
+#[test]
+fn a_deleted_tag_goes_with_what_is_under_it_and_comes_back() {
+    let mut t = Test::new();
+    t.user(&[100, 101], "object");
+    t.user(&[101, 102], "object.prim");
+    t.user(&[103], "object.prim.old");
+    t.user(&[104], "style");
+    let before = t.all();
+    t.core.choose(Choice::SmallChanges, true, Now { instant: t.start, unix: 0 });
+    // named with the one above it: that one says it all
+    let job = t.asked("tags_delete", delete(&["style", "object.prim", "Object", "object"]));
+    let prompt = t.prompt();
+    assert_eq!((prompt.action, prompt.count, prompt.words), ("tags_delete", 2, false));
+    let told = [("object", 2, 4), ("style", 0, 1)];
+    assert_eq!(
+        whole(prompt),
+        told.map(|(tag, under, items)| (tag.to_owned(), "gone".to_owned(), under, items))
+    );
+    assert_eq!(t.answer(job).expect("done")["tags_changed"], 4);
+    assert!(t.names().is_empty());
+    assert_eq!(
+        t.rows(),
+        [
+            row("tag_removed", "object", ""),
+            row("untagged", "object", "item 100"),
+            row("untagged", "object", "item 101"),
+            row("tag_removed", "object.prim", ""),
+            row("untagged", "object.prim", "item 101"),
+            row("untagged", "object.prim", "item 102"),
+            row("tag_removed", "object.prim.old", ""),
+            row("untagged", "object.prim.old", "item 103"),
+            row("tag_removed", "style", ""),
+            row("untagged", "style", "item 104"),
+        ]
+    );
+    let back = t.undo().expect("undone");
+    assert_eq!((&back["put_back"], &back["left_as_they_are"]), (&json!(4), &json!(0)));
+    assert_eq!(t.all(), before);
+    let rows = t.rows();
+    assert_eq!(
+        (&rows[0], &rows[1]),
+        (&row("tag_made", "object", ""), &row("tagged", "object", "item 100"))
+    );
+}
+
+#[test]
+fn renamed_tags_keep_their_items_and_go_back() {
+    let mut t = Test::new();
+    t.user(&[100], "object.prim");
+    t.user(&[101], "object.prim.old");
+    let before = t.all();
+    let _ = t.world.inventory.tags.take_renames();
+    t.core.choose(Choice::SmallChanges, true, Now { instant: t.start, unix: 0 });
+    let renames = rename(&[("object.prim", "object.made.mesh"), ("object", "Thing")]);
+    let job = t.asked("tags_rename", renames);
+    let prompt = t.prompt();
+    assert_eq!((prompt.action, prompt.count, prompt.words), ("tags_rename", 2, true));
+    let told = [("object.prim", "object|made.mesh", 1, 0), ("object", "|thing", 3, 0)];
+    assert_eq!(
+        whole(prompt),
+        told.map(|(tag, to, under, items)| (tag.to_owned(), to.to_owned(), under, items))
+    );
+    t.answer(job).expect("done");
+    assert_eq!(t.names(), ["thing", "thing.made", "thing.made.mesh", "thing.made.mesh.old"]);
+    assert_eq!((t.tags_of(100), t.tags_of(101).len()), (vec!["thing.made.mesh".to_owned()], 1));
+    assert_eq!(t.world.inventory.tags.take_renames().len(), 2, "the saved searches follow");
+    assert_eq!(
+        t.rows(),
+        [
+            row("tag_made", "object.made", ""),
+            row("tag_renamed", "object.prim", "object.made.mesh"),
+            row("tag_renamed", "object", "thing"),
+        ]
+    );
+    t.undo().expect("undone");
+    assert_eq!(t.all(), before);
+    let names = |list: Vec<(TagPath, TagPath)>| list.iter().map(|(from, to)| format!("{from}>{to}")).collect::<Vec<_>>();
+    assert_eq!(
+        names(t.world.inventory.tags.take_renames()),
+        ["thing>object", "object.made.mesh>object.prim"],
+        "and come back"
+    );
+    assert_eq!(
+        t.rows(),
+        [
+            row("tag_renamed", "thing", "object"),
+            row("tag_renamed", "object.made.mesh", "object.prim"),
+            row("tag_removed", "object.made", ""),
+        ]
+    );
+}
+
+#[test]
+fn renames_are_done_in_order_so_two_tags_can_swap() {
+    let mut t = Test::new();
+    t.user(&[100], "a");
+    t.user(&[101], "b");
+    let job = t.asked("tags_rename", rename(&[("a", "c"), ("b", "a"), ("c", "b")]));
+    // a name of the user's own is not the assistant's word
+    let to: Vec<String> = whole(t.prompt()).into_iter().map(|(_, to, ..)| to).collect();
+    assert_eq!(to, ["|c", "a|", "b|"]);
+    t.answer(job).expect("done");
+    assert_eq!((t.tags_of(100), t.tags_of(101)), (vec!["b".to_owned()], vec!["a".to_owned()]));
+}
+
+#[test]
+fn a_merge_joins_the_items_and_an_undo_parts_them() {
+    let mut t = Test::new();
+    t.user(&[100, 101], "rustic");
+    t.user(&[102], "rustic.garden");
+    t.user(&[103], "rustic.barn");
+    t.user(&[101, 104], "style.rustic");
+    t.user(&[105], "style.rustic.garden");
+    let before = t.all();
+    let _ = t.world.inventory.tags.take_renames();
+    t.core.choose(Choice::SmallChanges, true, Now { instant: t.start, unix: 0 });
+    let job = t.asked("tags_merge", merge("rustic", "style.rustic"));
+    let prompt = t.prompt();
+    assert_eq!((prompt.action, prompt.count, prompt.words), ("tags_merge", 1, false));
+    assert_eq!(whole(prompt), [("rustic".to_owned(), "into style.rustic".to_owned(), 2, 4)]);
+    t.answer(job).expect("done");
+    let expected: [(&str, &[u128]); 4] = [
+        ("style", &[]),
+        ("style.rustic", &[100, 101, 104]),
+        ("style.rustic.barn", &[103]),
+        ("style.rustic.garden", &[102, 105]),
+    ];
+    assert_eq!(t.all(), expected.map(|(tag, items)| (tag.to_owned(), items.to_vec())));
+    assert_eq!(t.world.inventory.tags.take_renames().len(), 1);
+    assert_eq!(
+        t.rows(),
+        [
+            row("tag_merged", "rustic", "style.rustic"),
+            row("tag_removed", "rustic", ""),
+            row("untagged", "rustic", "item 100"),
+            row("untagged", "rustic", "item 101"),
+            row("tag_removed", "rustic.barn", ""),
+            row("untagged", "rustic.barn", "item 103"),
+            row("tag_removed", "rustic.garden", ""),
+            row("untagged", "rustic.garden", "item 102"),
+            // (101 had it already)
+            row("tagged", "style.rustic", "item 100"),
+            row("tag_made", "style.rustic.barn", ""),
+        ],
+        "the first ten"
+    );
+    t.undo().expect("undone");
+    assert_eq!(t.all(), before);
+    assert!(t.world.inventory.tags.take_renames().is_empty(), "the searches are not turned back");
+}
+
+#[test]
+fn a_tag_can_join_the_one_above_it() {
+    let mut t = Test::new();
+    t.user(&[100], "a.b");
+    t.user(&[101], "a.b.b");
+    let before = t.all();
+    t.approved("tags_merge", merge("a.b", "a"));
+    let expected: [(&str, &[u128]); 2] = [("a", &[100]), ("a.b", &[101])];
+    assert_eq!(t.all(), expected.map(|(tag, items)| (tag.to_owned(), items.to_vec())));
+    t.undo().expect("undone");
+    assert_eq!(t.all(), before);
+}
+
+#[test]
+fn a_change_of_whole_tags_that_cannot_be_says_why() {
+    let mut t = Test::new();
+    t.user(&[100], "object.prim.old");
+    t.user(&[101], "style.a.b.c.d.e.f");
+    let long = ["x".repeat(48), "x".repeat(48), "x".repeat(48), "x".repeat(48)].join(".");
+    let mut why = |tool: &str, args: Value| match t.refused(tool, args) {
+        Refusal::BadArguments(why) => why,
+        other => panic!("{other:?}"),
+    };
+    assert!(why("tags_rename", rename(&[("object.prim", "style.a")])).contains("tags_merge"));
+    for (tool, args, says) in [
+        ("tags_delete", delete(&["object", "nothing"]), "tags_list"),
+        ("tags_delete", delete(&[""]), "not a tag"),
+        ("tags_rename", rename(&[("nothing", "a")]), "tags_list"),
+        ("tags_rename", rename(&[("object", "a"), ("object", "b")]), "tags_list"),
+        ("tags_rename", rename(&[("object", "not/one")]), "`to`"),
+        ("tags_rename", rename(&[("object", "a\u{3164}b")]), "shows nothing"),
+        ("tags_rename", rename(&[("object", "object.prim.more")]), "under itself"),
+        ("tags_rename", rename(&[("style", "one.two.three")]), "8 levels"),
+        ("tags_rename", rename(&[("style", &long)]), "200 characters"),
+        ("tags_rename", json!({ "renames": [] }), "renames"),
+        ("tags_merge", merge("nothing", "object"), "tags_list"),
+        ("tags_merge", merge("object", "nothing"), "tags_rename"),
+        ("tags_merge", merge("object", "object.prim"), "under itself"),
+        ("tags_merge", merge("style", "object.prim.old"), "8 levels"),
+    ] {
+        let why = why(tool, args.clone());
+        assert!(why.contains(says), "{tool} {args}: {why}");
+    }
+    let many: Vec<String> = (0..101).map(|n| format!("a{n}")).collect();
+    let many: Vec<(&str, &str)> = many.iter().map(|to| ("object", to.as_str())).collect();
+    assert!(why("tags_rename", rename(&many)).contains("100"));
+    for (tool, args) in [
+        ("tags_rename", rename(&[("object", "Object")])),
+        ("tags_merge", merge("object", "object")),
+    ] {
+        assert_eq!(t.refused(tool, args), Refusal::NothingToChange, "{tool}");
+    }
+    assert_eq!(t.world.inventory.tags.roots().len(), 2, "nothing was changed");
+}
+
+#[test]
+fn one_rename_that_cannot_be_keeps_all_from_being_made() {
+    let mut t = Test::new();
+    t.user(&[100], "a");
+    t.user(&[101], "b");
+    let _ = t.refused("tags_rename", rename(&[("a", "c"), ("b", "c")]));
+    assert_eq!(t.names(), ["a", "b"]);
+}
+
+#[test]
+fn whole_tags_changed_while_the_user_read_are_left() {
+    let mut t = Test::new();
+    t.user(&[100], "object.prim");
+    t.user(&[101], "style");
+    let calls = [
+        ("tags_delete", delete(&["object"])),
+        ("tags_rename", rename(&[("object", "thing")])),
+        ("tags_merge", merge("object", "style")),
+    ];
+    for (n, (tool, args)) in calls.into_iter().enumerate() {
+        let job = t.asked(tool, args.clone());
+        // a tag under it that the request did not count
+        t.user(&[102], &format!("object.new{n}"));
+        let before = t.all();
+        assert_eq!(t.answer(job), Err(CHANGED), "{tool}");
+        assert_eq!(t.all(), before);
+        // a change of other tags is no obstacle
+        let job = t.asked(tool, args);
+        t.user(&[103], &format!("other{n}"));
+        t.answer(job).expect("done");
+        t.undo().expect("undone");
+        let mut after = t.all();
+        after.retain(|(tag, _)| *tag != format!("other{n}"));
+        assert_eq!(after, before);
+    }
+}
+
+#[test]
+fn a_change_of_whole_tags_is_not_undone_over_the_users() {
+    let mut t = Test::new();
+    t.user(&[100], "object");
+    t.user(&[101], "style");
+    t.approved("tags_merge", merge("object", "style"));
+    t.user(&[102], "style");
+    t.with(|core, viewer, now| core.poll(viewer, now));
+    assert!(t.core.can_undo().is_none() && t.core.undo_superseded());
+    assert_eq!(t.undo(), Err(Refusal::ChangedSince));
+    assert_eq!(t.names(), ["style"]);
+    assert!(t.world.inventory.tags.undo());
+    t.undo().expect("undone");
+    assert_eq!(t.names(), ["object", "style"]);
+}
+
+#[test]
+fn the_log_does_not_name_a_tag_that_is_on_what_is_not_shared() {
+    let mut t = Test::new();
+    t.add(300, ROOT, |it| (it.asset_type, it.inv_type) = (3, 3));
+    t.user(&[100], "object");
+    t.user(&[300], "object.home");
+    t.approved("tags_delete", delete(&["object"]));
+    let change = t.last_change();
+    assert!(!change.to_string().contains("home"), "{change}");
+    assert_eq!(
+        (&change["things_total"], &change["friends_and_places_left_out"]),
+        (&json!(4), &json!(2))
+    );
+    t.core.choose(Choice::FriendsAndPlaces, true, Now { instant: t.start, unix: 0 });
+    assert!(t.last_change().to_string().contains("object.home"));
 }
