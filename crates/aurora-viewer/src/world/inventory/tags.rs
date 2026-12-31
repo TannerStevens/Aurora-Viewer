@@ -263,6 +263,13 @@ impl Tags {
         self.index.children(tag)
     }
 
+    /// The items the tag itself is on, not those of the tags under it,
+    /// whether or not the inventory has them; in no order.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn items(&self, tag: TagId) -> &HashSet<Uuid> {
+        self.index.items(tag)
+    }
+
     /// For every tag, how many items hold it or a tag under it, each item
     /// once. The whole tree in one pass: to be kept until the next revision.
     pub fn branch_totals(&self) -> HashMap<TagId, usize> {

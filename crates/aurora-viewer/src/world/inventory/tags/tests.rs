@@ -1204,3 +1204,16 @@ fn the_steps_made_since_one_are_known_while_it_can_be_undone() {
     assert_eq!(tags.undo_step(third), StepUndo::Undone);
     assert_eq!((since(&tags, first), since(&tags, third)), (Some(vec![second]), None));
 }
+
+#[test]
+fn a_tag_lists_the_items_it_is_on_itself() {
+    let mut tags = Tags::memory();
+    assign(&mut tags, &[1, 2], "object");
+    assign(&mut tags, &[2, 3], "object.prim");
+    let on = |tags: &Tags, tag: &str| tags.items(tags.find(&path(tag)).expect("a tag")).clone();
+    assert_eq!(on(&tags, "object"), HashSet::from([id(1), id(2)]));
+    assert_eq!(on(&tags, "object.prim"), HashSet::from([id(2), id(3)]));
+    // no inventory was asked for those; only a forgotten item leaves
+    tags.forget(&[id(2)]);
+    assert_eq!(on(&tags, "object"), HashSet::from([id(1)]));
+}
