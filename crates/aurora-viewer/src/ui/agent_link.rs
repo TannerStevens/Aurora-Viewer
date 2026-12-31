@@ -129,7 +129,22 @@ impl From<&Record> for Row {
                 tr!("agent-link-log-request", tool = *tool, count = *count as i64),
                 false,
             ),
-            Event::Unasked { tool, count, .. } => ("check", tr!("agent-link-log-unasked", tool = *tool, count = *count as i64), false),
+            Event::Unasked { tool, cost, names, .. } => {
+                let count = i64::from(*cost);
+                let text = if names.is_empty() {
+                    tr!("agent-link-log-unasked", tool = *tool, count = count)
+                } else {
+                    // no request showed them: they are read here
+                    let quoted: Vec<String> = names.iter().map(|name| tr!("agent-link-quoted", text = name.clone())).collect();
+                    tr!(
+                        "agent-link-log-unasked-names",
+                        tool = *tool,
+                        count = count,
+                        names = quoted.join(" ")
+                    )
+                };
+                ("check", text, false)
+            }
             Event::Answered { answer, .. } => match answer {
                 Answer::Approved => ("check", tr!("agent-link-log-request-approved").to_owned(), false),
                 Answer::Declined => ("x", tr!("agent-link-log-request-declined").to_owned(), true),
@@ -499,7 +514,7 @@ fn connected(ui: &mut egui::Ui, p: &Palette, session: &SessionView<'_>, out: &mu
     note(ui, p, &tr!("agent-link-can-read-tags", client = session.client));
     ui.add_space(2.0);
     note(ui, p, tr!("agent-link-session-only"));
-    let small = tr!("agent-link-small-changes-reach", cap = i64::from(SOFT_CAP));
+    let small = tr!("agent-link-small-changes-rule", cap = i64::from(SOFT_CAP));
     for (choice, on, label, hint) in [
         (
             Choice::FriendsAndPlaces,

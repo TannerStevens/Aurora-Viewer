@@ -288,7 +288,7 @@ fn request(inv: &Inventory, action: &'static str, plan: &Plan, left: &Stays) -> 
         action,
         diff: Some(diff),
         lines: Left::ALL.into_iter().filter_map(reason).collect(),
-        ask: !makes.is_empty() || inside.partly,
+        // (not known: more than may go without a request)
         carried: if inside.partly {
             u32::MAX
         } else {
@@ -345,7 +345,6 @@ pub(super) fn of_folder(inv: &Inventory, args: &Value) -> Result<(Plan, Proposal
     let proposal = Proposal {
         action: "create_folder",
         diff: Some(vec![make]),
-        ask: true,
         grid_actions: 1,
         ..Proposal::default()
     };

@@ -197,7 +197,7 @@ declaration that contradicts itself is not registered.
 | Property | Rule |
 |---|---|
 | `ExposesThirdParty` | Needs the user's choice to let the world be read, and a land requirement. |
-| `ChangesLocal` | Needs an approved batch, somebody at the computer, and a way to undo. |
+| `ChangesLocal` | Needs an approved batch, somebody at the computer, and a way to undo. The same exception as `ReachesGrid`. |
 | `ReachesGrid` | Needs an approved batch and somebody at the computer. Bounded a second. One exception, the user's: "Small changes" below. |
 | `ChangesOwnAvatar` | Needs an approved batch every time and somebody at the computer. No land requirement: it is the user's avatar, wherever it stands. Never part of the small changes. Bounded a second and a day; one change of outfit is one action, however many things it changes. |
 | `VisibleToOthers` | Needs an approved plan with a preview, somebody at the computer, and a land requirement. Bounded a second and a day. |
@@ -598,18 +598,27 @@ the call did not name says so ("comes off too", "moves too").
   yet, so there is no button for it.
 
 **Small changes.** "Small inventory changes without asking" is off at each
-connection. On, a move, or a change of which items have tags that exist, runs
-without a request while all of this holds:
+connection. On, one rule holds for every tool that changes the inventory: the
+change runs without a request while
 
-- somebody used the computer in the last 10 minutes;
+- somebody used the computer in the last 10 minutes, and
 - 25 things at most were changed since the user last approved a change, this
-  one included. A folder counts with all it holds, and each tag on each item
-  counts for one. Past it, the next change
-  asks, whatever is turned on, and approving starts the count again. Turning
-  the choice off and on, or connecting again, does not;
-- it makes no folder and no tag, renames, merges or deletes no tag, and shows no
-  word of the assistant's: those always ask;
-- it changes nothing that the avatar wears.
+  one included.
+
+Each thing it moves or makes counts as one: an item moved, a folder made. A
+folder that moves counts with all it holds, and asks when that is not all
+loaded. Past the 25, the next change asks, and approving it starts the count
+again. Turning the choice off and on, or connecting again, does not. A change
+of outfit and a picture are not changes of the inventory: they always ask.
+
+So the names the assistant gives to new folders can appear without a request.
+The activity quotes them ("Changed without asking"), `activity_log` tells them,
+and Undo sends those folders to the Trash as it does approved ones.
+
+A tool says that it follows this rule with `ToolSpec::unasked`, which only a
+change of the inventory can; the assistant then reads it in the tool's
+description. A tool can stay out of it and always ask. The core counts, from
+what the tool will change, make and take along (`Prompt::cost`).
 
 The count runs over all the changes, not for each one, because an assistant
 misled by a text of the inventory could make many small ones. Turning the

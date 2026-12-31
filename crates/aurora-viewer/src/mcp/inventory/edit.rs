@@ -48,40 +48,40 @@ pub const TOOLS: &[ToolSpec] = &[
         name: "inventory_move",
         description: "Move items or folders of the user's own inventory, never both at once, to one folder: `to`, or \
 a new folder named `new_folder_name` made in `new_folder_in`. What is already there or may not be moved is left out \
-and counted. At most 1000 at once. The user approves it; what it did can be undone with undo_last_batch.",
+and counted. At most 1000 at once. What it did can be undone with undo_last_batch.",
         schema: move_schema,
         scope: Scope::INVENTORY,
         flags: Flags::of(&[Flag::ReachesGrid]),
         requires: &[],
         accepts: &[EntityKind::Item, EntityKind::Folder],
         each: None,
-        small_changes: false,
+        unasked: true,
     },
     ToolSpec {
         name: "inventory_organize",
         description: "Reorganize the user's own inventory in one request: make up to 100 new folders, one inside another \
 if need be, and move up to 1000 items and folders, each to its own place among them or among the existing folders. A \
-folder takes along all it holds. Prefer it to several calls of inventory_move: the user approves the whole plan once, \
-and undo_last_batch puts all of it back. What is already there or may not be moved is left out and counted.",
+folder takes along all it holds. Prefer it to several calls of inventory_move: the whole plan is one change, asked \
+once at most, and undo_last_batch puts all of it back. What is already there or may not be moved is left out and counted.",
         schema: organize_schema,
         scope: Scope::INVENTORY,
         flags: Flags::of(&[Flag::ReachesGrid]),
         requires: &[],
         accepts: &[EntityKind::Item, EntityKind::Folder],
         each: Some("moves"),
-        small_changes: false,
+        unasked: true,
     },
     ToolSpec {
         name: "inventory_create_folder",
-        description: "Make one empty folder in the user's own inventory. The user approves its name. To move things \
-into a new folder, use inventory_move alone.",
+        description: "Make one empty folder in the user's own inventory. To move things into a new folder, use \
+inventory_move alone. It can be undone with undo_last_batch.",
         schema: create_schema,
         scope: Scope::INVENTORY,
         flags: Flags::of(&[Flag::ReachesGrid]),
         requires: &[],
         accepts: &[],
         each: None,
-        small_changes: false,
+        unasked: true,
     },
 ];
 

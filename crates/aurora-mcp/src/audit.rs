@@ -72,7 +72,11 @@ pub enum Event {
     Unasked {
         job: JobId,
         tool: &'static str,
-        count: usize,
+        /// What it took of the changes that may run so.
+        cost: u32,
+        /// The names the assistant gave to what it makes: no request showed
+        /// them.
+        names: Vec<String>,
     },
     Answered {
         job: JobId,

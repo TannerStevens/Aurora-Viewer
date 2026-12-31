@@ -246,7 +246,7 @@ fn what_can_have_a_tag_gets_it_and_the_rest_is_counted() {
     let job = t.asked("tags_assign", on(&["object.prim"], [100, 101, 200, 201, 202, 203, 4, 999]));
     let prompt = t.prompt();
     assert_eq!((prompt.action, prompt.count), ("tags_assign", 2), "101 and the Library's");
-    assert!(!prompt.words, "the tag is the user's own");
+    assert!(prompt.words.is_empty(), "the tag is the user's own");
     assert_eq!(line(prompt, "left_tagged"), 1);
     assert_eq!(line(prompt, "left_not_taggable"), 2, "in the Trash, and a folder");
     assert_eq!(line(prompt, "left_protected"), 1, "a landmark, not shared");
@@ -280,7 +280,7 @@ fn a_search_is_tagged_whole_in_one_request_and_one_undo() {
     );
     let new = [("", "object"), ("", "object.old"), ("", "style"), ("", "style.wood")];
     assert_eq!(makes(prompt), new.map(|(known, new)| (known.to_owned(), new.to_owned())));
-    assert!(prompt.words);
+    assert!(!prompt.words.is_empty());
     let result = t.answer(job).expect("done");
     assert_eq!((&result["done"], &result["left_as_they_are"]), (&json!(5000), &json!(0)));
     assert_eq!(result["new_tags"].as_array().map(Vec::len), Some(4));
@@ -621,7 +621,7 @@ fn a_deleted_tag_goes_with_what_is_under_it_and_comes_back() {
     // named with the one above it: that one says it all
     let job = t.asked("tags_delete", delete(&["style", "object.prim", "Object", "object"]));
     let prompt = t.prompt();
-    assert_eq!((prompt.action, prompt.count, prompt.words), ("tags_delete", 2, false));
+    assert_eq!((prompt.action, prompt.count, prompt.words.is_empty()), ("tags_delete", 2, true));
     let told = [("object", 2, 4), ("style", 0, 1)];
     assert_eq!(
         whole(prompt),
@@ -665,7 +665,7 @@ fn renamed_tags_keep_their_items_and_go_back() {
     let renames = rename(&[("object.prim", "object.made.mesh"), ("object", "Thing")]);
     let job = t.asked("tags_rename", renames);
     let prompt = t.prompt();
-    assert_eq!((prompt.action, prompt.count, prompt.words), ("tags_rename", 2, true));
+    assert_eq!((prompt.action, prompt.count, prompt.words.is_empty()), ("tags_rename", 2, false));
     let told = [("object.prim", "object|made.mesh", 1, 0), ("object", "|thing", 3, 0)];
     assert_eq!(
         whole(prompt),
@@ -727,7 +727,7 @@ fn a_merge_joins_the_items_and_an_undo_parts_them() {
     t.core.choose(Choice::SmallChanges, true, Now { instant: t.start, unix: 0 });
     let job = t.asked("tags_merge", merge("rustic", "style.rustic"));
     let prompt = t.prompt();
-    assert_eq!((prompt.action, prompt.count, prompt.words), ("tags_merge", 1, false));
+    assert_eq!((prompt.action, prompt.count, prompt.words.is_empty()), ("tags_merge", 1, true));
     assert_eq!(whole(prompt), [("rustic".to_owned(), "into style.rustic".to_owned(), 2, 4)]);
     t.answer(job).expect("done");
     let expected: [(&str, &[u128]); 4] = [

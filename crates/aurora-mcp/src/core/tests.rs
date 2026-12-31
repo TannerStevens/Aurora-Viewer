@@ -229,7 +229,7 @@ fn tool(name: &'static str, flags: &[Flag], requires: &'static [Requirement], ac
         requires,
         accepts,
         each: None,
-        small_changes: false,
+        unasked: false,
     }
 }
 
@@ -273,6 +273,7 @@ impl Test {
             tool("build", &[Flag::ReachesGrid, Flag::VisibleToOthers], AREA, &[]),
             ToolSpec {
                 scope: Scope::INVENTORY,
+                unasked: true,
                 ..tool("arrange", &[Flag::ReachesGrid], &[], &[EntityKind::Item])
             },
             ToolSpec {
@@ -289,7 +290,7 @@ impl Test {
             },
             ToolSpec {
                 scope: Scope::INVENTORY,
-                small_changes: true,
+                unasked: true,
                 ..tool("mark", &[Flag::ChangesLocal], &[], &[EntityKind::Item])
             },
             tool("portrait", &[Flag::SendsImage], &[], &[]),
@@ -1088,19 +1089,9 @@ fn many_small_changes_are_not_a_way_around_the_cap() {
 fn a_change_that_must_be_read_always_asks() {
     let mut t = Test::new();
     small_changes(&mut t);
-    // the tool says so (it makes a folder)
+    // the tool says so of this call
     let arguments = arranging(&mut t, 1);
     t.viewer.proposal.ask = true;
-    let job = t.pending("arrange", arguments);
-    assert_eq!(*t.state(job), State::Asking);
-    t.answer(job, false);
-    // or words of the assistant are in it, even if the tool forgot
-    let mut arguments = arranging(&mut t, 1);
-    arguments["tag"] = json!(WORDS);
-    t.viewer.proposal.lines = vec![Line {
-        label: "tag",
-        value: Shown::Name(WORDS.into()),
-    }];
     let job = t.pending("arrange", arguments);
     assert_eq!(*t.state(job), State::Asking);
     // and one more small change does not slip past the request that waits
@@ -1118,6 +1109,94 @@ fn a_change_that_must_be_read_always_asks() {
     t.viewer.proposal.grid_actions = SOFT_CAP + 1;
     let job = t.pending("arrange", arguments);
     assert_eq!(*t.state(job), State::Asking);
+}
+
+#[test]
+fn a_new_folder_costs_one_and_every_tool_of_the_inventory_shares_the_count() {
+    let mut t = Test::new();
+    let own = |name| ToolSpec {
+        scope: Scope::INVENTORY,
+        unasked: true,
+        ..tool(name, &[Flag::ReachesGrid], &[], &[])
+    };
+    t.core.register(own("make")).expect("sound");
+    // a group of its own, of data kept here
+    let tags = ToolSpec {
+        scope: Scope("tags"),
+        flags: Flags::of(&[Flag::ChangesLocal]),
+        ..own("tags_make")
+    };
+    t.core.register(tags).expect("sound");
+    // and one that says it must be asked
+    let merge = ToolSpec {
+        unasked: false,
+        ..own("merge")
+    };
+    t.core.register(merge).expect("sound");
+    t.core.choose(Choice::Scope(Scope("tags")), true, t.now());
+    small_changes(&mut t);
+
+    let new = |name: &str| Spot::NewFolder {
+        name: Shown::Name(name.into()),
+        within: Box::new(Spot::Folder(Uuid::from_u128(900))),
+    };
+    let making = |makes: Vec<Spot>| Proposal {
+        diff: Some(Vec::new()),
+        makes,
+        ..Proposal::default()
+    };
+    t.core.take_records();
+    t.viewer.proposal = making(vec![new(WORDS)]);
+    t.viewer.proposal.grid_actions = 1;
+    let job = t.pending("make", json!({ "tag": WORDS }));
+    assert!(
+        matches!(t.state(job), State::Done(_)),
+        "a name of the assistant's is no reason to ask"
+    );
+    assert_eq!(t.core.small_changes_left(), SOFT_CAP - 1);
+    // no request showed the name: the activity has it
+    let told = t.core.take_records().into_iter().find_map(|record| match record.event {
+        Event::Unasked { tool, cost, names, .. } => Some((tool, cost, names)),
+        _ => None,
+    });
+    let quoted: String = WORDS.chars().take(crate::approval::QUOTE).collect();
+    assert_eq!(told, Some(("make", 1, vec![quoted])));
+
+    // two folders and three things, one of them with ten in it
+    let arguments = arranging(&mut t, 3);
+    let to = new("Hats");
+    let moved = |n| Delta::own(Uuid::from_u128(n), Spot::Nowhere, to.clone());
+    t.viewer.proposal = making(vec![to.clone(), new("Shoes")]);
+    t.viewer.proposal.diff = Some((0..3).map(moved).collect());
+    t.viewer.proposal.carried = 10;
+    t.pending("arrange", arguments);
+    assert_eq!(t.core.small_changes_left(), SOFT_CAP - 16);
+    // what is sent nowhere counts the same
+    t.viewer.proposal = making(vec![new("a"), new("b")]);
+    let job = t.pending("tags_make", json!({}));
+    assert!(matches!(t.state(job), State::Done(_)));
+    assert_eq!(t.core.small_changes_left(), SOFT_CAP - 18);
+
+    t.viewer.proposal = making(vec![new("a")]);
+    let job = t.pending("merge", json!({}));
+    assert_eq!(*t.state(job), State::Asking, "it opted out");
+    t.answer(job, false);
+    // eight folders no longer fit, seven do, then nothing does
+    let many = |count| making((0..count).map(|n| new(&format!("f{n}"))).collect());
+    t.viewer.proposal = many(8);
+    let job = t.pending("make", json!({}));
+    assert_eq!(*t.state(job), State::Asking);
+    t.answer(job, false);
+    t.viewer.proposal = many(7);
+    let job = t.pending("make", json!({}));
+    assert!(matches!(t.state(job), State::Done(_)));
+    assert_eq!(t.core.small_changes_left(), 0);
+    assert!(asks(&mut t, 1));
+    t.viewer.proposal = many(1);
+    let job = t.pending("make", json!({}));
+    assert_eq!(*t.state(job), State::Asking);
+    t.answer(job, true);
+    assert_eq!(t.core.small_changes_left(), SOFT_CAP, "approved: the count starts again");
 }
 
 #[test]
@@ -1345,11 +1424,12 @@ fn a_change_of_this_pc_alone_runs_unasked_only_when_its_tool_is_made_for_it() {
     assert!(asks(&t, job), "3 is past what is left");
     t.answer(job, true);
     assert_eq!(t.core.small_changes_left(), 25);
-    // a tag to make is words of the assistant
+    // a tag to make counts like the rest: one rule
     t.viewer.proposal.carried = 0;
     t.viewer.proposal.makes = vec![crate::diff::Place::Tag(crate::diff::TagPlace::new("object.prim", "object"))];
     let job = t.pending("mark", Test::one_item());
-    assert!(asks(&t, job));
+    assert!(matches!(t.state(job), State::Done(_)));
+    assert_eq!(t.core.small_changes_left(), 23);
 }
 
 #[test]

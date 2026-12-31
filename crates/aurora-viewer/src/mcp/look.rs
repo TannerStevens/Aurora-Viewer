@@ -165,7 +165,7 @@ most. The pictures come once, with the first job_status that finds the job done,
     requires: &[],
     accepts: &[],
     each: None,
-    small_changes: false,
+    unasked: false,
 };
 
 fn schema() -> Value {

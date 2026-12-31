@@ -10,7 +10,7 @@ use crate::approval::Kind;
 use crate::area::BuildArea;
 use crate::budget::ObjectRoom;
 use crate::session::Grants;
-use crate::spec::{Flag, Flags, Scope, ToolSpec};
+use crate::spec::{Flag, ToolSpec};
 
 /// Whether somebody is at the computer: the whole computer's input, not the
 /// viewer's (who directs an assistant types in its window). It can only
@@ -141,15 +141,12 @@ pub fn needs_attention(spec: &ToolSpec) -> bool {
 }
 
 /// Whether the user's choice for the session can stand for the approval of a
-/// small change: of their own inventory, that nobody else sees and that can
-/// be undone; or of this PC alone, for a tool made for it
-/// ([`ToolSpec::small_changes`]). It is the user's choice, never something a
-/// tool can claim; the core still counts what changes, and asks past
-/// [`crate::budget::SOFT_CAP`].
+/// small change: any change of their own inventory whose tool says so
+/// ([`ToolSpec::unasked`]). What the tool says is checked against its flags,
+/// and is nothing without the user's choice; the core still counts what
+/// changes, and asks past [`crate::budget::SOFT_CAP`].
 pub fn may_run_unasked(spec: &ToolSpec, grants: &Grants, approval: Kind) -> bool {
-    let moves = spec.flags == Flags::of(&[Flag::ReachesGrid]);
-    let local = spec.small_changes && spec.flags == Flags::of(&[Flag::ChangesLocal]);
-    grants.small_changes() && approval == Kind::Batch && spec.scope == Scope::INVENTORY && (moves || local)
+    grants.small_changes() && approval == Kind::Batch && spec.unasked && spec.changes_inventory()
 }
 
 /// Applies the rules of every flag of the tool.
@@ -188,7 +185,7 @@ mod tests {
     use crate::land::Coverage;
     use crate::land::tests::REGION;
     use crate::session::Choice;
-    use crate::spec::Requirement;
+    use crate::spec::{Flags, Requirement, Scope};
     use serde_json::json;
 
     fn tool(flags: &[Flag]) -> ToolSpec {
@@ -201,7 +198,7 @@ mod tests {
             requires: &[Requirement::BuildRightOnTarget(Coverage::All)],
             accepts: &[],
             each: None,
-            small_changes: false,
+            unasked: false,
         }
     }
 
@@ -299,18 +296,26 @@ mod tests {
 
     #[test]
     fn only_a_small_change_of_the_inventory_can_run_unasked() {
-        let inventory = |flags: &[Flag]| ToolSpec {
-            scope: Scope::INVENTORY,
+        let of = |scope, flags: &[Flag]| ToolSpec {
+            scope,
+            requires: &[],
+            unasked: true,
             ..tool(flags)
         };
+        let inventory = |flags: &[Flag]| of(Scope::INVENTORY, flags);
         let mut grants = granted();
         let own = inventory(&[Flag::ReachesGrid]);
         assert!(!may_run_unasked(&own, &grants, Kind::Batch), "off by default");
         grants.set(Choice::SmallChanges, true);
         assert!(may_run_unasked(&own, &grants, Kind::Batch));
         assert!(!may_run_unasked(&own, &grants, Kind::Plan));
-        assert!(!may_run_unasked(&tool(&[Flag::ReachesGrid]), &grants, Kind::Batch), "another group");
-        for other in Flag::ALL.into_iter().filter(|flag| *flag != Flag::ReachesGrid) {
+        let tags = of(Scope("tags"), &[Flag::ChangesLocal]);
+        assert!(may_run_unasked(&tags, &grants, Kind::Batch), "what is kept about it");
+        assert!(!may_run_unasked(&of(Scope::WORLD, &[Flag::ReachesGrid]), &grants, Kind::Batch));
+        let opted_out = ToolSpec { unasked: false, ..own };
+        assert!(!may_run_unasked(&opted_out, &grants, Kind::Batch), "a tool can always ask");
+        let small = |flag: &Flag| matches!(flag, Flag::ReachesGrid | Flag::ChangesLocal);
+        for other in Flag::ALL.into_iter().filter(|flag| !small(flag)) {
             assert!(
                 !may_run_unasked(&inventory(&[Flag::ReachesGrid, other]), &grants, Kind::Batch),
                 "{other:?}"
@@ -334,6 +339,8 @@ mod tests {
         for scope in Scope::BUILT_IN {
             let look = ToolSpec {
                 scope,
+                requires: &[],
+                unasked: true,
                 ..tool(&[Flag::SendsImage])
             };
             let verdict = evaluate(&look, &grants, &FINE).expect("allowed");
@@ -345,6 +352,8 @@ mod tests {
         // nor does the approval of a picture open anything else
         let own = ToolSpec {
             scope: Scope::INVENTORY,
+            requires: &[],
+            unasked: true,
             ..tool(&[Flag::ReachesGrid])
         };
         assert!(!may_run_unasked(&own, &grants, Kind::Look));

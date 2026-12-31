@@ -3,6 +3,7 @@ use crate::world::inventory::FetchState;
 use crate::world::inventory::Folder;
 use crate::world::inventory::actions::{COPY, FULL, MODIFY, TRANSFER};
 use aurora_mcp::Reply;
+use aurora_mcp::spec::Flag;
 use aurora_net::inventory::{InvFolder, InvItem};
 use aurora_net::social::GroupMembership;
 use serde_json::{Value, json};
@@ -124,6 +125,39 @@ fn every_tool_of_every_provider_registers() {
     let providers = Providers::new(providers, &mut core);
     assert_eq!(providers.by_tool.len(), count);
     assert_eq!(core.tools().as_array().map_or(0, Vec::len), before + count);
+}
+
+/// "Small inventory changes without asking" is one rule: the hint of the
+/// switch names no other exception than the outfit and the pictures.
+#[test]
+fn every_change_of_the_inventory_may_run_unasked_and_no_other() {
+    let tools = || all_providers().into_iter().flat_map(|provider| provider.tools());
+    let unasked: Vec<&str> = tools().filter(|spec| spec.unasked).map(|spec| spec.name).collect();
+    assert_eq!(
+        unasked,
+        [
+            "inventory_move",
+            "inventory_organize",
+            "inventory_create_folder",
+            "tags_assign",
+            "tags_unassign"
+        ]
+    );
+    let asked = tools().filter(|spec| !spec.unasked && (spec.flags.writes() || spec.flags.has(Flag::SendsImage)));
+    let mut asked: Vec<&str> = asked.map(|spec| spec.name).collect();
+    asked.sort_unstable();
+    assert_eq!(
+        asked,
+        [
+            "look_at_me",
+            "outfit_take_off",
+            "outfit_wear",
+            "tags_create",
+            "tags_delete",
+            "tags_merge",
+            "tags_rename"
+        ]
+    );
 }
 
 /// The relay answers `tools/list` in the place of the viewer.

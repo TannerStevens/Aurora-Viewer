@@ -84,7 +84,7 @@ experience put on for a while are listed apart. `incomplete` means the outfit is
         requires: &[],
         accepts: &[],
         each: None,
-        small_changes: false,
+        unasked: false,
     },
     ToolSpec {
         name: "attach_points",
@@ -96,7 +96,7 @@ worn on it now.",
         requires: &[],
         accepts: &[],
         each: None,
-        small_changes: false,
+        unasked: false,
     },
     ToolSpec {
         name: "outfit_wear",
@@ -111,7 +111,7 @@ shown all that comes off or moves. Others see the result. It can be undone with 
         requires: &[],
         accepts: &[EntityKind::Item],
         each: None,
-        small_changes: false,
+        unasked: false,
     },
     ToolSpec {
         name: "outfit_take_off",
@@ -124,7 +124,7 @@ undo_last_batch.",
         requires: &[],
         accepts: &[EntityKind::Item],
         each: None,
-        small_changes: false,
+        unasked: false,
     },
 ];
 

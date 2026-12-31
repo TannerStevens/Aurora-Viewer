@@ -315,7 +315,8 @@ fn prompt(quoted: &str, characters: usize) -> Prompt {
         query: Vec::new(),
         ids: None,
         in_place: None,
-        words: true,
+        words: vec![quoted.into()],
+        cost: 12,
     }
 }
 
@@ -408,7 +409,8 @@ fn a_look_names_its_angles_and_shows_what_was_sent() {
         query: Vec::new(),
         ids: None,
         in_place: None,
-        words: false,
+        words: Vec::new(),
+        cost: 0,
     };
     let view = View {
         prompt: Some((job(), &prompt)),
@@ -781,6 +783,48 @@ fn small_changes_are_a_choice_that_starts_off() {
     let (_, output) = screen.frame(&view, 0.1, vec![]);
     let label = Screen::at(&output, tr!("agent-link-small-changes")).expect("the switch is drawn");
     assert_eq!(screen.click(&view, label), Some(Action::Choose(Choice::SmallChanges, true)));
+}
+
+#[test]
+fn the_hint_of_the_small_changes_says_the_one_rule_and_what_is_left() {
+    let activity = VecDeque::new();
+    let mut view = accepted_view(&activity);
+    let texts = |view: &View<'_>| {
+        let mut screen = Screen::new();
+        screen.frame(view, 0.0, vec![]);
+        plain(Screen::texts(&screen.frame(view, 0.1, vec![]).1)).join("\n")
+    };
+    let hint = plain(vec![tr!("agent-link-small-changes-rule", cap = 25)]).remove(0);
+    assert!(hint.contains("25"), "{hint}");
+    let left = plain(vec![tr!("agent-link-small-changes-left", count = 19)]).remove(0);
+    let off = texts(&view);
+    assert!(off.contains(&hint) && !off.contains(&left), "{off}");
+    if let Some(session) = &mut view.session {
+        (session.small_changes, session.small_changes_left) = (true, 19);
+    }
+    let on = texts(&view);
+    assert!(on.contains(&hint) && on.contains(&left), "{on}");
+}
+
+/// No request showed the names of what an assistant made unasked.
+#[test]
+fn the_activity_quotes_the_names_given_without_a_request() {
+    let row = |names: &[&str]| {
+        let event = Event::Unasked {
+            job: job(),
+            tool: "inventory_organize",
+            cost: 5,
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        plain(vec![Row::from(&Record { unix: 0, event }).text]).remove(0)
+    };
+    let told = row(&["Work", "Done"]);
+    for name in ["Work", "Done"] {
+        let quoted = plain(vec![tr!("agent-link-quoted", text = name)]).remove(0);
+        assert!(told.contains(&quoted), "{told}");
+    }
+    assert!(told.contains("inventory_organize") && told.contains('5'), "{told}");
+    assert!(!row(&[]).contains("Work"));
 }
 
 /// A request that expires under the pointer leaves the switches where its
