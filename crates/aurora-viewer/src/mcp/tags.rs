@@ -16,6 +16,7 @@ use super::inventory::{missing, note_next, number, personal};
 use super::{Context, Provider};
 use crate::world::inventory::Inventory;
 use crate::world::inventory::actions as rules;
+use crate::world::inventory::tags::lost::{Found, lost};
 use crate::world::inventory::tags::{self, Change, StepId, StepUndo, TagId, TagPath, Tags};
 use aurora_mcp::approval::Proposal;
 use aurora_mcp::core::Answered;
@@ -131,7 +132,8 @@ wholly undone: undo_last_batch brings `from` back on its items, but does not tur
         name: "tags_delete",
         description: "Delete tags, up to 100 in one request, each with all that is under it: they come off every item that has \
 them. The items themselves stay. To take a tag off some items only, use tags_unassign. undo_last_batch \
-brings the tags back on their items. Each tag that goes is one change, and so is each tag an item loses.",
+brings the tags back on all their items, those that are not in the inventory or not loaded too, which tags_assign cannot \
+tag. Each tag that goes is one change, and so is each tag an item loses.",
         schema: delete_schema,
         scope: Scope::INVENTORY,
         flags: Flags::of(&[Flag::ChangesLocal]),
@@ -288,7 +290,7 @@ impl Provider for TagsProvider {
         let inv = &cx.world.inventory;
         let (asked, proposal) = if Whole::is_for(call.tool()) {
             let whole = Whole::of(&inv.tags, call)?;
-            let proposal = whole.request(inv);
+            let proposal = whole.request(&inv.tags);
             (Asked::Whole(whole), proposal)
         } else {
             let (plan, proposal) = Plan::of(inv, call)?;
@@ -351,11 +353,18 @@ impl Provider for TagsProvider {
             }
         };
         let mut rows: Vec<Value> = made.iter().map(|tag| Did::tag(Word::TagMade, tag)).collect();
+        let kinds = kinds_of(inv, done.iter().chain(&left));
         for given in &done {
-            Did::things(&mut rows, inv, plan.act.word(), given);
+            Did::things(
+                &mut rows,
+                &kinds,
+                plan.act.word(),
+                &given.tag,
+                given.items.iter().map(|item| item.id),
+            );
         }
         for given in &left {
-            Did::things(&mut rows, inv, Word::Left, given);
+            Did::things(&mut rows, &kinds, Word::Left, &given.tag, given.items.iter().map(|item| item.id));
         }
         self.did.insert(job, rows);
         let changed: HashSet<Uuid> = done.iter().flat_map(|given| &given.items).map(|item| item.subject).collect();
@@ -421,7 +430,7 @@ impl Provider for TagsProvider {
                     (whole.rows_left(), 0, record.things)
                 };
                 if let Some(before) = before {
-                    before.changes(&Held::of(inv, &whole.touches()), inv, &mut rows);
+                    before.changes(&Held::of(inv, &whole.touches()), &mut rows);
                 }
                 record.left = left;
                 self.did.insert(job, rows);
@@ -435,6 +444,7 @@ impl Provider for TagsProvider {
             rows.push(Did::tag(if gone { Word::TagRemoved } else { Word::Left }, tag));
         }
         // what the tags say now, not what was asked for
+        let kinds = kinds_of(inv, done);
         let (mut back, mut left) = (HashSet::new(), HashSet::new());
         for given in done {
             let tag = inv.tags.find(&given.tag);
@@ -446,11 +456,7 @@ impl Provider for TagsProvider {
             left.extend(stays.iter().map(|item| item.subject));
             let word = if act == Act::Untagged { Word::Tagged } else { Word::Untagged };
             for (word, items) in [(word, put_back), (Word::Left, stays)] {
-                let given = Given {
-                    tag: given.tag.clone(),
-                    items,
-                };
-                Did::things(&mut rows, inv, word, &given);
+                Did::things(&mut rows, &kinds, word, &given.tag, items.iter().map(|item| item.id));
             }
         }
         let (back, left) = if done.is_empty() {
@@ -499,7 +505,7 @@ impl TagsProvider {
             }
         };
         let mut rows = whole.rows();
-        before.changes(&Held::of(inv, &touches), inv, &mut rows);
+        before.changes(&Held::of(inv, &touches), &mut rows);
         self.did.insert(job, rows);
         let tags = whole.count();
         log::info!(
@@ -636,6 +642,9 @@ struct Did {
     /// A calling card or a landmark: once it is gone, nothing else says so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     personal: bool,
+    /// The item was not there, and nothing said whether it was one of these.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    kind_unknown: bool,
 }
 
 impl Did {
@@ -647,21 +656,47 @@ impl Did {
         json!({ "did": did, "tag": tag.as_str(), "to": to.as_str() })
     }
 
-    /// The rows of all the items of `given`.
-    fn things(rows: &mut Vec<Value>, inv: &Inventory, did: Word, given: &Given) {
-        let private = |item: &&plan::Item| inv.items.get(&item.id).is_some_and(|it| personal(inv, it));
-        let (theirs, others): (Vec<plan::Item>, Vec<plan::Item>) = given.items.iter().partition(private);
-        for (items, personal) in [(others, false), (theirs, true)] {
+    /// The rows of all of `items`, by what `kinds` knows of each.
+    fn things(rows: &mut Vec<Value>, kinds: &HashMap<Uuid, bool>, did: Word, tag: &TagPath, items: impl IntoIterator<Item = Uuid>) {
+        let (mut others, mut theirs, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
+        for id in items {
+            match kinds.get(&id) {
+                Some(false) => others.push(id),
+                Some(true) => theirs.push(id),
+                None => unknown.push(id),
+            }
+        }
+        for (items, mark) in [(others, None), (theirs, Some("personal")), (unknown, Some("kind_unknown"))] {
             if items.is_empty() {
                 continue;
             }
-            let mut row = Did::tag(did, &given.tag);
-            if personal {
-                row["personal"] = json!(true);
+            let mut row = Did::tag(did, tag);
+            if let Some(mark) = mark {
+                row[mark] = json!(true);
             }
-            rows.push(pack(row, items.iter().map(|item| item.id)));
+            rows.push(pack(row, items));
         }
     }
+}
+
+/// Which of `items` are calling cards or landmarks, and which are not. An item
+/// that is gone is what it was when it was tagged; one that is only not loaded
+/// yet, or that a broken link still points at, is not in the answer.
+fn kinds(inv: &Inventory, items: &HashSet<Uuid>) -> HashMap<Uuid, bool> {
+    let here = |id: &Uuid| Some((*id, personal(inv, inv.items.get(id)?)));
+    let mut kinds: HashMap<Uuid, bool> = items.iter().filter_map(here).collect();
+    if kinds.len() < items.len()
+        && let Found::Items(gone) = lost(inv)
+    {
+        let gone = gone.into_iter().filter(|gone| items.contains(&gone.id));
+        kinds.extend(gone.map(|gone| (gone.id, matches!(gone.kind, 2 | 3))));
+    }
+    kinds
+}
+
+/// The same for the things a call gave.
+fn kinds_of<'a>(inv: &Inventory, given: impl IntoIterator<Item = &'a Given>) -> HashMap<Uuid, bool> {
+    kinds(inv, &given.into_iter().flat_map(|given| &given.items).map(|item| item.id).collect())
 }
 
 /// Rows of the log as they may be told now.
@@ -677,6 +712,10 @@ fn describe(inv: &Inventory, things: &[Value], friends_and_places: bool) -> Vec<
         let item = row.id.and_then(|id| inv.items.get(&id));
         if !friends_and_places && (row.personal || item.is_some_and(|it| personal(inv, it))) {
             return Described::FriendOrPlace;
+        }
+        // (once it is loaded, the item itself says it)
+        if !friends_and_places && row.kind_unknown && item.is_none() {
+            return Described::KindUnknown;
         }
         let known = TagPath::parse(&row.tag).is_ok_and(|tag| inv.tags.find(&tag).is_some());
         let mut told = vec![("did", Output::Label(row.did.label())), ("tag", Output::yours(row.tag))];

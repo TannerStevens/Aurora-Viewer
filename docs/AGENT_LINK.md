@@ -351,14 +351,15 @@ not turn the user's saved searches back. What each costs of the 25:
 | `tags_rename` | a tag renamed, a tag under it that moves along, a tag made above it |
 | `tags_delete` | a tag deleted, a tag under it, a tag lost by an item |
 
-An item that is not in the inventory, or not loaded yet, can count more than
-once in a delete: for the tag it has and for each one above it that goes too.
+A delete counts each deleted tag on each item that has it, whether or not the
+item is in the inventory or loaded. The request itself says how many items lose
+a tag, each item once for each tag named.
 
 `tags_rename`, `tags_merge` and `tags_delete` take a tag with all that is under
 it. They change the tag wherever it is, on items in the Trash or not loaded too.
 When a tag they are about, or what is under it, is not what the request said any
-more (for a merge or a delete, the number of items too), nothing changes and the
-assistant has to ask again.
+more (for a merge or a delete, the number of items and of their tags too),
+nothing changes and the assistant has to ask again.
 
 The user's saved searches, and the inventory windows, follow a tag that is renamed
 or merged. Undoing a rename turns them back; undoing a merge brings the tag back
@@ -384,8 +385,12 @@ still be. `activity_log` says which thing got or lost which tag, and which tags
 were made, removed, renamed or merged (`tag_renamed` and `tag_merged` give the
 other tag as `to`), so that the
 assistant can put them back with another request. What a merge or a delete did
-to items that are not in the inventory, or not loaded yet, is not in the log:
-only the Undo puts their tags back. Beyond the tags' 32 steps, the
+to items that are not in the inventory, or not loaded yet, is there too, each
+with its id and `gone` or `not_loaded`: `tags_assign` leaves these out until
+they are loaded, and only the Undo puts their tags back before. When nothing
+says whether such an item is a calling card or a landmark, and the user does
+not share these, it is only counted (`kind_unknown_left_out`) until it is
+loaded or they are shared. Beyond the tags' 32 steps, the
 change is no longer proposed for undoing.
 
 With inventory tags turned off (Preferences › Inventory), these tools and the
@@ -491,7 +496,9 @@ their requests.
   path of a tag, which has no id that lasts: names are looked up when it is read. A calling card or a landmark that was shared
   then is left out, and counted, while they are not shared now, even once it is
   gone. So are the changes of a group of tools that is not granted now. A thing
-  no longer in the inventory is its id and `gone` (or `not_loaded`).
+  no longer in the inventory is its id and `gone` (or `not_loaded`); a tagged one
+  that may be a calling card or a landmark is only counted while those are not
+  shared (`kind_unknown_left_out`).
 - **Earlier connections and logins too**, whichever assistant made them, as far
   as the log goes. A job of another login has it in its id (`j3@1766900000`).
   "Delete the log" empties it at once, this login's changes included.

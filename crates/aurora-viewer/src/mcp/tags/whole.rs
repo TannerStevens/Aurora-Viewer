@@ -4,12 +4,11 @@
 //! answered: what is done is what they read, or nothing.
 
 use super::plan::{HIDDEN, MAX_TAGS, PATH, UNKNOWN, known, read, readable};
-use super::{Did, Word, personal};
+use super::{Did, Word, kinds};
 use crate::world::inventory::Inventory;
 use crate::world::inventory::tags::{Change, PathError, Refused, StepId, TagId, TagPath, Tags};
 use aurora_mcp::approval::Proposal;
 use aurora_mcp::diff::{Becomes, TagChange, TagPlace};
-use aurora_mcp::history::pack;
 use aurora_mcp::{ApprovedCall, Refusal};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -43,9 +42,11 @@ struct Move {
     to: Option<TagPath>,
     /// The tags under it, by path.
     under: Vec<TagPath>,
-    /// The items the user is told of; 0 for a rename, which leaves them their
-    /// tags.
+    /// The items that have it or a tag under it, each once: what the user is
+    /// told of. 0 for a rename, which leaves them their tags.
     items: usize,
+    /// The tags these items lose, one for each on each; 0 for a rename.
+    lost: usize,
     /// The tags a rename makes, to go under them.
     made: Vec<TagPath>,
 }
@@ -93,6 +94,14 @@ fn under(tags: &Tags, tag: TagId) -> Vec<TagPath> {
     tags.subtree(tag).into_iter().skip(1).map(|tag| tags.path(tag).clone()).collect()
 }
 
+/// The items that have the tag or one under it, each once, and how many of
+/// these tags they have in all: exact, in the inventory or not.
+fn on_items(tags: &Tags, tag: TagId) -> (usize, usize) {
+    let branch = tags.subtree(tag);
+    let on = || branch.iter().flat_map(|tag| tags.items(*tag));
+    (on().collect::<HashSet<_>>().len(), on().count())
+}
+
 impl Whole {
     pub fn is_for(tool: &str) -> bool {
         matches!(tool, "tags_delete" | "tags_rename" | "tags_merge")
@@ -116,12 +125,13 @@ impl Whole {
         // (by path, a tag comes before what is under it, which goes with it)
         wanted.sort_unstable();
         wanted.dedup_by(|tag, above| tag.is_or_under(above));
-        let totals = tags.branch_totals();
         let gone = |tag: TagPath| {
             let id = tags.find(&tag)?;
+            let (items, lost) = on_items(tags, id);
             Some(Move {
                 under: under(tags, id),
-                items: totals.get(&id).copied().unwrap_or(0),
+                items,
+                lost,
                 tag,
                 to: None,
                 made: Vec::new(),
@@ -165,6 +175,7 @@ impl Whole {
                 to: Some(to),
                 under,
                 items: 0,
+                lost: 0,
                 made,
             });
         }
@@ -184,9 +195,11 @@ impl Whole {
             return Err(Refusal::NothingToChange);
         }
         outline(tags)?.merge(&from, &into).map_err(told)?;
+        let (items, lost) = on_items(tags, id);
         let only = Move {
             under: under(tags, id),
-            items: tags.branch_totals().get(&id).copied().unwrap_or(0),
+            items,
+            lost,
             tag: from,
             to: Some(into),
             made: Vec::new(),
@@ -197,8 +210,7 @@ impl Whole {
         })
     }
 
-    pub fn request(&self, inv: &Inventory) -> Proposal {
-        let tags = &inv.tags;
+    pub fn request(&self, tags: &Tags) -> Proposal {
         // (what is there now is the user's own text, even once it is renamed)
         let place = |to: &TagPath| TagPlace::new(to.as_str(), known(tags, to));
         let change = |change: &Move| TagChange {
@@ -222,41 +234,13 @@ impl Whole {
             // (the core counts the tags themselves; a merge, never run without
             // a request, has nothing to add)
             carried: u32::try_from(match self.act {
-                Act::Delete => self.taken_off(inv),
+                Act::Delete => self.moves.iter().map(|change| change.lost).sum(),
                 Act::Rename => self.moves.iter().map(|change| change.made.len()).sum(),
                 Act::Merge => 0,
             })
             .unwrap_or(u32::MAX),
             ..Proposal::default()
         }
-    }
-
-    /// What a delete takes off items, one for each tag on each. The tags say
-    /// how many items a tag and those under it are on, not which: one that is
-    /// not in the inventory, or not loaded yet, is counted for each tag above
-    /// its own that goes too. Never less than what is lost.
-    fn taken_off(&self, inv: &Inventory) -> usize {
-        let tags = &inv.tags;
-        let named = self.moves.iter().filter_map(|change| tags.find(&change.tag));
-        let gone: HashSet<TagId> = named.flat_map(|tag| tags.subtree(tag)).collect();
-        let mut lost = 0;
-        // (the items here that have each, or one under it)
-        let mut here: HashMap<TagId, usize> = HashMap::new();
-        for id in inv.items.keys() {
-            let on = tags.of(*id).iter().filter(|tag| gone.contains(tag));
-            lost += on.clone().count();
-            let around: HashSet<TagId> = on
-                .flat_map(|tag| std::iter::successors(Some(*tag), |tag| tags.parent(*tag)))
-                .filter(|tag| gone.contains(tag))
-                .collect();
-            around.into_iter().for_each(|tag| *here.entry(tag).or_default() += 1);
-        }
-        let totals = tags.branch_totals();
-        let count = |counts: &HashMap<TagId, usize>, tag| counts.get(tag).copied().unwrap_or(0);
-        lost + gone
-            .iter()
-            .map(|tag| count(&totals, tag).saturating_sub(count(&here, tag)))
-            .sum::<usize>()
     }
 
     /// Makes it, as one step of the tags' journal.
@@ -329,47 +313,53 @@ impl Whole {
 }
 
 /// Some tags at one moment, with the items that have them, in the order of
-/// their ids. An item that is not in the inventory, or not loaded yet, is not
-/// among them: the tags give it no name to find it by.
+/// their ids, whether or not the inventory has them.
 pub(super) struct Held {
     tags: BTreeMap<TagPath, Vec<Uuid>>,
-    /// Those that are on calling cards and landmarks only.
+    /// Those that are on calling cards and landmarks only, as far as is known.
     private: HashSet<TagPath>,
+    /// What is known of the items ([`kinds`]).
+    kinds: HashMap<Uuid, bool>,
 }
 
 impl Held {
     pub fn of(inv: &Inventory, wanted: &HashSet<TagPath>) -> Held {
         let tags = &inv.tags;
-        let found: HashMap<TagId, &TagPath> = wanted.iter().filter_map(|path| Some((tags.find(path)?, path))).collect();
-        let mut held: BTreeMap<TagPath, Vec<Uuid>> = found.values().map(|path| ((*path).clone(), Vec::new())).collect();
+        let found: Vec<(TagId, &TagPath)> = wanted.iter().filter_map(|path| Some((tags.find(path)?, path))).collect();
+        // (what is under a tag says too whether it is a private one)
+        let around: HashSet<TagId> = found.iter().flat_map(|(tag, _)| tags.subtree(*tag)).collect();
+        let items: HashSet<Uuid> = around.iter().flat_map(|tag| tags.items(*tag)).copied().collect();
+        let kinds = kinds(inv, &items);
         let (mut theirs, mut others): (HashSet<TagId>, HashSet<TagId>) = Default::default();
-        for (id, item) in inv.items.iter().filter(|_| !found.is_empty()) {
-            let on = tags.of(*id);
-            if on.is_empty() {
-                continue;
+        for tag in around {
+            for (side, personal) in [(&mut theirs, true), (&mut others, false)] {
+                if tags.items(tag).iter().any(|id| kinds.get(id) == Some(&personal)) {
+                    side.extend(std::iter::successors(Some(tag), |tag| tags.parent(*tag)));
+                }
             }
-            for path in on.iter().filter_map(|tag| found.get(tag)) {
-                held.entry((*path).clone()).or_default().push(*id);
-            }
-            let around = on.iter().flat_map(|tag| std::iter::successors(Some(*tag), |tag| tags.parent(*tag)));
-            let side = if personal(inv, item) { &mut theirs } else { &mut others };
-            side.extend(around.filter(|tag| found.contains_key(tag)));
         }
-        held.values_mut().for_each(|items| items.sort_unstable());
+        let sorted = |tag: TagId| {
+            let mut items: Vec<Uuid> = tags.items(tag).iter().copied().collect();
+            items.sort_unstable();
+            items
+        };
         Held {
-            tags: held,
-            private: theirs
-                .difference(&others)
-                .filter_map(|tag| found.get(tag).map(|path| (*path).clone()))
+            tags: found.iter().map(|(tag, path)| ((*path).clone(), sorted(*tag))).collect(),
+            private: found
+                .iter()
+                .filter(|(tag, _)| theirs.contains(tag) && !others.contains(tag))
+                .map(|(_, path)| (*path).clone())
                 .collect(),
+            kinds,
         }
     }
 
     /// The rows of the log for what is not the same `after`: the tags gone and
     /// made, and the items that lost or got one. The opposite of each puts
-    /// everything back.
-    pub fn changes(&self, after: &Held, inv: &Inventory, rows: &mut Vec<Value>) {
-        let private = |id: &Uuid| inv.items.get(id).is_some_and(|item| personal(inv, item));
+    /// everything back; `tags_assign` takes an item that is not in the
+    /// inventory only once it is there, and until then its row says that it is
+    /// not ([`super::describe`]).
+    pub fn changes(&self, after: &Held, rows: &mut Vec<Value>) {
         let sides = [
             (self, after, Word::TagRemoved, Word::Untagged),
             (after, self, Word::TagMade, Word::Tagged),
@@ -385,18 +375,7 @@ impl Held {
                     rows.push(row);
                 }
                 let had = |id: &&Uuid| other.is_some_and(|items| items.binary_search(id).is_ok());
-                let changed = items.iter().filter(|id| !had(id)).copied();
-                let (theirs, others): (Vec<Uuid>, Vec<Uuid>) = changed.partition(private);
-                for (items, personal) in [(others, false), (theirs, true)] {
-                    if items.is_empty() {
-                        continue;
-                    }
-                    let mut row = Did::tag(word, tag);
-                    if personal {
-                        row["personal"] = json!(true);
-                    }
-                    rows.push(pack(row, items));
-                }
+                Did::things(rows, &these.kinds, word, tag, items.iter().filter(|id| !had(id)).copied());
             }
         }
     }

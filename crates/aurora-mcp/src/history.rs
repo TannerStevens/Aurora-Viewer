@@ -283,6 +283,8 @@ pub enum Described {
     Shown(Output),
     /// A calling card or a landmark, which the user does not share now.
     FriendOrPlace,
+    /// Perhaps one: the thing is not there to tell, and they are not shared now.
+    KindUnknown,
     /// Not a row this version of the viewer knows.
     Unreadable,
 }

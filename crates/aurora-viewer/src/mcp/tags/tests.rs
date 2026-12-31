@@ -416,13 +416,15 @@ fn each_change_of_the_tags_has_its_cost() {
         assert_eq!(t.prompt().cost, cost, "{tool} {args}");
         t.declined(job);
     }
-    // an item that is not loaded loses its tag too: counted for the tag it
-    // has and for each one above it that goes, as what it has is not told
-    t.world.inventory.items.remove(&Uuid::from_u128(103));
-    for (tag, cost) in [("object.prim.old", 2), ("object.prim", 6), ("object", 10)] {
-        let job = t.asked("tags_delete", delete(&[tag]));
-        assert_eq!(t.prompt().cost, cost, "{tag}");
-        t.declined(job);
+    // items that are not loaded lose the tags they have, and no more: 103 has
+    // one with two above it that go too, 101 has two of them
+    for n in [101, 103] {
+        t.world.inventory.items.remove(&Uuid::from_u128(n));
+        for (tag, items, cost) in [("object.prim.old", 1, 2), ("object.prim", 3, 5), ("object", 4, 8)] {
+            let job = t.asked("tags_delete", delete(&[tag]));
+            assert_eq!((whole(t.prompt())[0].3, t.prompt().cost), (items, cost), "{tag}");
+            t.declined(job);
+        }
     }
 }
 
@@ -1026,4 +1028,127 @@ fn the_log_does_not_name_a_tag_that_is_on_what_is_not_shared() {
     );
     t.core.choose(Choice::FriendsAndPlaces, true, Now { instant: t.start, unix: 0 });
     assert!(t.last_change().to_string().contains("object.home"));
+}
+
+/// Two of the items are in the inventory, one is not and has two of the tags.
+#[test]
+fn the_log_lists_the_items_that_are_not_in_the_inventory() {
+    let missing = Uuid::from_u128(101);
+    let calls = [
+        ("tags_delete", delete(&["object"]), None),
+        ("tags_merge", merge("object", "style"), Some(["style", "style.prim"])),
+    ];
+    for (tool, args, into) in calls {
+        let mut t = Test::new();
+        t.user(&[100, 101], "object");
+        t.user(&[101], "object.prim");
+        t.user(&[102], "style");
+        t.world.inventory.items.remove(&missing);
+        t.world.inventory.background_idle = true;
+        let before = t.all();
+        t.approved(tool, args);
+        let told = |t: &mut Test, word: &str| -> Vec<String> {
+            let change = t.last_change();
+            let rows = change["things"].as_array().expect("rows").iter();
+            let ours = rows.filter(|row| row["did"] == word && row["id"]["item"] == missing.to_string());
+            ours.map(|row| {
+                assert!(row["gone"] == true && row.get("name").is_none(), "{row}");
+                row["tag"]["untrusted"].as_str().expect("a tag").to_owned()
+            })
+            .collect()
+        };
+        assert_eq!(told(&mut t, "untagged"), ["object", "object.prim"], "{tool}");
+        assert_eq!(told(&mut t, "tagged"), into.map_or(vec![], |into| into.to_vec()), "{tool}");
+        // tags_assign does not know the item: only the undo puts it back
+        let (tags, known) = (t.all(), t.world.inventory.items.len());
+        assert!(matches!(t.call("tags_assign", on(&["style"], [101])), Reply::Refused(_)));
+        assert_eq!((t.all(), t.world.inventory.items.len()), (tags, known));
+        t.undo().expect("undone");
+        assert_eq!(t.all(), before, "{tool}");
+        assert_eq!(told(&mut t, "tagged"), ["object", "object.prim"], "{tool}");
+        // once it is loaded, the log is enough
+        t.approved("tags_delete", delete(&["object"]));
+        t.add(101, ROOT, |_| {});
+        t.approved("tags_assign", on(&["object", "object.prim"], [101]));
+        assert_eq!(t.tags_of(101), ["object", "object.prim"]);
+    }
+}
+
+/// What was a landmark is still one once it is gone; while the inventory is
+/// not all there, it is only counted. The tag that only landmarks have is not
+/// named either.
+#[test]
+fn the_log_keeps_a_landmark_that_is_not_in_the_inventory_to_itself() {
+    for whole in [true, false] {
+        let mut t = Test::new();
+        for n in [300, 301] {
+            t.add(n, ROOT, |it| (it.asset_type, it.inv_type) = (3, 3));
+        }
+        t.user(&[100], "object");
+        t.user(&[300, 301], "object.home");
+        t.world.inventory.items.remove(&Uuid::from_u128(300));
+        t.world.inventory.background_idle = whole;
+        t.approved("tags_delete", delete(&["object"]));
+        let change = t.last_change();
+        assert!(!change.to_string().contains("home"), "{change}");
+        // the tag, and the two that had it
+        let left = if whole { (json!(3), json!(null)) } else { (json!(2), json!(1)) };
+        assert_eq!(
+            (&change["friends_and_places_left_out"], &change["kind_unknown_left_out"]),
+            (&left.0, &left.1)
+        );
+    }
+}
+
+/// 300 was a landmark and 101 an object: while the inventory is not all there,
+/// nothing tells them apart.
+#[test]
+fn items_of_an_unknown_kind_are_counted_until_landmarks_are_shared() {
+    for (tool, args) in [("tags_delete", delete(&["object"])), ("tags_merge", merge("object", "style"))] {
+        for whole in [false, true] {
+            let mut t = Test::new();
+            t.add(300, ROOT, |it| (it.asset_type, it.inv_type) = (3, 3));
+            t.user(&[100, 101, 300], "object");
+            t.user(&[102], "style");
+            for n in [101, 300] {
+                t.world.inventory.items.remove(&Uuid::from_u128(n));
+            }
+            t.world.inventory.background_idle = whole;
+            let job = t.asked(tool, args.clone());
+            assert_eq!(t.prompt().tags[0].items, 3, "the request counts them all");
+            t.answer(job).expect("done");
+            let told = |t: &mut Test| {
+                let change = t.last_change();
+                let has = |n: u128| change.to_string().contains(&Uuid::from_u128(n).to_string());
+                ([100, 101, 300].map(has), change["kind_unknown_left_out"].as_u64().unwrap_or(0))
+            };
+            // (a merge took each off one tag and put it on another)
+            let rows = if tool == "tags_merge" { 2 } else { 1 };
+            let expected = if whole {
+                ([true, true, false], 0)
+            } else {
+                ([true, false, false], 2 * rows)
+            };
+            assert_eq!(told(&mut t), expected, "{tool}");
+            t.core.choose(Choice::FriendsAndPlaces, true, Now { instant: t.start, unix: 0 });
+            assert_eq!(told(&mut t), ([true; 3], 0), "{tool}");
+            t.core.choose(Choice::FriendsAndPlaces, false, Now { instant: t.start, unix: 0 });
+            // loaded, the object is told and the landmark is known for one
+            t.add(101, ROOT, |_| {});
+            t.add(300, ROOT, |it| (it.asset_type, it.inv_type) = (3, 3));
+            assert_eq!(told(&mut t), ([true, true, false], 0), "{tool}");
+        }
+    }
+}
+
+/// The same number of items, but one loses another tag too.
+#[test]
+fn a_delete_that_would_take_more_off_asks_again() {
+    let mut t = Test::new();
+    t.user(&[100], "object");
+    t.user(&[101], "object.prim");
+    let job = t.asked("tags_delete", delete(&["object"]));
+    t.user(&[100], "object.prim");
+    assert_eq!(t.answer(job), Err(CHANGED));
+    assert_eq!(t.names(), ["object", "object.prim"]);
 }

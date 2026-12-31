@@ -414,7 +414,7 @@ struct Teller<'a> {
 impl Teller<'_> {
     fn things(&mut self, told: &mut Map<String, Value>, change: &Change, offset: usize, limit: usize) {
         let mut rows = Vec::new();
-        let (mut friends, mut unreadable) = (0, 0);
+        let (mut friends, mut unknown, mut unreadable) = (0, 0, 0);
         let (mut skip, mut left) = (offset, limit);
         for part in &change.parts {
             let page = page(&part.things, skip, left);
@@ -429,6 +429,7 @@ impl Teller<'_> {
                     // user's own things)
                     Described::Shown(output) => rows.push(Output::render(&output, &*self.resolver, false)),
                     Described::FriendOrPlace => friends += 1,
+                    Described::KindUnknown => unknown += 1,
                     Described::Unreadable => unreadable += 1,
                 }
             }
@@ -439,7 +440,11 @@ impl Teller<'_> {
         if offset + limit < total {
             told.insert("more_things".into(), json!(true));
         }
-        for (name, count) in [("friends_and_places_left_out", friends), ("not_readable_left_out", unreadable)] {
+        for (name, count) in [
+            ("friends_and_places_left_out", friends),
+            ("kind_unknown_left_out", unknown),
+            ("not_readable_left_out", unreadable),
+        ] {
             if count > 0 {
                 told.insert(name.into(), json!(count));
             }

@@ -65,7 +65,9 @@ in this session, what is left of the budgets, and whether a build area is ready.
                 "What your own changes did, the newest first, so that you can put things back yourself where undo_last_batch does \
 not do: each thing with where it was before (`from`) and where it went (`to`). It lists only the changes made through this link, \
 those of earlier connections included, and the undoing of them; never what the user did in the viewer, nor what you read. Names \
-are those of now. For tags, a row is one thing and one `tag`. `did` counts what became of the things; `sent_not_seen` was sent and never seen done. The first 10 things of \
+are those of now. For tags, a row is one thing and one `tag`. `did` counts what became of the things; `sent_not_seen` was sent and never seen done. \
+`kind_unknown_left_out` counts things that are not loaded or gone and may be calling cards or landmarks, which the user does not \
+share. The first 10 things of \
 each change are shown: when `more_things` is there, call again with its `job` to page through all of them. Read further with \
 `offset`, from `next_offset`. It changes nothing: move, wear or tag things with the other tools.",
                 super::activity::schema,

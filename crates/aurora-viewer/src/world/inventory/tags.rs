@@ -265,7 +265,6 @@ impl Tags {
 
     /// The items the tag itself is on, not those of the tags under it,
     /// whether or not the inventory has them; in no order.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn items(&self, tag: TagId) -> &HashSet<Uuid> {
         self.index.items(tag)
     }
