@@ -1,4 +1,7 @@
-//! The server an assistant's shim connects to, on 127.0.0.1 only.
+//! The server an assistant's relay connects to, on 127.0.0.1 only.
+//!
+//! Several assistants can be connected. Which one may do something is the
+//! viewer's to say: every event names its connection.
 //!
 //! Every connection runs on the network runtime, never on the main thread:
 //! the viewer exchanges messages with it once a frame. Each request has its
@@ -24,12 +27,14 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 
 /// Connections that have not proved themselves yet, at once.
 const MAX_PENDING: usize = 4;
+/// Assistants connected at once.
+pub const MAX_CONNECTIONS: usize = 8;
 /// Calls of a client without their answer, at once.
-const MAX_IN_FLIGHT: usize = 16;
+pub(crate) const MAX_IN_FLIGHT: usize = 16;
 /// Messages a client may send per second, and in a burst. The budget of the
 /// tool calls is the core's; this one is for the noise.
 const RATE: f64 = 50.0;
@@ -66,15 +71,20 @@ pub struct Config {
     pub times: Times,
 }
 
+/// The number of a connection, never given twice by a server.
+pub type ConnectionId = u64;
+
 /// What the viewer reads once a frame.
 #[derive(Debug, Clone)]
 pub enum Event {
     /// A client proved itself and said its name.
     Opened {
+        connection: ConnectionId,
         client: String,
     },
     /// Answer with [`Server::answer`].
     Call {
+        connection: ConnectionId,
         request: u64,
         tool: String,
         arguments: Value,
@@ -85,7 +95,9 @@ pub enum Event {
     Cancelled {
         request: u64,
     },
-    Closed,
+    Closed {
+        connection: ConnectionId,
+    },
 }
 
 struct Answered {
@@ -95,26 +107,23 @@ struct Answered {
     is_error: bool,
 }
 
-/// The client that has the session.
-struct Current {
-    answers: mpsc::UnboundedSender<Answered>,
-    kill: Arc<Notify>,
-}
-
 struct Shared {
     secret: Secret,
     about: About,
     times: Times,
     events: mpsc::UnboundedSender<Event>,
-    current: Mutex<Option<Current>>,
+    /// Where the answer to each request goes.
+    asked: Mutex<HashMap<u64, mpsc::UnboundedSender<Answered>>>,
+    connections: AtomicUsize,
     pending: AtomicUsize,
+    next_connection: AtomicU64,
     next_request: AtomicU64,
 }
 
 impl Shared {
-    fn current(&self) -> std::sync::MutexGuard<'_, Option<Current>> {
+    fn asked(&self) -> std::sync::MutexGuard<'_, HashMap<u64, mpsc::UnboundedSender<Answered>>> {
         // a panic elsewhere never leaves it half-written: take it back
-        self.current.lock().unwrap_or_else(|e| e.into_inner())
+        self.asked.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Unbounded, but what a client can put in it is not: its calls are
@@ -163,8 +172,10 @@ impl Server {
             about: config.about,
             times: config.times,
             events: events_tx,
-            current: Mutex::new(None),
+            asked: Mutex::new(HashMap::new()),
+            connections: AtomicUsize::new(0),
             pending: AtomicUsize::new(0),
+            next_connection: AtomicU64::new(1),
             next_request: AtomicU64::new(1),
         });
         runtime.spawn(accept_loop(listener, shared.clone(), stopped));
@@ -192,20 +203,14 @@ impl Server {
     /// The answer to an [`Event::Call`], with the pictures it has. It goes
     /// nowhere once its time is over or its client gone.
     pub fn answer(&self, request: u64, body: Value, images: Vec<protocol::Image>, is_error: bool) {
-        if let Some(current) = self.shared.current().as_ref() {
-            let _ = current.answers.send(Answered {
+        let to = self.shared.asked().remove(&request);
+        if let Some(to) = to {
+            let _ = to.send(Answered {
                 request,
                 body,
                 images,
                 is_error,
             });
-        }
-    }
-
-    /// Closes the connection of the client, if any.
-    pub fn disconnect(&self) {
-        if let Some(current) = self.shared.current().as_ref() {
-            current.kill.notify_one();
         }
     }
 }
@@ -286,35 +291,35 @@ async fn write(to: &mut OwnedWriteHalf, line: &str) -> bool {
     matches!(tokio::time::timeout(WRITE, to.write_all(&bytes)).await, Ok(Ok(())))
 }
 
-/// The session taken by a connection; dropped, the viewer is told and
-/// another client may come.
+/// The place of a connection among [`MAX_CONNECTIONS`]; dropped, the viewer
+/// is told.
 struct Seat {
     shared: Arc<Shared>,
+    connection: ConnectionId,
     opened: bool,
 }
 
 impl Seat {
-    fn take(shared: &Arc<Shared>, current: Current) -> Option<Seat> {
-        let mut seat = shared.current();
-        if seat.is_some() {
-            return None;
-        }
-        *seat = Some(current);
-        drop(seat);
-        Some(Seat {
+    fn take(shared: &Arc<Shared>) -> Option<Seat> {
+        // (given back by the drop when there is no room)
+        let taken = shared.connections.fetch_add(1, Ordering::AcqRel);
+        let seat = Seat {
             shared: shared.clone(),
+            connection: shared.next_connection.fetch_add(1, Ordering::Relaxed),
             opened: false,
-        })
+        };
+        (taken < MAX_CONNECTIONS).then_some(seat)
     }
 }
 
 impl Drop for Seat {
     fn drop(&mut self) {
-        // said before the seat is free: the next Opened comes after
         if self.opened {
-            self.shared.event(Event::Closed);
+            self.shared.event(Event::Closed {
+                connection: self.connection,
+            });
         }
-        *self.shared.current() = None;
+        self.shared.connections.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -326,21 +331,17 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, mut stop: watch::Rec
         buffer: Vec::new(),
         searched: 0,
     };
-    let (answers_tx, mut answers) = mpsc::unbounded_channel();
-    let kill = Arc::new(Notify::new());
-    let current = Current {
-        answers: answers_tx,
-        kill: kill.clone(),
-    };
-    let opening = tokio::time::timeout(shared.times.handshake, handshake(&shared, &mut lines, &mut to, current));
+    let opening = tokio::time::timeout(shared.times.handshake, handshake(&shared, &mut lines, &mut to));
     let seat = tokio::select! {
         _ = stop.changed() => return,
         seat = opening => seat.ok().flatten(),
     };
     let Some(mut seat) = seat else { return };
     drop(slot);
+    let (answers_tx, mut answers) = mpsc::unbounded_channel();
     let mut client = Client {
         shared: shared.clone(),
+        answers: answers_tx,
         protocol: Protocol::default(),
         waiting: HashMap::new(),
         bucket: Bucket::new(RATE, BURST, Instant::now()),
@@ -351,13 +352,12 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, mut stop: watch::Rec
     loop {
         let replies = tokio::select! {
             _ = stop.changed() => break,
-            _ = kill.notified() => break,
             line = lines.next(MAX_MESSAGE) => {
                 let Some(line) = line else { break };
                 let Some(reply) = client.read(&line, &mut seat) else { break };
                 reply.into_iter().collect()
             }
-            // (its sender is in the seat, which this task holds)
+            // (its sender is in the client, which this task holds)
             Some(answer) = answers.recv() => client.answered(answer).into_iter().collect(),
             _ = tick.tick() => {
                 if !seat.opened && since.elapsed() > shared.times.handshake {
@@ -379,22 +379,22 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, mut stop: watch::Rec
     drop(seat);
 }
 
-/// None: not a program that read the file, or another one is connected.
-async fn handshake(shared: &Arc<Shared>, lines: &mut Lines, to: &mut OwnedWriteHalf, current: Current) -> Option<Seat> {
+/// None: not a program that read the file, or too many are connected.
+async fn handshake(shared: &Arc<Shared>, lines: &mut Lines, to: &mut OwnedWriteHalf) -> Option<Seat> {
     let challenge = Challenge::new().ok()?;
     if !write(to, &challenge.line()).await {
         return None;
     }
     let given = lines.next(auth::MAX_LINE).await?;
-    // proved first: a stranger learns nothing, not even that one is connected
+    // proved first: a stranger learns nothing, not even that some are connected
     challenge.answer(&shared.secret, &given, false)?;
-    let seat = Seat::take(shared, current);
+    let seat = Seat::take(shared);
     let reply = challenge.answer(&shared.secret, &given, seat.is_none())?;
     if !write(to, &reply).await {
         return None;
     }
     if seat.is_none() {
-        log::info!("agent link: a second assistant was refused, one is connected");
+        log::info!("agent link: an assistant was refused, {MAX_CONNECTIONS} are connected");
     }
     seat
 }
@@ -407,6 +407,7 @@ struct Waiting {
 
 struct Client {
     shared: Arc<Shared>,
+    answers: mpsc::UnboundedSender<Answered>,
     protocol: Protocol,
     waiting: HashMap<u64, Waiting>,
     bucket: Bucket,
@@ -425,17 +426,21 @@ impl Client {
                 log::warn!("agent link: the assistant sent too many messages, disconnected");
                 return None;
             }
-            return Some(Some(rpc::error(&Value::Null, &RpcError::rate_limited())));
+            // by its id: who sent it would wait for ever otherwise
+            return Some(Some(rpc::error(&protocol::id_of(line), &RpcError::rate_limited())));
         }
         Some(match self.protocol.read(&self.shared.about, line) {
             Action::Nothing => None,
             Action::Reply(reply) => Some(reply),
             Action::Open { client, reply } => {
                 seat.opened = true;
-                self.shared.event(Event::Opened { client });
+                self.shared.event(Event::Opened {
+                    connection: seat.connection,
+                    client,
+                });
                 Some(reply)
             }
-            Action::Call { id, tool, arguments } => self.call(id, tool, arguments, now),
+            Action::Call { id, tool, arguments } => self.call(seat.connection, id, tool, arguments, now),
             Action::Cancel(id) => {
                 let request = self.waiting.iter().find(|(_, w)| w.id == id).map(|(request, _)| *request);
                 if let Some(request) = request {
@@ -446,7 +451,7 @@ impl Client {
         })
     }
 
-    fn call(&mut self, id: Value, tool: String, arguments: Value, now: Instant) -> Option<String> {
+    fn call(&mut self, connection: ConnectionId, id: Value, tool: String, arguments: Value, now: Instant) -> Option<String> {
         if self.waiting.values().any(|w| w.id == id) {
             return Some(rpc::error(&id, &RpcError::invalid_request("This id waits for its answer already")));
         }
@@ -463,7 +468,9 @@ impl Client {
                 cancelled: cancelled.clone(),
             },
         );
+        self.shared.asked().insert(request, self.answers.clone());
         self.shared.event(Event::Call {
+            connection,
             request,
             tool,
             arguments,
@@ -475,6 +482,7 @@ impl Client {
     fn give_up(&mut self, request: u64) -> Option<Waiting> {
         let waiting = self.waiting.remove(&request)?;
         waiting.cancelled.store(true, Ordering::Release);
+        self.shared.asked().remove(&request);
         self.shared.event(Event::Cancelled { request });
         Some(waiting)
     }
@@ -508,8 +516,9 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        for waiting in self.waiting.values() {
+        for (request, waiting) in &self.waiting {
             waiting.cancelled.store(true, Ordering::Release);
+            self.shared.asked().remove(request);
         }
     }
 }

@@ -2457,7 +2457,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_SCRIPTS=<mode>` | Editing and saving scripts offline |
 | `AURORA_DEMO_SCRIPT_RECOVERY=1\|recover\|edit` | Copies of unsaved scripts and their recovery at login |
 | `AURORA_DEMO_EDITOR_SYNC=1\|<port>` | External script editor sync with a local demo editor |
-| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|wear\|look\|log\|small\|organize\|bulk\|tags` | Agent Link: a local demo assistant connects, reads or tidies the demo inventory (`organize`, `bulk`: large moves; `tags`: thousands of items tagged at once), changes the outfit, asks to see the avatar, or reads back what it changed |
+| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|wear\|look\|log\|small\|organize\|bulk\|tags\|switch` | Agent Link: a local demo assistant connects, reads or tidies the demo inventory (`organize`, `bulk`: large moves; `tags`: thousands of items tagged at once), changes the outfit, asks to see the avatar, or reads back what it changed; `switch`: two assistants |
 | `AURORA_DEMO_AGENT_PRESENT=1\|0` | Agent Link in the demo: somebody is (1) or is not (0) at the computer, whatever is true |
 | `AURORA_AGENT_LINK=1\|0` | Agent Link on or off for this launch, the setting untouched |
 | `AURORA_AGENT_LINK_PORT=<port>` | Agent Link on this port of 127.0.0.1 (1024 or above) instead of one the system picks |
@@ -3544,7 +3544,7 @@ line 6."; the demo compiler says `(5, 9)`, counted from 0). The log says `demo e
 the computer. A port already in use shows "Could not start external editor
 server on port …" instead.
 
-**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small|organize|bulk|tags`**:
+**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small|organize|bulk|tags|switch`**:
 Agent Link
 ([AGENT_LINK.md](AGENT_LINK.md)) in the demo, which never follows the
 user's own setting: the scenario turns the switch of Preferences › Privacy
@@ -3559,7 +3559,8 @@ that does not exist: the last line of the activity is a refusal. `accept`
 clicks for you at frame 420, for a screenshot. `listen` opens the link
 without that assistant, to try a real one: start it with `AURORA_DEMO=1` in
 its environment (`AURORA_DEMO=1 aurora-viewer --mcp-stdio`), without which
-the relay looks only for the user's own viewer. `disclose` shows the text
+the relay looks only for the user's own viewer. A real one can also be the
+second assistant of any other scenario. `disclose` shows the text
 read before the first use; Turn on opens the link for the run. The log says
 `demo agent link:` for each answer. The demo has its own folder
 (`agent-link/demo` in the viewer's local data): its connection file, its
@@ -3641,6 +3642,17 @@ longer be undone there. The log has the time each change took (`tags changed on`
 `tags-auto` approves the four from frame 900 on, every 600 frames, shows the tag
 in the inventory window at frame 1560, and undoes the last at frame 3300.
 `tags-undo` approves the first two and undoes the thousands at frame 2100.
+`switch`: two assistants. The first one asks to connect: click Allow. Each
+then asks for the top folder every four seconds, whatever it is told. The
+second one is refused, without a request, and the window lists it under "Other
+assistants that asked" ("#2, since 14:02", “Second assistant”). Click "Use this
+one" (greyed for 0.7 s): it is the one connected, the activity says "You
+switched to another assistant", and the first one is in the list a few seconds
+later. Pick it back. Disconnect: the next one to call asks to connect, as at
+the start. `switch-auto` accepts the first one and picks the second at frame
+900, or as soon as it is listed. These assistants do not go through the relay.
+To see a switch wait for the work to end, let a real assistant (above) call
+while the move of `bulk` runs, and pick it.
 
 `move-auto` and `small-auto` click in the user's place, for captures: the connection accepted
 after frame 420, the first request approved at frame 900 and, for

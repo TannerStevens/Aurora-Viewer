@@ -149,6 +149,7 @@ fn line(record: &Record) -> Value {
     let mut line = match &record.event {
         Event::Connected { client } => json!({ "event": "connected", "client": client }),
         Event::Accepted => json!({ "event": "accepted" }),
+        Event::Waits { client } => json!({ "event": "waits", "client": client }),
         Event::Choice { name, on } => json!({ "event": "choice", "name": name, "on": on }),
         Event::Called { tool, arguments } => json!({ "event": "called", "tool": tool, "arguments": tree(arguments) }),
         Event::Sent { tool, body, .. } => json!({ "event": "sent", "tool": tool, "body": tree(body) }),
@@ -171,6 +172,8 @@ fn line(record: &Record) -> Value {
                 End::Stopped => "stopped",
                 End::Refused => "refused",
                 End::Off => "off",
+                End::Expired => "expired",
+                End::Replaced => "replaced",
             };
             json!({ "event": "ended", "why": why })
         }

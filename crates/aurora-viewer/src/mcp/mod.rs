@@ -31,6 +31,7 @@ use crate::world::land::BuildRight;
 use aurora_mcp::approval::Proposal;
 use aurora_mcp::audit::{End, Event as Logged};
 use aurora_mcp::budget::{GridToken, Limits, LookupToken};
+use aurora_mcp::core::{ConnectionId, Waiting};
 use aurora_mcp::diff::{Place as Spot, Worn};
 use aurora_mcp::history::{Described, Earlier};
 use aurora_mcp::job::{JobId, State, Step, Tick, Undoable};
@@ -39,7 +40,7 @@ use aurora_mcp::output::{AssetText, Picture, ResidentClass, Resolver};
 use aurora_mcp::policy::{AreaState, Attended, Facts};
 use aurora_mcp::session::Choice;
 use aurora_mcp::{Applied, ApprovedCall, CallResult, Core, Host, Now, Refusal, ToolSpec};
-use aurora_mcp_link::{Event, Server, server::Times};
+use aurora_mcp_link::{Event, Server, protocol::About, server::Times};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -232,6 +233,23 @@ pub fn place_name(world: &World, place: &Spot) -> String {
         Spot::Worn(Worn::WhereLast) => aurora_i18n::tr!("agent-link-where-last-worn").to_owned(),
         Spot::Tag(tag) => tag.path().to_owned(),
     }
+}
+
+/// What an assistant is told of the viewer before it asks anything.
+fn about(core: &Core) -> About {
+    About {
+        version: aurora_version::version().to_owned(),
+        instructions: aurora_mcp::core::INSTRUCTIONS,
+        tools: core.tools(),
+    }
+}
+
+/// The same, for the relay, which has no viewer: the list depends on nothing
+/// but the program.
+fn about_alone() -> About {
+    let mut core = Core::new(Limits::default(), Default::default(), now());
+    Providers::new(all_providers(), &mut core);
+    about(&core)
 }
 
 fn all_providers() -> Vec<Box<dyn Provider>> {
@@ -628,11 +646,7 @@ impl Link {
                 folder: folder(frame.demo).ok_or(std::io::ErrorKind::NotFound)?,
                 port: port(),
                 account: frame.account_name.to_owned(),
-                about: aurora_mcp_link::protocol::About {
-                    version: aurora_version::version().to_owned(),
-                    instructions: aurora_mcp::core::INSTRUCTIONS,
-                    tools: self.core.tools(),
-                },
+                about: about(&self.core),
                 times: Times::default(),
             },
         )?);
@@ -700,7 +714,9 @@ impl Mcp {
     /// and what was counted stays counted.
     fn turn_off(&mut self, world: &mut World, now: Now) {
         if self.listening() {
-            self.end(world, End::Off, now);
+            if let Some((core, mut viewer)) = self.open(world) {
+                core.close_all(&mut viewer, now);
+            }
             if let Some(link) = &mut self.link {
                 link.server = None;
             }
@@ -717,15 +733,6 @@ impl Mcp {
         self.link = None;
         self.look = look::Desk::default();
         self.outbox.clear();
-    }
-
-    fn end(&mut self, world: &mut World, why: End, now: Now) {
-        if let Some((core, mut viewer)) = self.open(world) {
-            core.end(&mut viewer, why, now);
-        }
-        if let Some(server) = self.link.as_mut().and_then(|link| link.server.as_mut()) {
-            server.disconnect();
-        }
     }
 
     /// The rules, and the viewer as they see it.
@@ -852,9 +859,22 @@ impl Mcp {
         &self.activity
     }
 
-    pub fn accept(&mut self, now: Now) {
+    /// The assistants that asked while another one had the session.
+    pub fn waiting(&self) -> impl Iterator<Item = Waiting<'_>> {
+        self.link.iter().flat_map(|link| link.core.waiting())
+    }
+
+    /// The user accepted the request to connect of the session `id`.
+    pub fn accept(&mut self, id: u64, now: Now) {
         if let Some(link) = &mut self.link {
-            link.core.accept(now);
+            link.core.accept(id, now);
+        }
+    }
+
+    /// The user picked one of [`Self::waiting`].
+    pub fn pick(&mut self, world: &mut World, connection: ConnectionId, now: Now) {
+        if let Some((core, mut viewer)) = self.open(world) {
+            core.pick(&mut viewer, connection, now);
         }
     }
 
@@ -870,10 +890,13 @@ impl Mcp {
         }
     }
 
-    /// The user ends the session, or refuses the connection.
+    /// The user ends the session, or refuses the connection. The assistant is
+    /// told at its next call.
     pub fn disconnect(&mut self, world: &mut World, now: Now) {
         let accepted = self.session().is_some_and(|s| s.grants.accepted());
-        self.end(world, if accepted { End::Stopped } else { End::Refused }, now);
+        if let Some((core, mut viewer)) = self.open(world) {
+            core.end(&mut viewer, if accepted { End::Stopped } else { End::Refused }, now);
+        }
     }
 
     /// Deletes this account's log, what the window shows of it, and what an
@@ -900,27 +923,30 @@ fn pump(core: &mut Core, mut server: Option<&mut Server>, viewer: &mut Viewer<'_
         && let Some(event) = server.try_event()
     {
         match event {
-            Event::Opened { client } => {
-                // the session before it is over for the server: the event
-                // that says so came first
-                match core.connect(&client, now) {
-                    Ok(()) => tips.push(Tip::Asks),
-                    Err(_) => server.disconnect(),
-                }
-            }
+            Event::Opened { connection, client } => core.opened(connection, &client),
             Event::Call { cancelled, .. } if cancelled.load(Ordering::Acquire) => {}
             Event::Call {
-                request, tool, arguments, ..
+                connection,
+                request,
+                tool,
+                arguments,
+                ..
             } => {
-                if let Some(reply) = core.call(viewer, request, &tool, arguments, now) {
+                let had = core.has_session(connection);
+                if let Some(reply) = core.call(viewer, connection, request, &tool, arguments, now) {
                     answer(server, request, &reply);
                 }
-                // one a frame: a burst of searches in a large inventory is
-                // spread over several
-                break;
+                if had {
+                    // one a frame: a burst of searches in a large inventory
+                    // is spread over several
+                    break;
+                }
+                if core.has_session(connection) {
+                    tips.push(Tip::Asks);
+                }
             }
             Event::Cancelled { request } => core.cancel_request(request),
-            Event::Closed => core.end(viewer, End::Disconnected, now),
+            Event::Closed { connection } => core.closed(viewer, connection, now),
         }
     }
     for (request, reply) in core.poll(viewer, now) {

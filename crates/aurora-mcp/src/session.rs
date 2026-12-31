@@ -2,14 +2,14 @@
 //! here ends with it; nothing is remembered for the next one.
 
 use crate::budget::{Bucket, Limits};
-use crate::one_line;
+use crate::core::ConnectionId;
 use crate::result_set::ResultSets;
 use crate::spec::Scope;
+use crate::{Now, one_line};
 use std::collections::HashSet;
-use std::time::Instant;
 
 /// The longest name of a client shown.
-const CLIENT_NAME: usize = 64;
+pub(crate) const CLIENT_NAME: usize = 64;
 
 /// The user's choices for the session. Everything is off until they say so.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -95,18 +95,29 @@ impl Grants {
 
 #[derive(Debug)]
 pub struct Session {
+    /// Never given twice in a login: what the user answers is this request,
+    /// not the one that took its place.
+    pub(crate) id: u64,
+    pub(crate) connection: ConnectionId,
     client: String,
+    number: u32,
+    /// When it asked for the connection.
+    pub(crate) since: Now,
     pub grants: Grants,
     pub(crate) requests: Bucket,
     pub(crate) sets: ResultSets,
 }
 
 impl Session {
-    pub(crate) fn new(client: &str, limits: &Limits, now: Instant) -> Session {
+    pub(crate) fn new(id: u64, connection: ConnectionId, client: &str, number: u32, limits: &Limits, now: Now) -> Session {
         Session {
+            id,
+            connection,
             client: one_line(client, CLIENT_NAME),
+            number,
+            since: now,
             grants: Grants::default(),
-            requests: Bucket::new(limits.requests_per_second, limits.request_burst, now),
+            requests: Bucket::new(limits.requests_per_second, limits.request_burst, now.instant),
             sets: ResultSets::default(),
         }
     }
@@ -114,6 +125,21 @@ impl Session {
     /// The name the client gives itself: shown as its own claim.
     pub fn client(&self) -> &str {
         &self.client
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The viewer's number for this connection: two of one name are told
+    /// apart by it.
+    pub fn number(&self) -> u32 {
+        self.number
+    }
+
+    /// When it asked, in seconds since 1970, UTC.
+    pub fn since(&self) -> u64 {
+        self.since.unix
     }
 }
 
@@ -167,9 +193,12 @@ mod tests {
 
     #[test]
     fn a_client_name_is_one_short_line() {
-        let now = Instant::now();
+        let now = Now {
+            instant: std::time::Instant::now(),
+            unix: 0,
+        };
         let name = format!("Some\n\u{202e}Client\u{200b}{}", "x".repeat(200));
-        let session = Session::new(&name, &Limits::default(), now);
+        let session = Session::new(1, 1, &name, 1, &Limits::default(), now);
         assert!(session.client().starts_with("SomeClientxxx"));
         assert_eq!(session.client().chars().count(), CLIENT_NAME);
     }

@@ -98,6 +98,9 @@ fn asking(activity: &VecDeque<Row>) -> View<'_> {
     View {
         listening: true,
         session: Some(SessionView {
+            id: 1,
+            number: 1,
+            since: 0,
             client: "Some program",
             accepted: false,
             world_read: false,
@@ -105,6 +108,7 @@ fn asking(activity: &VecDeque<Row>) -> View<'_> {
             small_changes: false,
             small_changes_left: 25,
         }),
+        waiting: Vec::new(),
         prompt: None,
         running: None,
         undo: None,
@@ -134,7 +138,7 @@ fn a_connection_is_accepted_with_a_click_that_comes_after_the_request() {
     let allow = Screen::at(&output, tr!("agent-link-allow")).expect("the button is drawn");
     assert_eq!(screen.click(&view, allow), None, "the click was already on its way");
     screen.frame(&view, 1.0, vec![]);
-    assert_eq!(screen.click(&view, allow), Some(Action::Accept));
+    assert_eq!(screen.click(&view, allow), Some(Action::Accept(1)));
 }
 
 #[test]
@@ -148,7 +152,7 @@ fn no_key_accepts_anything() {
     for _ in 0..12 {
         for key in [egui::Key::Tab, egui::Key::Space, egui::Key::Enter] {
             let action = screen.key(&view, key);
-            assert_ne!(action, Some(Action::Accept), "{key:?}");
+            assert_ne!(action, Some(Action::Accept(1)), "{key:?}");
         }
     }
 }
@@ -159,14 +163,130 @@ fn another_request_or_another_opening_waits_again() {
     let start = Instant::now();
     let later = |ms| start + Duration::from_millis(ms);
     let settled = |ui: &mut AgentLinkUi, asked, now| ui.moment(asked, now).settled;
-    assert!(!settled(&mut ui, Some(Asked::Connection), start));
-    assert!(!settled(&mut ui, Some(Asked::Connection), later(600)));
-    assert!(settled(&mut ui, Some(Asked::Connection), later(700)));
+    assert!(!settled(&mut ui, Some(Asked::Connection(1)), start));
+    assert!(!settled(&mut ui, Some(Asked::Connection(1)), later(600)));
+    assert!(settled(&mut ui, Some(Asked::Connection(1)), later(700)));
     let job = Asked::Job(job());
     assert!(!settled(&mut ui, Some(job), later(701)));
     assert!(settled(&mut ui, Some(job), later(1500)));
     assert!(!settled(&mut ui, None, later(1501)));
     assert!(!settled(&mut ui, Some(job), later(1502)));
+    // one request to connect in the place of another: the longer wait
+    let (first, second) = (Asked::Connection(2), Asked::Connection(3));
+    assert!(!settled(&mut ui, Some(first), later(5000)));
+    assert!(settled(&mut ui, Some(first), later(5700)));
+    assert!(!settled(&mut ui, Some(second), later(5701)));
+    assert!(!settled(&mut ui, Some(second), later(7100)));
+    assert!(settled(&mut ui, Some(second), later(7201)));
+}
+
+fn other(connection: ConnectionId, picked: bool) -> Waiting<'static> {
+    Waiting {
+        connection,
+        client: "code",
+        number: connection as u32,
+        since: 0,
+        picked,
+    }
+}
+
+/// The middle of the button of each waiting assistant, from the top.
+fn use_buttons(output: &egui::FullOutput) -> Vec<egui::Pos2> {
+    fn all(shape: &egui::Shape, at: &mut Vec<egui::Pos2>) {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == tr!("agent-link-use-this") => at.push(t.pos + egui::vec2(3.0, 5.0)),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| all(s, at)),
+            _ => {}
+        }
+    }
+    let mut at = Vec::new();
+    output.shapes.iter().for_each(|s| all(&s.shape, &mut at));
+    at.sort_by(|a, b| a.y.total_cmp(&b.y));
+    at
+}
+
+#[test]
+fn the_waiting_assistants_are_listed_and_one_click_uses_one() {
+    let activity = VecDeque::new();
+    let prompt = gathered(12, 2);
+    let with = |base: View<'_>| -> Vec<Option<Action>> {
+        let view = View {
+            waiting: vec![other(2, false), other(3, false)],
+            ..base
+        };
+        let mut screen = Screen::new();
+        screen.frame(&view, 0.0, vec![]);
+        let (_, output) = screen.frame(&view, 0.01, vec![]);
+        let texts = Screen::texts(&output);
+        // the assistant's words, quoted, and the viewer's own mark
+        assert_eq!(count_of(&texts, &tr!("agent-link-quoted", text = "code")), 2, "{texts:?}");
+        for number in [2, 3] {
+            assert_eq!(count_of(&texts, &numbered(number, 0)), 1, "{texts:?}");
+        }
+        let at = use_buttons(&output);
+        assert_eq!(at.len(), 2);
+        assert_eq!(screen.click(&view, at[1]), None, "just drawn");
+        screen.frame(&view, 2.0, vec![]);
+        at.iter().map(|at| screen.click(&view, *at)).collect()
+    };
+    let both = [Some(Action::Use(2)), Some(Action::Use(3))];
+    assert_eq!(with(accepted_view(&activity)), both);
+    // beside a request to connect, a request, and with nobody connected
+    assert_eq!(with(asking(&activity)), both);
+    let asked = View {
+        prompt: Some((job(), &prompt)),
+        ..accepted_view(&activity)
+    };
+    assert_eq!(with(asked), both);
+    let nobody = View {
+        session: None,
+        ..asking(&activity)
+    };
+    assert_eq!(with(nobody), both);
+}
+
+#[test]
+fn a_list_that_changes_under_the_pointer_takes_no_click() {
+    let activity = VecDeque::new();
+    let view = |waiting| View {
+        waiting,
+        ..accepted_view(&activity)
+    };
+    let (three, two) = (
+        view(vec![other(2, false), other(3, false), other(4, false)]),
+        view(vec![other(3, false), other(4, false)]),
+    );
+    let mut screen = Screen::new();
+    screen.frame(&three, 0.0, vec![]);
+    let (_, output) = screen.frame(&three, 1.0, vec![]);
+    let first = use_buttons(&output)[0];
+    screen.frame(&two, 0.01, vec![]);
+    assert_eq!(screen.click(&two, first), None, "another one stands there now");
+    screen.frame(&two, 1.0, vec![]);
+    assert_eq!(screen.click(&two, first), Some(Action::Use(3)));
+    // the one picked says that it waits, and takes no other click
+    let picked = view(vec![other(3, true), other(4, false)]);
+    let (_, output) = screen.frame(&picked, 1.0, vec![]);
+    assert!(Screen::at(&output, tr!("agent-link-use-waits")).is_some());
+    assert_eq!(screen.click(&picked, first), None);
+}
+
+#[test]
+fn an_assistant_that_takes_over_by_itself_gets_no_click_meant_for_the_other() {
+    let activity = VecDeque::new();
+    let mut next = accepted_view(&activity);
+    if let Some(session) = &mut next.session {
+        session.id = 2;
+    }
+    let before = accepted_view(&activity);
+    let mut screen = Screen::new();
+    screen.frame(&before, 0.0, vec![]);
+    let (_, output) = screen.frame(&before, 1.0, vec![]);
+    let switch = Screen::at(&output, tr!("agent-link-small-changes")).expect("drawn");
+    screen.frame(&next, 0.01, vec![]);
+    assert_eq!(screen.click(&next, switch), None);
+    screen.frame(&next, 1.0, vec![]);
+    assert_eq!(screen.click(&next, switch), Some(Action::Choose(Choice::SmallChanges, true)));
 }
 
 fn job() -> JobId {
@@ -206,6 +326,9 @@ fn the_assistants_words_are_quoted_and_said_to_be_cut() {
         let view = View {
             prompt: Some((job(), &prompt)),
             session: Some(SessionView {
+                id: 1,
+                number: 1,
+                since: 0,
                 client: "Some program",
                 accepted: true,
                 world_read: false,
@@ -617,6 +740,9 @@ fn a_request_that_follows_an_answer_says_it_is_another_and_waits_longer() {
 fn accepted_view(activity: &VecDeque<Row>) -> View<'_> {
     View {
         session: Some(SessionView {
+            id: 1,
+            number: 1,
+            since: 0,
             client: "Some program",
             accepted: true,
             world_read: false,

@@ -37,14 +37,37 @@ What this page says of the rest is what it will have to do.
 2. In the assistant's settings, add an MCP server that runs
    `aurora-viewer --mcp-stdio` (the path of the viewer's program, with that
    argument). Several viewers at once: add `--account "<account name>"`.
-3. Log in, start the assistant, and answer its request in the AI assistant
-   window (Advanced › AI assistant). Every new connection asks again.
+3. Log in, ask the assistant for something in the viewer, and answer its
+   request in the AI assistant window (Advanced › AI assistant). Every new
+   connection asks again.
 
-`--mcp-stdio` starts no viewer: it relays the assistant's messages to one that
-runs, and writes nothing on the disk. It works with the published Windows
-program too, which has no console, because an assistant gives it pipes. When
-the viewer closes, it ends; without a viewer it answers so, and tries again
-when the assistant connects again.
+The assistant can be started before the viewer, stay open after it, and be
+restarted whenever. Nothing has to be started in an order.
+
+`--mcp-stdio` is the **relay**: a small program that the assistant's
+application starts, often as soon as it opens, and one for each of its
+sessions. It starts no viewer, opens no port and writes nothing on the disk. It
+works with the published Windows program too, which has no console, because an
+assistant gives it pipes.
+
+**What the relay answers by itself**, with or without a viewer: the start of
+the protocol (`initialize`), the list of the tools (it is the viewer's own
+program, so it is the viewer's list), pings, and `viewer_status` while it is
+not connected: whether a viewer can be reached (`viewer_reachable`), and that
+this assistant is not the one it listens to (`active`: false). None of it
+shows anything to the user.
+
+**It connects at the first call of another tool.** When it finds no viewer,
+the call fails with one message, which names the three things to check, because
+from outside they look the same: the viewer is not running, "Let my AI
+assistant connect" is off, or the user is not in the world yet. The relay goes
+on, and looks again at the next call (once a second at most). When the viewer
+closes, the calls that wait get an answer that says so.
+
+**After an update of the viewer**, a relay that still runs is the old program,
+with the old list of tools. It does not stop the update (Windows lets a program
+that runs be moved aside; its folder is removed at a later start). A tool that
+is gone is refused, with the advice to restart the assistant.
 
 ## How it is connected
 
@@ -56,7 +79,35 @@ when the assistant connects again.
   said. A web page can do neither.
 - Messages are bounded in size and rate; one that waits for an answer more
   than 20 seconds gets an error, and a late call is not run.
-- One assistant at a time.
+- Up to 8 assistants can be connected, and one of them is **active**: the only
+  one that can read or ask for anything. Connecting claims nothing and shows
+  nothing.
+
+### One assistant at a time, and how to switch
+
+- **The first call asks.** When nobody is active, the first tool call of an
+  assistant raises its request to connect. The call answers at once
+  (`pending`): the assistant asks the user to accept it in the viewer, then
+  calls again. A request left for 2 minutes is declined.
+- **A second assistant raises no request.** While one is active, or is asked
+  about, the call of another is refused at once, and tells it to ask the user
+  to pick it in the AI assistant window. From then on the window lists it under
+  "Other assistants that asked": the name it gives itself, the viewer's own
+  number for it and when it first asked ("#2, since 14:02"), because two
+  sessions of one assistant have the same name. It leaves the list when it
+  closes.
+- **"Use this one"** is the user's acceptance: that assistant is active at
+  once. The one before is disconnected: what it had asked is declined, its
+  choices and "Small inventory changes without asking" are off. The count of
+  the small changes goes on, and the user's Undo stays.
+- **Work under way is not cut in half.** The switch waits until it ends, and
+  the window says so. Meanwhile the active assistant can follow or cancel its
+  jobs, and start nothing. Disconnect stops the work at once, and the switch
+  with it.
+- **The one that lost its place is told at its next call** ("The user switched
+  to another assistant"), as is one that the user disconnected or refused, or
+  whose request nobody answered. After a switch it is in the list like the
+  others. When nobody is active, a further call asks the user again.
 
 **This page is our own reading of the rules, not a ruling of Linden Lab.** We
 found no official text on assistants driven by a language model, Linden Lab's
@@ -416,11 +467,13 @@ session, lasts 30 minutes, and the 8 latest are kept.
 
 **The connection.** Until the user accepts it, an assistant can list the tools
 and nothing more. Accepting it allows reading the user's own data. There is
-one assistant at a time, and everything granted ends with the session.
+one active assistant at a time, and everything granted ends with the session.
 
-**With the mouse only.** A connection, a change or a look is accepted by a click of the
-mouse button, 0.7 seconds after it appears at the earliest (1.5 for a request
-that follows an answer), never by a key.
+**With the mouse only.** A connection, the choice of another assistant, a change or a look is
+accepted by a click of the mouse button, 0.7 seconds after it appears at the earliest (1.5 for a
+request that follows an answer, or that takes the place of another), never by a
+key. When the list of the waiting assistants changes, its buttons wait 0.7
+seconds again.
 The drawback is known: a screen reader or another program that presses
 buttons for the user cannot accept either.
 
@@ -570,6 +623,7 @@ These numbers are ours. They do not come from a rule of Linden Lab.
 
 | What | Limit |
 |---|---|
+| Assistants connected | 8, one of them active |
 | Requests | 20 a second, 40 at once |
 | Actions others see | one at a time, 2 a second, 1,500 a day |
 | Inventory changes | 1,000 things a plan and 100 new folders, 50 things or one folder a second; no limit a day |
@@ -590,8 +644,10 @@ as somebody.
 
 ## The log
 
-Everything asked, everything sent, whole, and every answer of the user goes to
-a log on this PC, for each account. It is the only place where the user can
+Everything the active assistant asks, everything sent to it, whole, and every
+answer of the user goes to a log on this PC, for each account. Another one that
+asks has one line, when it joins the list: its calls are refused and get
+nothing of the user's. It is the only place where the user can
 see what left it. It is in `agent-link/log` of the viewer's local data, one
 JSON line for each record, for 30 days and 20 MB at most. A picture sent is a
 file beside the log, named by its line; it counts in the 20 MB, and goes with

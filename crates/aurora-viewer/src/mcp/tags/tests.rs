@@ -64,8 +64,6 @@ impl Test {
         let now = Now { instant: start, unix: 0 };
         let mut core = Core::new(Limits::default(), Default::default(), now);
         let providers = Providers::new(all_providers(), &mut core);
-        assert!(core.connect("Test", now).is_ok());
-        core.accept(now);
         let mut test = Test {
             core,
             providers,
@@ -77,6 +75,7 @@ impl Test {
             start,
             seconds: 0,
         };
+        test.with(crate::mcp::tests::connect);
         for n in 100..110 {
             test.add(n, ROOT, |_| {});
         }
@@ -125,7 +124,7 @@ impl Test {
 
     fn call(&mut self, tool: &str, args: Value) -> Reply {
         self.seconds += 1;
-        self.with(|core, viewer, now| core.call(viewer, 1, tool, args, now))
+        self.with(|core, viewer, now| core.call(viewer, 1, 1, tool, args, now))
             .expect("no land needed")
     }
 

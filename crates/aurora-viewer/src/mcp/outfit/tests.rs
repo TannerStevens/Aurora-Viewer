@@ -64,8 +64,6 @@ impl Test {
         let now = Now { instant: start, unix: 0 };
         let mut core = Core::new(Limits::default(), Default::default(), now);
         let providers = Providers::new(all_providers(), &mut core);
-        assert!(core.connect("Test", now).is_ok());
-        core.accept(now);
         let mut test = Test {
             core,
             providers,
@@ -79,6 +77,7 @@ impl Test {
             sent: Vec::new(),
             answers: VecDeque::new(),
         };
+        test.with(crate::mcp::tests::connect);
         test.world.apply(NetEvent::ObjectUpdates {
             handle: HANDLE,
             objects: vec![action_avatar(false)],
@@ -198,7 +197,7 @@ impl Test {
 
     fn call(&mut self, tool: &str, args: Value) -> Reply {
         self.milliseconds += 1000;
-        self.with(|core, viewer, now| core.call(viewer, 1, tool, args, now))
+        self.with(|core, viewer, now| core.call(viewer, 1, 1, tool, args, now))
             .expect("no land needed")
     }
 

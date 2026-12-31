@@ -1337,7 +1337,7 @@ exe before publishing; the local build also writes it to `version.txt`.
 | `-h`, `--help` | Shows the help |
 | `-V`, `--version` | Prints the built version then exits, with no window, log or network |
 | `--uninstall` | Removes what Aurora registered on this computer, prints it and the folders left, then exits, with no window |
-| `--mcp-stdio` | Opens no viewer: relays an AI assistant's MCP messages to the viewer already running ([docs/AGENT_LINK.md](docs/AGENT_LINK.md)) |
+| `--mcp-stdio` | Opens no viewer: relays an AI assistant's MCP messages to the viewer, once one runs ([docs/AGENT_LINK.md](docs/AGENT_LINK.md)) |
 | `--account <name>` | With `--mcp-stdio`: the viewer logged in with this account, when several run |
 | `--safe` | Starts on the safe graphics (the Potato level); your graphics settings are kept aside and the login screen offers them back |
 
