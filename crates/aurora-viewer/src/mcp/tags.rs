@@ -61,22 +61,22 @@ those with that very tag. Read further with `offset`.",
     ToolSpec {
         name: "tags_create",
         description: "Make tags, up to 100 at once with those above them, before anything has them: a whole hierarchy in one \
-request. The user approves their names. To make a tag and put it on items, tags_assign alone does both. Tags are only on this \
-computer: nothing in Second Life changes.",
+call. The user sees their names. To make a tag and put it on items, tags_assign alone does both. Tags are only on this \
+computer: nothing in Second Life changes. undo_last_batch removes them.",
         schema: create_schema,
         scope: Scope::INVENTORY,
         flags: Flags::of(&[Flag::ChangesLocal]),
         requires: &[],
         accepts: &[],
         each: None,
-        unasked: false,
+        unasked: true,
     },
     ToolSpec {
         name: "tags_assign",
         description: "Put tags on inventory items, thousands at once if need be: give the `set` of an inventory_search rather \
 than its ids. Each of `changes` puts all of its `tags` on all of its items. A tag that does not exist is made, and shown as \
 new. What has the tag already, or cannot have one (folders, what is in the Trash), is left out and counted. The items stay \
-where they are. The user approves it once; undo_last_batch takes it back.",
+where they are. undo_last_batch takes it back. Each tag on each item is one change, and so is each tag made.",
         schema: assign_schema,
         scope: Scope::INVENTORY,
         flags: Flags::of(&[Flag::ChangesLocal]),
@@ -88,7 +88,8 @@ where they are. The user approves it once; undo_last_batch takes it back.",
     ToolSpec {
         name: "tags_unassign",
         description: "Take tags off inventory items, as many as tags_assign puts them on. Only the very tags given: to clear a \
-branch, name each of its tags. The tags themselves stay. The user approves it once; undo_last_batch takes it back.",
+branch, name each of its tags. The tags themselves stay. undo_last_batch takes it back. Each tag taken off each \
+item is one change.",
         schema: unassign_schema,
         scope: Scope::INVENTORY,
         flags: Flags::of(&[Flag::ChangesLocal]),
@@ -102,21 +103,22 @@ branch, name each of its tags. The tags themselves stay. The user approves it on
         description: "Rename tags, or move them elsewhere in the hierarchy, up to 100 in one request: all of them or none. Each \
 goes with what is under it, and the items keep their tags under the new names. They are done in the order given: two tags \
 swap names through a third one. A name that a tag has already is refused: tags_merge joins two. The user's saved searches \
-follow the new names. The user approves it once; undo_last_batch takes it back, in the saved searches too.",
+follow the new names. undo_last_batch takes it back, in the saved searches too. Each tag renamed, made or moved along is \
+one change.",
         schema: rename_schema,
         scope: Scope::INVENTORY,
         flags: Flags::of(&[Flag::ChangesLocal]),
         requires: &[],
         accepts: &[],
         each: None,
-        unasked: false,
+        unasked: true,
     },
     ToolSpec {
         name: "tags_merge",
         description: "Join a tag to another one that is there: the items of `from` get `into`, those of a tag under `from` the \
 one of the same name under `into`, made if need be; then `from` and what is under it are gone. One merge a call. The user's \
-saved searches for `from` look for `into` from then on. The user approves it; undo_last_batch brings `from` back on its \
-items, but does not turn those searches back.",
+saved searches for `from` look for `into` from then on. The user is always asked to approve it, because it cannot be \
+wholly undone: undo_last_batch brings `from` back on its items, but does not turn those searches back.",
         schema: merge_schema,
         scope: Scope::INVENTORY,
         flags: Flags::of(&[Flag::ChangesLocal]),
@@ -128,15 +130,15 @@ items, but does not turn those searches back.",
     ToolSpec {
         name: "tags_delete",
         description: "Delete tags, up to 100 in one request, each with all that is under it: they come off every item that has \
-them. The items themselves stay. To take a tag off some items only, use tags_unassign. The user approves it once; \
-undo_last_batch brings the tags back on their items.",
+them. The items themselves stay. To take a tag off some items only, use tags_unassign. undo_last_batch \
+brings the tags back on their items. Each tag that goes is one change, and so is each tag an item loses.",
         schema: delete_schema,
         scope: Scope::INVENTORY,
         flags: Flags::of(&[Flag::ChangesLocal]),
         requires: &[],
         accepts: &[],
         each: None,
-        unasked: false,
+        unasked: true,
     },
 ];
 
@@ -286,7 +288,7 @@ impl Provider for TagsProvider {
         let inv = &cx.world.inventory;
         let (asked, proposal) = if Whole::is_for(call.tool()) {
             let whole = Whole::of(&inv.tags, call)?;
-            let proposal = whole.request(&inv.tags);
+            let proposal = whole.request(inv);
             (Asked::Whole(whole), proposal)
         } else {
             let (plan, proposal) = Plan::of(inv, call)?;

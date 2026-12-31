@@ -794,8 +794,10 @@ fn the_hint_of_the_small_changes_says_the_one_rule_and_what_is_left() {
         screen.frame(view, 0.0, vec![]);
         plain(Screen::texts(&screen.frame(view, 0.1, vec![]).1)).join("\n")
     };
-    let hint = plain(vec![tr!("agent-link-small-changes-rule", cap = 25)]).remove(0);
+    let hint = plain(vec![tr!("agent-link-small-changes-tags-rule", cap = 25)]).remove(0);
     assert!(hint.contains("25"), "{hint}");
+    // the tags follow it, and the one exception among them is said
+    assert!(hint.contains("its tags") && hint.contains("merging two tags"), "{hint}");
     let left = plain(vec![tr!("agent-link-small-changes-left", count = 19)]).remove(0);
     let off = texts(&view);
     assert!(off.contains(&hint) && !off.contains(&left), "{off}");

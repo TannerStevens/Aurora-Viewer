@@ -128,7 +128,8 @@ fn every_tool_of_every_provider_registers() {
 }
 
 /// "Small inventory changes without asking" is one rule: the hint of the
-/// switch names no other exception than the outfit and the pictures.
+/// switch names no other exception than a merge of two tags, the outfit and the
+/// pictures.
 #[test]
 fn every_change_of_the_inventory_may_run_unasked_and_no_other() {
     let tools = || all_providers().into_iter().flat_map(|provider| provider.tools());
@@ -139,25 +140,17 @@ fn every_change_of_the_inventory_may_run_unasked_and_no_other() {
             "inventory_move",
             "inventory_organize",
             "inventory_create_folder",
+            "tags_create",
             "tags_assign",
-            "tags_unassign"
+            "tags_unassign",
+            "tags_rename",
+            "tags_delete"
         ]
     );
     let asked = tools().filter(|spec| !spec.unasked && (spec.flags.writes() || spec.flags.has(Flag::SendsImage)));
     let mut asked: Vec<&str> = asked.map(|spec| spec.name).collect();
     asked.sort_unstable();
-    assert_eq!(
-        asked,
-        [
-            "look_at_me",
-            "outfit_take_off",
-            "outfit_wear",
-            "tags_create",
-            "tags_delete",
-            "tags_merge",
-            "tags_rename"
-        ]
-    );
+    assert_eq!(asked, ["look_at_me", "outfit_take_off", "outfit_wear", "tags_merge"]);
 }
 
 /// The relay answers `tools/list` in the place of the viewer.

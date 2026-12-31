@@ -18642,7 +18642,7 @@ agent-link-disclosure-log-read = Everything it asks, everything sent to it and w
 agent-link-disclosure-scripted = An account run mainly by a program must be registered with Second Life as a scripted agent. This link is for an assistant that you direct yourself.
 agent-link-turn-on = Turn on
 agent-link-small-changes = Small inventory changes without asking
-agent-link-small-changes-rule = It can change your inventory without a request: up to { $cap } things since you last approved a change, and only while you are at the computer. Each thing it moves or makes counts as one. More than that always asks, and so does a change of outfit.
+agent-link-small-changes-tags-rule = It can change your inventory and its tags without a request: up to { $cap } things since you last approved a change, and only while you are at the computer. Each thing it moves, tags, makes, renames or removes counts as one. More than that always asks, and so do merging two tags and a change of outfit.
 agent-link-small-changes-left = { $count ->
     [one] { $count } more thing can change before it asks
    *[other] { $count } more things can change before it asks

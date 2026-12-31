@@ -18657,7 +18657,7 @@ agent-link-disclosure-log-read = Tout ce qu’il demande, tout ce qui lui est en
 agent-link-disclosure-scripted = Un compte surtout piloté par un programme doit être déclaré à Second Life comme agent scripté. Ce lien est fait pour un assistant que vous dirigez vous-même.
 agent-link-turn-on = Activer
 agent-link-small-changes = Petites modifications de l’inventaire sans demander
-agent-link-small-changes-rule = Il peut modifier votre inventaire sans demande : jusqu’à { $cap } choses depuis votre dernière approbation, et seulement quand vous êtes à l’ordinateur. Chaque chose déplacée ou créée compte pour une. Au-delà, il demande toujours, comme pour un changement de tenue.
+agent-link-small-changes-tags-rule = Il peut modifier votre inventaire et ses étiquettes sans demande : jusqu’à { $cap } choses depuis votre dernière approbation, et seulement quand vous êtes à l’ordinateur. Chaque chose déplacée, étiquetée, créée, renommée ou supprimée compte pour une. Au-delà, il demande toujours, comme pour fusionner deux étiquettes ou changer de tenue.
 agent-link-small-changes-left = { $count ->
     [one] Encore { $count } élément avant qu’il demande
    *[other] Encore { $count } éléments avant qu’il demande

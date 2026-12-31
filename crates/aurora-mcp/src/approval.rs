@@ -89,7 +89,9 @@ pub struct Proposal {
     /// the one that holds it, or the tags it makes: those that nothing goes
     /// straight into have no other mention.
     pub makes: Vec<Place>,
-    /// The tags it deletes, renames or merges whole, beside an empty `diff`.
+    /// The tags it deletes, renames or merges whole, beside an empty `diff`:
+    /// each counts with those under it. What else changes, such as the items
+    /// that lose one, is the tool's to put in `carried`.
     pub tags: Vec<TagChange>,
     /// The folders the things of the `diff` are in, when it does not take them
     /// from there.
@@ -167,8 +169,9 @@ pub struct Prompt {
     /// the names it gives to what it makes.
     pub words: Vec<String>,
     /// What it takes of [`crate::budget::SOFT_CAP`] when it runs without a
-    /// request: one for each thing that changes, each folder it makes and each
-    /// thing that goes along.
+    /// request: one for each thing that changes, each folder or tag it makes,
+    /// each tag it changes whole with those under it, and each thing that goes
+    /// along.
     pub cost: u32,
 }
 
@@ -218,7 +221,8 @@ impl Prompt {
         } else {
             ids.as_ref().map_or(proposal.count, |ids| ids.len())
         };
-        let cost = u32::try_from(changed.saturating_add(makes.len())).unwrap_or(u32::MAX);
+        let whole: usize = proposal.tags.iter().map(|change| 1 + change.under).sum();
+        let cost = u32::try_from(changed.saturating_add(makes.len()).saturating_add(whole)).unwrap_or(u32::MAX);
         Prompt {
             tool,
             kind,
@@ -422,6 +426,7 @@ mod tests {
         };
         let new = ask(Becomes::Renamed(TagPlace::new("object.mesh", "object")));
         assert_eq!((new.count, new.tags.len(), !new.words.is_empty()), (2, 2, true));
+        assert_eq!(new.cost, 8, "each with the three under it; its items are the tool's to count");
         assert!(ask(Becomes::Gone).words.is_empty());
         assert!(ask(Becomes::Merged(TagPlace::new("object", "object"))).words.is_empty());
     }

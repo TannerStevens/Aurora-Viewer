@@ -182,6 +182,21 @@ impl Test {
         self.answer(job).expect("done")
     }
 
+    /// The user says no; what is asked next is listened to.
+    fn declined(&mut self, job: JobId) {
+        self.with(|core, viewer, now| core.answer(viewer, job, false, now));
+        self.seconds += 60;
+        self.with(|core, viewer, now| core.poll(viewer, now));
+    }
+
+    fn small_changes(&mut self) {
+        let now = Now {
+            instant: self.start + Duration::from_secs(self.seconds),
+            unix: self.seconds,
+        };
+        self.core.choose(Choice::SmallChanges, true, now);
+    }
+
     fn undo(&mut self) -> Result<Value, Refusal> {
         let job = self.with(|core, viewer, now| core.undo_last(viewer, now))?;
         // (the last of the group)
@@ -313,9 +328,8 @@ fn a_new_tag_shows_what_of_it_is_new() {
 }
 
 #[test]
-fn tags_are_made_alone_and_always_with_the_users_word() {
+fn tags_are_made_alone_with_those_above_them() {
     let mut t = Test::new();
-    t.core.choose(Choice::SmallChanges, true, Now { instant: t.start, unix: 0 });
     let job = t.asked("tags_create", json!({ "tags": ["style.modern", "style.old", "Style.Modern"] }));
     let prompt = t.prompt();
     assert_eq!((prompt.action, prompt.count), ("tags_create", 3), "style itself is made too");
@@ -344,13 +358,8 @@ fn a_new_name_hides_nothing() {
     }
     // words of languages with marks, and of any script
     for name in ["vêtements.été", "หมวก.ใหญ่", "कपड़े", "服.帽子"] {
-        t.asked("tags_create", json!({ "tags": [name] }));
-        t.with(|core, viewer, now| {
-            let job = core.prompts().next().expect("a request").0;
-            core.answer(viewer, job, false, now)
-        });
-        t.seconds += 60;
-        t.with(|core, viewer, now| core.poll(viewer, now));
+        let job = t.asked("tags_create", json!({ "tags": [name] }));
+        t.declined(job);
     }
 }
 
@@ -359,17 +368,153 @@ fn small_changes_run_unasked_and_count_each_tag_on_each_thing() {
     let mut t = Test::new();
     t.user(&[109], "one");
     t.user(&[109], "two");
-    t.core.choose(Choice::SmallChanges, true, Now { instant: t.start, unix: 0 });
+    t.small_changes();
     // 9 things with 2 tags: 18 of the 25
     let result = t.unasked("tags_assign", on(&["one", "two"], 100..109));
     assert_eq!(result["done"], 9);
-    // a new tag always asks
-    let job = t.asked("tags_assign", on(&["three"], [100]));
-    t.with(|core, viewer, now| core.answer(viewer, job, false, now));
-    // 8 more would be 26
-    t.seconds += 60;
-    t.asked("tags_unassign", on(&["one"], 100..108));
-    assert_eq!(t.prompt().count, 8);
+    // a new tag is one more: 20
+    let result = t.unasked("tags_assign", on(&["three"], [100]));
+    assert_eq!(result["new_tags"][0]["untrusted"], "three");
+    // 6 more would be 26
+    let job = t.asked("tags_unassign", on(&["one"], 100..106));
+    assert_eq!((t.prompt().count, t.prompt().cost), (6, 6));
+    t.declined(job);
+    t.unasked("tags_unassign", on(&["one"], 100..105));
+    assert_eq!(t.core.small_changes_left(), 0);
+    let job = t.asked("tags_create", json!({ "tags": ["four"] }));
+    t.answer(job).expect("done");
+    assert_eq!(t.core.small_changes_left(), 25, "approved: the count starts again");
+}
+
+/// Each thing changed costs one: a tag on an item, a tag made, renamed or
+/// moved along, a tag that goes and each item that loses it.
+#[test]
+fn each_change_of_the_tags_has_its_cost() {
+    let mut t = Test::new();
+    t.user(&[100, 101], "object");
+    t.user(&[101, 102], "object.prim");
+    t.user(&[103], "object.prim.old");
+    t.user(&[104], "style");
+    let calls = [
+        // (style is there)
+        ("tags_create", json!({ "tags": ["style.old.wood", "style.new"] }), 3),
+        ("tags_assign", on(&["object", "style"], [100, 105, 106]), 5),
+        ("tags_assign", on(&["object", "new.one"], [105, 106]), 6),
+        ("tags_unassign", on(&["object", "object.prim"], [100, 101]), 3),
+        ("tags_rename", rename(&[("style", "look")]), 1),
+        // two under it, and two made above it
+        ("tags_rename", rename(&[("object", "a.b.thing")]), 5),
+        // the second one takes the first along
+        ("tags_rename", rename(&[("object.prim", "style.prim"), ("style", "look")]), 5),
+        ("tags_delete", delete(&["style"]), 2),
+        // three tags, and five of them on items: 101 loses two
+        ("tags_delete", delete(&["object"]), 8),
+        ("tags_delete", delete(&["object", "object.prim", "style"]), 10),
+    ];
+    for (tool, args, cost) in calls {
+        let job = t.asked(tool, args.clone());
+        assert_eq!(t.prompt().cost, cost, "{tool} {args}");
+        t.declined(job);
+    }
+    // an item that is not loaded loses its tag too: counted for the tag it
+    // has and for each one above it that goes, as what it has is not told
+    t.world.inventory.items.remove(&Uuid::from_u128(103));
+    for (tag, cost) in [("object.prim.old", 2), ("object.prim", 6), ("object", 10)] {
+        let job = t.asked("tags_delete", delete(&[tag]));
+        assert_eq!(t.prompt().cost, cost, "{tag}");
+        t.declined(job);
+    }
+}
+
+#[test]
+fn a_delete_asks_when_the_items_that_lose_the_tag_are_too_many() {
+    let mut t = Test::new();
+    for n in 200..225 {
+        t.add(n, ROOT, |_| {});
+    }
+    t.user(&(200..225).collect::<Vec<_>>(), "many");
+    t.user(&(200..224).collect::<Vec<_>>(), "fewer");
+    t.small_changes();
+    // one tag and 25 items
+    let job = t.asked("tags_delete", delete(&["many"]));
+    assert_eq!((t.prompt().count, t.prompt().cost), (1, 26));
+    t.declined(job);
+    assert_eq!(t.names(), ["fewer", "many"]);
+    t.unasked("tags_delete", delete(&["fewer"]));
+    assert_eq!((t.names(), t.core.small_changes_left()), (vec!["many".to_owned()], 0));
+}
+
+#[test]
+fn a_merge_asks_whatever_the_user_lets_run() {
+    let mut t = Test::new();
+    t.user(&[100], "a");
+    t.user(&[101], "b");
+    t.small_changes();
+    let job = t.asked("tags_merge", merge("a", "b"));
+    assert_eq!(t.prompt().action, "tags_merge");
+    t.declined(job);
+    assert_eq!((t.names().len(), t.core.small_changes_left()), (2, 25));
+}
+
+/// Tags made, renamed and deleted without a request: the activity quotes the
+/// names nobody was shown, the log says all, and either undo takes it back.
+#[test]
+fn unasked_changes_of_the_tags_are_told_and_go_back_as_approved_ones_do() {
+    use aurora_mcp::audit::Event;
+    for by_the_user in [true, false] {
+        let mut t = Test::new();
+        t.user(&[100, 101], "object.prim");
+        t.user(&[102], "style");
+        let before = t.all();
+        let _ = t.world.inventory.tags.take_renames();
+        t.small_changes();
+        t.core.take_records();
+        let calls = [
+            ("tags_create", json!({ "tags": ["look.modern"] }), 2, &["look", "look.modern"][..]),
+            ("tags_rename", rename(&[("object.prim", "object.mesh")]), 1, &[".mesh"][..]),
+            ("tags_delete", delete(&["style"]), 2, &[][..]),
+        ];
+        for (tool, args, cost, words) in calls {
+            t.unasked(tool, args);
+            let event = t.core.take_records().into_iter().find_map(|record| match record.event {
+                Event::Unasked { tool, cost, names, .. } => Some((tool, cost, names)),
+                _ => None,
+            });
+            let (told, took, names) = event.expect("in the activity");
+            assert_eq!((told, took), (tool, cost));
+            let plain = |name: &str| name.trim_start_matches('.').to_owned();
+            assert_eq!(
+                names.iter().map(|name| plain(name)).collect::<Vec<_>>(),
+                words.iter().map(|name| plain(name)).collect::<Vec<_>>()
+            );
+            assert_eq!(t.last_change()["started_by"], "unasked", "{tool}");
+        }
+        assert_eq!(t.core.small_changes_left(), 20);
+        assert_eq!(t.names(), ["look", "look.modern", "object", "object.mesh"]);
+        assert_eq!(t.rows(), [row("tag_removed", "style", ""), row("untagged", "style", "item 102")]);
+        assert_eq!(t.world.inventory.tags.take_renames().len(), 1);
+        if by_the_user {
+            t.undo().expect("undone");
+        } else {
+            let job = t.asked("undo_last_batch", json!({}));
+            assert!(t.core.prompts().next().is_some(), "an undo is asked");
+            t.answer(job).expect("undone");
+        }
+        assert_eq!(t.all(), before);
+        assert_eq!(t.world.inventory.tags.take_renames().len(), 1, "the searches come back");
+        assert_eq!(t.core.can_undo(), None);
+    }
+}
+
+#[test]
+fn tags_change_unasked_only_with_the_user_there() {
+    let mut t = Test::new();
+    t.small_changes();
+    for attended in [Attended::Away, Attended::Unknown] {
+        t.around.attended = attended;
+        assert!(matches!(t.call("tags_create", json!({ "tags": ["a"] })), Reply::Refused(_)));
+    }
+    assert!(t.names().is_empty());
 }
 
 #[test]
@@ -617,7 +762,6 @@ fn a_deleted_tag_goes_with_what_is_under_it_and_comes_back() {
     t.user(&[103], "object.prim.old");
     t.user(&[104], "style");
     let before = t.all();
-    t.core.choose(Choice::SmallChanges, true, Now { instant: t.start, unix: 0 });
     // named with the one above it: that one says it all
     let job = t.asked("tags_delete", delete(&["style", "object.prim", "Object", "object"]));
     let prompt = t.prompt();
@@ -661,7 +805,6 @@ fn renamed_tags_keep_their_items_and_go_back() {
     t.user(&[101], "object.prim.old");
     let before = t.all();
     let _ = t.world.inventory.tags.take_renames();
-    t.core.choose(Choice::SmallChanges, true, Now { instant: t.start, unix: 0 });
     let renames = rename(&[("object.prim", "object.made.mesh"), ("object", "Thing")]);
     let job = t.asked("tags_rename", renames);
     let prompt = t.prompt();

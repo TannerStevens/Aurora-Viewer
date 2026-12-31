@@ -3577,15 +3577,16 @@ the Trash.
 `small`: click Allow, then turn "Small inventory changes without asking" on
 within 30 seconds (left off, each change asks). Without any request, the
 assistant makes a folder "Small changes" (24 left), makes two folders in it
-with two things each, in one plan (18 left), then moves 4 things at a time
-into the first one (14, 10, 6, 2). The line under the switch counts down, and
-the activity says "Changed without asking" with what each change took and the
+with two things each, in one plan (18 left), puts a new tag "to-sort" on two
+things (15), renames it "sorted" (14), then moves 4 things at a time into the
+first folder (10, 6, 2). The line under the switch counts down, and the
+activity says "Changed without asking" with what each change took and the
 names it chose. The next 4 things are more than what is left: it asks, and
 approving starts the count again. "Undo its changes" before that puts
-everything back at once, the three folders in the Trash. `small-auto` turns the
+everything back at once: the three folders in the Trash, the tag gone. `small-auto` turns the
 switch on by itself, and approves what is asked (at frame 900, then every 600
-frames): with `AURORA_FPS_LIMIT=60`, the names show near frame 630, 6 things
-are left near frame 1250, and the first request is there at frame 1950.
+frames): with `AURORA_FPS_LIMIT=60`, the names show near frame 630 (the tag's
+near 850), 10 things are left near frame 1250, and the first request is there at frame 1950.
 
 `wear`: the avatar wears the demo outfit and a two-prim backpack on the spine.
 The assistant reads the attachment points and the outfit, then asks to put the

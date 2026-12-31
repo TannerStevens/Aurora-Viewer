@@ -197,7 +197,8 @@ impl Whole {
         })
     }
 
-    pub fn request(&self, tags: &Tags) -> Proposal {
+    pub fn request(&self, inv: &Inventory) -> Proposal {
+        let tags = &inv.tags;
         // (what is there now is the user's own text, even once it is renamed)
         let place = |to: &TagPath| TagPlace::new(to.as_str(), known(tags, to));
         let change = |change: &Move| TagChange {
@@ -218,9 +219,44 @@ impl Whole {
             },
             diff: Some(Vec::new()),
             tags: self.moves.iter().map(change).collect(),
-            ask: true,
+            // (the core counts the tags themselves; a merge, never run without
+            // a request, has nothing to add)
+            carried: u32::try_from(match self.act {
+                Act::Delete => self.taken_off(inv),
+                Act::Rename => self.moves.iter().map(|change| change.made.len()).sum(),
+                Act::Merge => 0,
+            })
+            .unwrap_or(u32::MAX),
             ..Proposal::default()
         }
+    }
+
+    /// What a delete takes off items, one for each tag on each. The tags say
+    /// how many items a tag and those under it are on, not which: one that is
+    /// not in the inventory, or not loaded yet, is counted for each tag above
+    /// its own that goes too. Never less than what is lost.
+    fn taken_off(&self, inv: &Inventory) -> usize {
+        let tags = &inv.tags;
+        let named = self.moves.iter().filter_map(|change| tags.find(&change.tag));
+        let gone: HashSet<TagId> = named.flat_map(|tag| tags.subtree(tag)).collect();
+        let mut lost = 0;
+        // (the items here that have each, or one under it)
+        let mut here: HashMap<TagId, usize> = HashMap::new();
+        for id in inv.items.keys() {
+            let on = tags.of(*id).iter().filter(|tag| gone.contains(tag));
+            lost += on.clone().count();
+            let around: HashSet<TagId> = on
+                .flat_map(|tag| std::iter::successors(Some(*tag), |tag| tags.parent(*tag)))
+                .filter(|tag| gone.contains(tag))
+                .collect();
+            around.into_iter().for_each(|tag| *here.entry(tag).or_default() += 1);
+        }
+        let totals = tags.branch_totals();
+        let count = |counts: &HashMap<TagId, usize>, tag| counts.get(tag).copied().unwrap_or(0);
+        lost + gone
+            .iter()
+            .map(|tag| count(&totals, tag).saturating_sub(count(&here, tag)))
+            .sum::<usize>()
     }
 
     /// Makes it, as one step of the tags' journal.

@@ -206,7 +206,6 @@ impl Plan {
             diff: Some(Vec::new()),
             makes: makes.iter().map(|tag| place(tags, tag)).collect(),
             lines: left_line("left_tag_there", there).into_iter().collect(),
-            ask: true,
             ..Proposal::default()
         };
         let plan = Plan {
@@ -391,8 +390,8 @@ fn request(inv: &Inventory, act: Act, gives: &[Given], made: &[TagPath], lefts: 
             .into_iter()
             .filter_map(|(label, why)| left_line(label, lefts.get(&why).copied().unwrap_or(0)))
             .collect(),
-        ask: !made.is_empty(),
-        // each tag on each thing is one change, for the small ones
+        // each tag on each thing is one change, for the small ones; the core
+        // counts the tags made
         carried: u32::try_from(pairs - things).unwrap_or(u32::MAX),
         ..Proposal::default()
     }

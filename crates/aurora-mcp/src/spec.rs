@@ -167,9 +167,10 @@ pub struct ToolSpec {
     /// (`approval::Prompt::cost`). `false` is the way out, for a tool that must
     /// be asked for every time, such as one whose Undo cannot put everything
     /// back; `approval::Proposal::ask` is the same for a single call. The user
-    /// is told of no exception but the outfit and the pictures, so another one
-    /// belongs in the hint of the switch. What is not a change of the
-    /// inventory cannot say `true` ([`SpecError::NotASmallChange`]).
+    /// is told of no exception but a merge of two tags, the outfit and the
+    /// pictures, so another one belongs in the hint of the switch. What is not
+    /// a change of the inventory cannot say `true`
+    /// ([`SpecError::NotASmallChange`]).
     pub unasked: bool,
 }
 

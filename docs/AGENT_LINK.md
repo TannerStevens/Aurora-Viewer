@@ -19,7 +19,8 @@ It is off until the user turns it on (Preferences › Privacy › AI assistant).
 | `inventory_move`, `inventory_organize`, `inventory_create_folder`, with their approval; `undo_last_batch` and the user's Undo | there |
 | `activity_log`: what the assistant's own changes did, to put things back | there |
 | `tags_list`, `tags_create`, `tags_assign`, `tags_unassign`, and searches by tag, while the user has inventory tags on | there |
-| `tags_rename`, `tags_merge`, `tags_delete`, asked every time, with the same Undo | there |
+| `tags_rename`, `tags_delete`, with the same Undo | there |
+| `tags_merge`, asked every time; its Undo leaves the saved searches as they are | there |
 | `outfit_current`, `attach_points` | there |
 | `outfit_wear`, `outfit_take_off`, asked every time, with the same Undo | there |
 | `look_at_me`: pictures of the user's own avatar, alone, asked every time | there |
@@ -338,11 +339,26 @@ goes to its provider like the rest. The texts of the tags feature say it too.
   One merge a call;
 - `tags_delete` takes 100 `tags` a call. A tag goes off every item that has it.
 
-These three take a tag with all that is under it, and **always ask**, whatever
-the user turned on. They change the tag wherever it is, on items in the Trash or
-not loaded too. When a tag they are about, or what is under it, is not what the
-request said any more (for a merge or a delete, the number of items too), nothing
-changes and the assistant has to ask again.
+All of these follow the one rule of the small changes (below), but for
+`tags_merge`, which **always asks**, whatever the user turned on: its Undo does
+not turn the user's saved searches back. What each costs of the 25:
+
+| Tool | Each of these counts as one |
+|---|---|
+| `tags_create` | a tag made, those above it included |
+| `tags_assign` | a tag put on an item, a tag made |
+| `tags_unassign` | a tag taken off an item |
+| `tags_rename` | a tag renamed, a tag under it that moves along, a tag made above it |
+| `tags_delete` | a tag deleted, a tag under it, a tag lost by an item |
+
+An item that is not in the inventory, or not loaded yet, can count more than
+once in a delete: for the tag it has and for each one above it that goes too.
+
+`tags_rename`, `tags_merge` and `tags_delete` take a tag with all that is under
+it. They change the tag wherever it is, on items in the Trash or not loaded too.
+When a tag they are about, or what is under it, is not what the request said any
+more (for a merge or a delete, the number of items too), nothing changes and the
+assistant has to ask again.
 
 The user's saved searches, and the inventory windows, follow a tag that is renamed
 or merged. Undoing a rename turns them back; undoing a merge brings the tag back
@@ -605,15 +621,19 @@ change runs without a request while
 - 25 things at most were changed since the user last approved a change, this
   one included.
 
-Each thing it moves or makes counts as one: an item moved, a folder made. A
+Each thing it moves, tags, makes, renames or removes counts as one: an item
+moved, a folder made, a tag put on an item ("Tags" above gives each tool's). A
 folder that moves counts with all it holds, and asks when that is not all
 loaded. Past the 25, the next change asks, and approving it starts the count
-again. Turning the choice off and on, or connecting again, does not. A change
-of outfit and a picture are not changes of the inventory: they always ask.
+again. Turning the choice off and on, or connecting again, does not. A merge of
+two tags always asks, as Undo cannot wholly put it back. A change of outfit and
+a picture are not changes of the inventory: they always ask too.
 
-So the names the assistant gives to new folders can appear without a request.
-The activity quotes them ("Changed without asking"), `activity_log` tells them,
-and Undo sends those folders to the Trash as it does approved ones.
+So the names the assistant gives to new folders and tags, and the new names of
+tags, can appear without a request. The activity quotes them ("Changed without
+asking"), `activity_log` tells them, and Undo takes them back as it does approved
+ones: the folders go to the Trash, the tags are removed or have their first
+names again.
 
 A tool says that it follows this rule with `ToolSpec::unasked`, which only a
 change of the inventory can; the assistant then reads it in the tool's

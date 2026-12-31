@@ -87,8 +87,8 @@ enum Demo {
     /// It moves things, reads in the log what it did, and puts them back from
     /// what the log says.
     Logs { auto: bool },
-    /// A folder, a small plan, then many small moves, for the switch that lets
-    /// them run without asking.
+    /// A folder, a small plan, a tag, then many small moves, for the switch that
+    /// lets them run without asking.
     Small { auto: bool },
     /// It puts six product folders away in a new subtree, in one request.
     Organizes { auto: bool },
@@ -478,8 +478,10 @@ impl App {
             {
                 self.seed_demo_creator();
             }
-            if let Demo::Tags { .. } | Demo::TagsEdit { .. } = mode {
+            if let Demo::Tags { .. } | Demo::TagsEdit { .. } | Demo::Small { .. } = mode {
                 self.settings.inventory.tags_enabled = true;
+            }
+            if let Demo::Tags { .. } | Demo::TagsEdit { .. } = mode {
                 crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
             }
         }
@@ -855,6 +857,12 @@ fn script(mode: Demo) -> Script {
                         });
                         ("inventory_organize", plan)
                     }
+                    // a new tag on two things, then its name
+                    6 => {
+                        let some = &ids[..ids.len().min(2)];
+                        ("tags_assign", json!({ "changes": [{ "tags": ["to-sort"], "ids": some }] }))
+                    }
+                    7 => ("tags_rename", json!({ "renames": [{ "tag": "to-sort", "to": "sorted" }] })),
                     _ => {
                         let some: Vec<Value> = ids.drain(..ids.len().min(4)).collect();
                         if some.is_empty() {

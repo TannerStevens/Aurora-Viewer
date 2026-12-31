@@ -748,6 +748,38 @@ fn folders_and_plans_run_unasked_and_go_back_as_approved_ones_do() {
     assert_eq!(t.core.can_undo(), None);
 }
 
+/// The tags take from the same count, and the same undo puts all back.
+#[test]
+fn moves_and_tags_share_the_count_and_the_undo() {
+    let mut t = Test::new();
+    t.core.choose(Choice::SmallChanges, true, t.now());
+    let job = t.asked("inventory_move", items(100..110, HATS));
+    t.wait(5);
+    assert_eq!(t.result(job)["done"], json!(10));
+    let ids: Vec<String> = (100..110).map(|n| Uuid::from_u128(n).to_string()).collect();
+    let job = t.asked("tags_assign", json!({ "changes": [{ "tags": ["worn.hat"], "ids": ids }] }));
+    t.wait(1);
+    assert_eq!(t.result(job)["done"], json!(10));
+    assert_eq!(t.core.small_changes_left(), 3, "ten moves, two tags made and ten put on");
+    // four are too many, for either
+    let job = t.asked("tags_create", json!({ "tags": ["a", "b", "c", "d"] }));
+    assert_eq!(*t.state(job), State::Asking);
+    t.answer(job, false);
+    let job = t.asked("inventory_move", items(100..104, BOXES));
+    assert_eq!(*t.state(job), State::Asking);
+    t.answer(job, false);
+    let rename = json!({ "renames": [{ "tag": "worn", "to": "clothes" }] });
+    let job = t.asked("tags_rename", rename);
+    t.wait(1);
+    assert!(matches!(t.state(job), State::Done(_)));
+    assert_eq!(t.core.small_changes_left(), 1);
+    t.undo();
+    t.wait(20);
+    assert!((100..110).all(|n| t.at(n) == ROOT));
+    assert!(t.world.inventory.tags.roots().is_empty());
+    assert_eq!(t.core.can_undo(), None);
+}
+
 /// The assistant's own undo is asked, and does the same.
 #[test]
 fn an_unasked_folder_goes_back_by_undo_last_batch_too() {

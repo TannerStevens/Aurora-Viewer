@@ -514,7 +514,7 @@ fn connected(ui: &mut egui::Ui, p: &Palette, session: &SessionView<'_>, out: &mu
     note(ui, p, &tr!("agent-link-can-read-tags", client = session.client));
     ui.add_space(2.0);
     note(ui, p, tr!("agent-link-session-only"));
-    let small = tr!("agent-link-small-changes-rule", cap = i64::from(SOFT_CAP));
+    let small = tr!("agent-link-small-changes-tags-rule", cap = i64::from(SOFT_CAP));
     for (choice, on, label, hint) in [
         (
             Choice::FriendsAndPlaces,
