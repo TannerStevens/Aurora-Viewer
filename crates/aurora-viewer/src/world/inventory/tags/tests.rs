@@ -1189,3 +1189,31 @@ fn an_item_is_lost_only_when_the_whole_inventory_was_read() {
     inv.retrying_folders.insert(id(1000));
     assert_eq!(lost_ids(&inv), None);
 }
+
+#[test]
+fn the_steps_made_since_one_are_known_while_it_can_be_undone() {
+    let mut tags = Tags::memory();
+    let mut create = |tag: &str| {
+        let change = Change::Create { tag: path(tag) };
+        tags.step(vec![change], true).expect("made").expect("a step")
+    };
+    let (first, second, third) = (create("a"), create("b"), create("c"));
+    let since = |tags: &Tags, id| tags.steps_since(id).map(Iterator::collect::<Vec<_>>);
+    assert_eq!(since(&tags, first), Some(vec![second, third]));
+    assert_eq!(since(&tags, third), Some(vec![]));
+    assert_eq!(tags.undo_step(third), StepUndo::Undone);
+    assert_eq!((since(&tags, first), since(&tags, third)), (Some(vec![second]), None));
+}
+
+#[test]
+fn a_tag_lists_the_items_it_is_on_itself() {
+    let mut tags = Tags::memory();
+    assign(&mut tags, &[1, 2], "object");
+    assign(&mut tags, &[2, 3], "object.prim");
+    let on = |tags: &Tags, tag: &str| tags.items(tags.find(&path(tag)).expect("a tag")).clone();
+    assert_eq!(on(&tags, "object"), HashSet::from([id(1), id(2)]));
+    assert_eq!(on(&tags, "object.prim"), HashSet::from([id(2), id(3)]));
+    // no inventory was asked for those; only a forgotten item leaves
+    tags.forget(&[id(2)]);
+    assert_eq!(on(&tags, "object"), HashSet::from([id(1)]));
+}

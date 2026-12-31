@@ -262,6 +262,13 @@ impl Tags {
         self.index.children(tag)
     }
 
+    /// The items the tag itself is on, not those of the tags under it,
+    /// whether or not the inventory has them; in no order.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn items(&self, tag: TagId) -> &HashSet<Uuid> {
+        self.index.items(tag)
+    }
+
     /// For every tag, how many items hold it or a tag under it, each item
     /// once. The whole tree in one pass: to be kept until the next revision.
     pub fn branch_totals(&self) -> HashMap<TagId, usize> {
@@ -492,6 +499,14 @@ impl Tags {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn has_step(&self, id: StepId) -> bool {
         self.undo.iter().any(|step| step.id == id)
+    }
+
+    /// The steps made since `id`, which go before it; none when that one can
+    /// no longer be undone.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn steps_since(&self, id: StepId) -> Option<impl Iterator<Item = StepId>> {
+        let at = self.undo.iter().position(|step| step.id == id)?;
+        Some(self.undo.iter().skip(at + 1).map(|step| step.id))
     }
 
     pub fn can_undo(&self) -> bool {
