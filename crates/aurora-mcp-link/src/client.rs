@@ -4,6 +4,9 @@
 
 use crate::auth::{self, Answer, Verdict};
 use crate::discovery::{self, Entry};
+use crate::{MAX_REPLY, protocol};
+use aurora_json_rpc::rpc;
+use serde_json::{Value, json};
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -22,20 +25,42 @@ pub enum NoLink {
     /// `--account` names none of the viewers that run.
     NoSuchAccount,
     Several,
+    /// As many assistants as the viewer takes are connected.
     Busy,
+    /// The viewer closed the connection while a call waited.
+    Gone,
+}
+
+impl NoLink {
+    /// A name that does not change, for the client.
+    pub fn code(self) -> &'static str {
+        match self {
+            NoLink::NoViewer => "viewer_not_reachable",
+            NoLink::NoSuchAccount => "no_such_account",
+            NoLink::Several => "several_viewers",
+            NoLink::Busy => "too_many_assistants",
+            NoLink::Gone => "viewer_closed",
+        }
+    }
 }
 
 impl fmt::Display for NoLink {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            // one message: nothing tells the three apart from outside
             NoLink::NoViewer => {
-                "No Aurora Viewer to connect to. The user has to log in, with Agent Link turned on in Preferences, Privacy."
+                "Aurora Viewer cannot be reached. Ask the user to check three things, then call again: the viewer is running, \
+\"Let my AI assistant connect\" is on in Preferences, Privacy, AI assistant, and they are logged in and in the world."
             }
             NoLink::NoSuchAccount => "No Aurora Viewer with Agent Link on is logged in with the account given by --account.",
             NoLink::Several => {
                 "Several Aurora Viewers are running with Agent Link on. The user has to add --account and the account's name to the command."
             }
-            NoLink::Busy => "Another assistant is connected to Aurora Viewer already.",
+            NoLink::Busy => "Too many assistants are connected to Aurora Viewer. The user has to close one of them.",
+            NoLink::Gone => {
+                "Aurora Viewer closed the connection before it answered. The call may have been carried out or not: \
+check with activity_log before you ask for a change again."
+            }
         })
     }
 }
@@ -93,6 +118,32 @@ pub fn write_line(to: &mut impl Write, line: &str) -> io::Result<()> {
 pub struct Link {
     pub reader: BufReader<TcpStream>,
     pub writer: TcpStream,
+}
+
+impl Link {
+    /// Says who the assistant is, as MCP asks, and reads the viewer's answer
+    /// to it. The relay does it in the place of a client that said it before.
+    pub fn introduce(&mut self, name: &str) -> Result<(), NoLink> {
+        let mut attempt = || -> io::Result<bool> {
+            let hello = json!({
+                "protocolVersion": protocol::VERSIONS[0],
+                "capabilities": {},
+                "clientInfo": { "name": name, "version": "" },
+            });
+            self.reader.get_ref().set_read_timeout(Some(HANDSHAKE))?;
+            write_line(&mut self.writer, &rpc::request("relay", "initialize", hello))?;
+            let Line::Text(reply) = read_line(&mut self.reader, MAX_REPLY)? else {
+                return Ok(false);
+            };
+            self.reader.get_ref().set_read_timeout(None)?;
+            Ok(serde_json::from_str::<Value>(&reply).is_ok_and(|reply| reply.get("result").is_some()))
+        };
+        if attempt().unwrap_or(false) {
+            Ok(())
+        } else {
+            Err(NoLink::NoViewer)
+        }
+    }
 }
 
 fn open(port: u16) -> io::Result<TcpStream> {
@@ -157,6 +208,16 @@ fn choose(folder: &Path, account: Option<&str>) -> Result<Entry, NoLink> {
         return Err(NoLink::Several);
     }
     viewers.pop().ok_or(NoLink::NoViewer)
+}
+
+/// Whether there is a viewer to connect to, without connecting.
+pub fn reachable(folder: &Path, account: Option<&str>) -> Result<(), NoLink> {
+    let entry = choose(folder, account)?;
+    if nobody_listens(entry.port) {
+        Err(NoLink::NoViewer)
+    } else {
+        Ok(())
+    }
 }
 
 /// Connects to the viewer whose file is in `folder`.

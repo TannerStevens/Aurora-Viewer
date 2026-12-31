@@ -13,6 +13,7 @@ use aurora_i18n::tr;
 use aurora_mcp::approval::{Kind, Line, Prompt, Shown};
 use aurora_mcp::audit::{Answer, End, Event, Record};
 use aurora_mcp::budget::SOFT_CAP;
+use aurora_mcp::core::{ConnectionId, Waiting};
 use aurora_mcp::diff::Place;
 use aurora_mcp::job::JobId;
 use aurora_mcp::output::{Picture, Thumbnail};
@@ -38,6 +39,9 @@ const BUTTON: Vec2 = Vec2::new(0.0, 26.0);
 const PICTURE: f32 = 72.0;
 /// The height of a list opened in a request, which scrolls past it.
 const LIST: f32 = 140.0;
+/// The height of the list of the assistants that wait: two and a half, so
+/// that a third one shows.
+const WAITING: f32 = 76.0;
 /// The least height of the activity's list.
 const ACTIVITY: f32 = 60.0;
 /// The height kept under what a request would change, before the first frame
@@ -100,6 +104,7 @@ impl From<&Record> for Row {
         let (icon, text, refused) = match &record.event {
             Event::Connected { client } => ("plug-connected", tr!("agent-link-log-connected", client = client.clone()), false),
             Event::Accepted => ("check", tr!("agent-link-log-accepted").to_owned(), false),
+            Event::Waits { client } => (ICON, tr!("agent-link-log-waits", client = client.clone()), false),
             Event::Choice { name, on } => {
                 let label = choice_label(name);
                 let text = if *on {
@@ -143,6 +148,8 @@ impl From<&Record> for Row {
                     End::Stopped => tr!("agent-link-log-stopped"),
                     End::Refused => tr!("agent-link-log-turned-away"),
                     End::Off => tr!("agent-link-log-off"),
+                    End::Expired => tr!("agent-link-log-expired"),
+                    End::Replaced => tr!("agent-link-log-replaced"),
                 };
                 ("unlink", text.to_owned(), false)
             }
@@ -174,6 +181,11 @@ fn choice_label(name: &str) -> String {
 
 /// The session, as the window shows it.
 pub struct SessionView<'a> {
+    /// Which request to connect it is.
+    pub id: u64,
+    /// The viewer's number for it, and when it asked (seconds since 1970).
+    pub number: u32,
+    pub since: u64,
     /// The assistant's own words.
     pub client: &'a str,
     pub accepted: bool,
@@ -197,6 +209,8 @@ pub struct Progress {
 pub struct View<'a> {
     pub listening: bool,
     pub session: Option<SessionView<'a>>,
+    /// The assistants the user can use instead.
+    pub waiting: Vec<Waiting<'a>>,
     pub prompt: Option<(JobId, &'a Prompt)>,
     pub running: Option<Progress>,
     /// The things Undo would put back, at most.
@@ -210,7 +224,10 @@ pub struct View<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    Accept,
+    /// The request to connect of this session.
+    Accept(u64),
+    /// Use this waiting assistant instead: the click accepts it.
+    Use(ConnectionId),
     /// Refuse the connection, or end the session.
     Disconnect,
     Choose(Choice, bool),
@@ -225,7 +242,8 @@ pub enum Action {
 /// What is asked, to tell one request from the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asked {
-    Connection,
+    /// Of the session of this number.
+    Connection(u64),
     Job(JobId),
 }
 
@@ -241,6 +259,10 @@ pub struct AgentLinkUi {
     /// its place under the pointer waits a moment too, so that a click meant
     /// for Approve never lands on a switch.
     left: Option<Instant>,
+    /// The session drawn at the last frame.
+    session: Option<u64>,
+    /// The waiting assistants on screen, and since when they are these.
+    listed: Option<(Vec<ConnectionId>, Instant)>,
     /// How the diff of the request on screen is laid out.
     layout: Option<(JobId, diff::Layout)>,
     /// The height that what is under the diff of a request took at the last
@@ -285,12 +307,14 @@ impl AgentLinkUi {
         };
         let since = match self.since {
             Some(since) if since.asked == asked => since,
-            _ => {
+            before => {
                 let soon = |at| now.saturating_duration_since(at) <= ON_THE_HEELS;
+                let connects = |asked| matches!(asked, Asked::Connection(_));
+                let replaces = connects(asked) && before.is_some_and(|before| connects(before.asked));
                 *self.since.insert(Since {
                     asked,
                     at: now,
-                    again: matches!(asked, Asked::Job(_)) && self.answered.is_some_and(soon),
+                    again: replaces || self.answered.is_some_and(soon),
                 })
             }
         };
@@ -313,15 +337,37 @@ impl AgentLinkUi {
         self.left.is_some_and(|at| now.saturating_duration_since(at) < SETTLE)
     }
 
+    /// Whether a click may pick one of the waiting assistants: the list has
+    /// been the same for a moment. One that comes or leaves moves the others.
+    fn list_settled(&mut self, waiting: &[Waiting<'_>], now: Instant) -> bool {
+        let same = |ids: &[ConnectionId]| ids.iter().copied().eq(waiting.iter().map(|w| w.connection));
+        let since = match &self.listed {
+            Some((ids, since)) if same(ids) => *since,
+            _ => {
+                self.listed = Some((waiting.iter().map(|w| w.connection).collect(), now));
+                now
+            }
+        };
+        now.saturating_duration_since(since) >= SETTLE
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, view: &View<'_>, now: Instant) -> Option<Action> {
         if !*open {
             self.since = None;
             self.left = None;
             self.layout = None;
+            self.session = None;
+            self.listed = None;
             return None;
         }
+        // another assistant took over by itself, when the work ended: a click
+        // meant for the one before does nothing to it
+        let session = view.session.as_ref().map(|session| session.id);
+        if std::mem::replace(&mut self.session, session).is_some_and(|before| session.is_some_and(|id| id != before)) {
+            self.left = Some(now);
+        }
         let asked = match (&view.session, &view.prompt) {
-            (Some(session), _) if !session.accepted => Some(Asked::Connection),
+            (Some(session), _) if !session.accepted => Some(Asked::Connection(session.id)),
             (_, Some((job, _))) => Some(Asked::Job(*job)),
             _ => None,
         };
@@ -333,9 +379,9 @@ impl AgentLinkUi {
             Some(_) => {}
             None => self.layout = None,
         }
-        let settled = moment.settled;
         let held = asked.is_none() && self.held(now);
-        if held {
+        let list_settled = self.list_settled(&view.waiting, now) && !held && (asked.is_none() || moment.settled);
+        if held || !list_settled {
             // it wakes up by itself
             ctx.request_repaint_after(SETTLE);
         }
@@ -353,7 +399,7 @@ impl AgentLinkUi {
         .show(ctx, p, open, |ui| {
             let out = &mut action;
             match (&view.session, view.prompt) {
-                (Some(session), _) if !session.accepted => connection(ui, p, session.client, settled, out),
+                (Some(session), _) if !session.accepted => connection(ui, p, session, moment, out),
                 // alone, so that nothing else is read or clicked before it
                 (Some(_), Some((job, prompt))) => {
                     if let Some(layout) = layout {
@@ -365,6 +411,7 @@ impl AgentLinkUi {
                 }
                 (None, _) => nobody(ui, p, view.listening, out),
             }
+            waiting(ui, p, view, list_settled, out);
             ui.add_enabled_ui(!held, |ui| changes(ui, p, view, out));
             widgets::divider(ui, p);
             list_top = activity(ui, p, view, out);
@@ -406,16 +453,32 @@ fn note(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.muted)).wrap());
 }
 
-fn connection(ui: &mut egui::Ui, p: &Palette, client: &str, settled: bool, out: &mut Option<Action>) {
+/// Which connection it is, when several have the same name.
+fn numbered(number: u32, since: u64) -> String {
+    let time = crate::ui::chat::hhmm(std::time::UNIX_EPOCH + Duration::from_secs(since));
+    tr!("agent-link-numbered", number = number.to_string(), time = time)
+}
+
+/// How the assistant calls itself, and the viewer's own mark of it.
+fn who(ui: &mut egui::Ui, p: &Palette, session: &SessionView<'_>) {
+    ui.add(egui::Label::new(RichText::new(tr!("agent-link-calls-itself", client = session.client)).color(p.ink)).wrap());
+    note(ui, p, &numbered(session.number, session.since));
+}
+
+fn connection(ui: &mut egui::Ui, p: &Palette, session: &SessionView<'_>, moment: Moment, out: &mut Option<Action>) {
+    let settled = moment.settled;
+    if let Some(left) = moment.again {
+        another(ui, p, left);
+    }
     heading(ui, p, ICON, tr!("agent-link-asks"));
-    ui.add(egui::Label::new(RichText::new(tr!("agent-link-calls-itself", client = client)).color(p.ink)).wrap());
-    note(ui, p, tr!("agent-link-claim"));
+    who(ui, p, session);
+    note(ui, p, tr!("agent-link-claim-asked"));
     note(ui, p, tr!("agent-link-accept-means"));
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         let allow = widgets::action_button_if(ui, p, "check", tr!("agent-link-allow"), ActionKind::Primary, BUTTON, settled);
         if accepted(&allow, settled) {
-            *out = Some(Action::Accept);
+            *out = Some(Action::Accept(session.id));
         }
         if widgets::action_button(ui, p, "x", tr!("agent-link-refuse"), ActionKind::Flat, BUTTON).clicked() {
             *out = Some(Action::Disconnect);
@@ -429,7 +492,8 @@ fn connection(ui: &mut egui::Ui, p: &Palette, client: &str, settled: bool, out: 
 
 fn connected(ui: &mut egui::Ui, p: &Palette, session: &SessionView<'_>, out: &mut Option<Action>) {
     heading(ui, p, ICON, tr!("agent-link-connected"));
-    ui.add(egui::Label::new(RichText::new(tr!("agent-link-calls-itself", client = session.client)).color(p.ink)).wrap());
+    who(ui, p, session);
+    note(ui, p, &tr!("agent-link-can-read", client = session.client));
     ui.add_space(2.0);
     note(ui, p, tr!("agent-link-session-only"));
     let small = tr!("agent-link-small-changes-scope", cap = i64::from(SOFT_CAP));
@@ -471,6 +535,47 @@ fn connected(ui: &mut egui::Ui, p: &Palette, session: &SessionView<'_>, out: &mu
     if widgets::action_button(ui, p, "unlink", tr!("agent-link-disconnect"), ActionKind::Danger, BUTTON).clicked() {
         *out = Some(Action::Disconnect);
     }
+}
+
+/// The assistants that asked while another one was connected: one click uses
+/// one of them instead.
+fn waiting(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, settled: bool, out: &mut Option<Action>) {
+    if view.waiting.is_empty() {
+        return;
+    }
+    widgets::divider(ui, p);
+    ui.label(RichText::new(tr!("agent-link-others")).strong().color(p.ink));
+    note(ui, p, tr!("agent-link-use-means"));
+    crate::ui::scroll_area::ScrollArea::vertical()
+        .id_salt("agent-link-waiting")
+        .max_height(WAITING)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for other in &view.waiting {
+                ui.horizontal(|ui| {
+                    let label = tr!("agent-link-use-this");
+                    let can = settled && !other.picked;
+                    if accepted(
+                        &widgets::action_button_if(ui, p, "check", label, ActionKind::Flat, BUTTON, can),
+                        can,
+                    ) {
+                        *out = Some(Action::Use(other.connection));
+                    }
+                    note_line(ui, p, &numbered(other.number, other.since));
+                    let name = RichText::new(tr!("agent-link-quoted", text = other.client))
+                        .italics()
+                        .color(p.amber);
+                    ui.add(egui::Label::new(name).truncate());
+                });
+                if other.picked {
+                    note(ui, p, tr!("agent-link-use-waits"));
+                }
+            }
+        });
+}
+
+fn note_line(ui: &mut egui::Ui, p: &Palette, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.muted)).extend());
 }
 
 fn nobody(ui: &mut egui::Ui, p: &Palette, listening: bool, out: &mut Option<Action>) {

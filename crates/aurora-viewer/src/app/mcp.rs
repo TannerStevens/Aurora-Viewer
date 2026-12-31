@@ -94,6 +94,9 @@ enum Demo {
     /// It gathers a creator's oldest objects, close to the thousand a request
     /// may move, from hundreds of folders.
     Gathers { auto: bool },
+    /// A second assistant asks while the first one is connected, and the user
+    /// picks it in the window.
+    Switches { auto: bool },
 }
 
 impl Demo {
@@ -109,6 +112,7 @@ impl Demo {
                 | Demo::Small { auto: true }
                 | Demo::Organizes { auto: true }
                 | Demo::Gathers { auto: true }
+                | Demo::Switches { auto: true }
         )
     }
 }
@@ -132,6 +136,8 @@ fn demo_mode() -> Option<Demo> {
         "organize-auto" => Some(Demo::Organizes { auto: true }),
         "bulk" => Some(Demo::Gathers { auto: false }),
         "bulk-auto" => Some(Demo::Gathers { auto: true }),
+        "switch" => Some(Demo::Switches { auto: false }),
+        "switch-auto" => Some(Demo::Switches { auto: true }),
         "" | "0" => None,
         _ => Some(Demo::Asks),
     }
@@ -348,6 +354,9 @@ impl App {
             }
         }
         let session = self.mcp.session().map(|session| SessionView {
+            id: session.id(),
+            number: session.number(),
+            since: session.since(),
             client: session.client(),
             accepted: session.grants.accepted(),
             world_read: session.grants.world_read(),
@@ -360,6 +369,7 @@ impl App {
         let view = View {
             listening: self.mcp.listening(),
             session,
+            waiting: self.mcp.waiting().collect(),
             prompt: self.mcp.prompt(),
             running: self.mcp.running(),
             undo: self.mcp.can_undo(),
@@ -379,8 +389,15 @@ impl App {
     fn agent_link_action(&mut self, action: Action) {
         let now = crate::mcp::now();
         match action {
-            Action::Accept => self.mcp.accept(now),
-            Action::Disconnect => self.mcp.disconnect(&mut self.world, now),
+            Action::Accept(session) => self.mcp.accept(session, now),
+            Action::Use(connection) => self.mcp.pick(&mut self.world, connection, now),
+            Action::Disconnect => {
+                if self.mcp.session().is_some_and(|session| !session.grants.accepted()) {
+                    // the next request to connect says that it is another one
+                    self.agent_link_ui.answered(now.instant);
+                }
+                self.mcp.disconnect(&mut self.world, now);
+            }
             Action::Choose(choice, on) => self.mcp.choose(choice, on, now),
             Action::Answer(job, approved) => {
                 self.agent_link_ui.answered(now.instant);
@@ -413,9 +430,9 @@ impl App {
     }
 
     /// AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small|
-    /// organize|bulk: the link in the demo, with an assistant (`aurora_mcp_link::demo_client`) that
-    /// connects and reads or tidies the demo's inventory. Everything stays on
-    /// 127.0.0.1.
+    /// organize|bulk|switch: the link in the demo, with an assistant (`aurora_mcp_link::demo_client`) that
+    /// connects and reads or tidies the demo's inventory, or two of them.
+    /// Everything stays on 127.0.0.1.
     pub(super) fn demo_agent_link_steps(&mut self) {
         use aurora_mcp_link::demo_client::{Seen, spawn};
         if !self.demo {
@@ -447,24 +464,37 @@ impl App {
         }
         if self.frame_count > 300
             && !matches!(mode, Demo::Listens | Demo::Discloses)
-            && self.agent_link_demo.is_none()
+            && self.agent_link_demo.is_empty()
             && self.mcp.listening()
             && let Some(folder) = crate::mcp::folder(true)
         {
-            self.agent_link_demo = Some(spawn(folder, "Demo assistant", script(mode)));
+            self.agent_link_demo.push(spawn(folder, "Demo assistant", script(mode)));
         }
-        let waits = self.mcp.session().is_some_and(|s| !s.grants.accepted());
-        if mode.auto() && waits && self.frame_count > 420 {
-            self.mcp.accept(crate::mcp::now());
+        let asks = self.mcp.session().filter(|s| !s.grants.accepted()).map(|s| s.id());
+        if let Demo::Switches { .. } = mode
+            && self.agent_link_demo.len() == 1
+            && self.mcp.session().is_some()
+            && let Some(folder) = crate::mcp::folder(true)
+        {
+            // the first one has asked: the numbers are the same at each run
+            self.agent_link_demo.push(spawn(folder, "Second assistant", script(mode)));
+        }
+        if mode.auto()
+            && self.frame_count > 420
+            && let Some(session) = asks
+        {
+            self.mcp.accept(session, crate::mcp::now());
             if let Demo::Small { .. } = mode {
                 self.mcp.choose(Choice::SmallChanges, true, crate::mcp::now());
             }
         }
         self.demo_agent_link_clicks(mode);
-        let seen: Vec<Seen> = self.agent_link_demo.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
-        for seen in seen {
-            // the demo's own data: nothing of a user is written here
-            log::info!("demo agent link: {seen:?}");
+        for (n, assistant) in self.agent_link_demo.iter().enumerate() {
+            let seen: Vec<Seen> = assistant.try_iter().collect();
+            for seen in seen {
+                // the demo's own data: nothing of a user is written here
+                log::info!("demo agent link: assistant {}: {seen:?}", n + 1);
+            }
         }
     }
 
@@ -472,8 +502,16 @@ impl App {
     /// approved after a while on screen; then, for `move-auto` and
     /// `organize-auto`, Undo. For `wear-auto`, both requests are approved, then
     /// the last one is undone; for `look-auto`, `log-auto` and `bulk-auto`, all
-    /// are approved.
+    /// are approved. For `switch-auto`, the second assistant is picked once.
     fn demo_agent_link_clicks(&mut self, mode: Demo) {
+        if let Demo::Switches { auto: true } = mode {
+            let first = self.mcp.session().is_some_and(|session| session.number() == 1);
+            let second = self.mcp.waiting().next().map(|waiting| waiting.connection);
+            if let Some(second) = second.filter(|_| first && self.frame_count >= 900) {
+                self.agent_link_action(Action::Use(second));
+            }
+            return;
+        }
         if let Demo::Wears { auto: true }
         | Demo::Looks { auto: true }
         | Demo::Logs { auto: true }
@@ -657,6 +695,15 @@ fn script(mode: Demo) -> Script {
                 }
             })
         }
+        Demo::Switches { .. } => Box::new(move |_| {
+            step += 1;
+            if step > 1 {
+                // on the client's own thread: it asks now and then, whatever
+                // it was told
+                std::thread::sleep(Duration::from_secs(4));
+            }
+            (step <= 200).then(|| ("inventory_folder", json!({ "limit": 1 })))
+        }),
         Demo::Small { .. } => Box::new(move |last| {
             step += 1;
             let result = &last["result"];

@@ -2,7 +2,8 @@
 //! line of the client asks for. It answers by itself what tells nothing of
 //! the user (`initialize`, `ping`, `tools/list`), so that an assistant starts
 //! at once; a tool call goes to the viewer, which says when the user has not
-//! accepted the connection yet.
+//! accepted the connection yet. The relay (`shim`) reads its client with the
+//! same code, and so says the same without a viewer.
 
 use aurora_json_rpc::rpc::{self, Decoded, Incoming, RpcError};
 use base64::Engine as _;
@@ -120,12 +121,18 @@ fn malformed(line: &str) -> Action {
     if value.is_object() && value.get("method").is_none() && (value.get("result").is_some() || value.get("error").is_some()) {
         return Action::Nothing;
     }
-    let id = value
-        .get("id")
-        .filter(|id| id.is_string() || id.is_number())
-        .cloned()
-        .unwrap_or(Value::Null);
-    Action::Reply(rpc::error(&id, &RpcError::invalid_request("")))
+    Action::Reply(rpc::error(&id_in(&value), &RpcError::invalid_request("")))
+}
+
+fn id_in(value: &Value) -> Value {
+    let id = value.get("id").filter(|id| id.is_string() || id.is_number());
+    id.cloned().unwrap_or(Value::Null)
+}
+
+/// The id of a message, for an answer to one that is not read further; null
+/// when it has none.
+pub fn id_of(line: &str) -> Value {
+    id_in(&serde_json::from_str(line).unwrap_or_default())
 }
 
 /// A picture of an answer, as the file it is.

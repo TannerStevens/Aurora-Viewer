@@ -1579,7 +1579,7 @@ pub struct App {
     mcp: crate::mcp::Mcp,
     agent_link_ui: ui::agent_link::AgentLinkUi,
     mcp_updated: Option<Instant>,
-    agent_link_demo: Option<std::sync::mpsc::Receiver<aurora_mcp_link::demo_client::Seen>>,
+    agent_link_demo: Vec<std::sync::mpsc::Receiver<aurora_mcp_link::demo_client::Seen>>,
     agent_look: agent_look::AgentLook,
     task_transfer: std::collections::VecDeque<ui::inventory::task_drop::PendingTransfer>,
     /// "Copy to inventory" of objects' contents (app/contents_copy.rs).
@@ -3020,7 +3020,7 @@ impl App {
             mcp: Default::default(),
             agent_link_ui: Default::default(),
             mcp_updated: None,
-            agent_link_demo: None,
+            agent_link_demo: Vec::new(),
             agent_look: Default::default(),
             task_transfer: Default::default(),
             contents_copies: Default::default(),

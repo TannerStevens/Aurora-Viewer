@@ -8,8 +8,16 @@
 pub enum Refusal {
     /// No session, or the user has ended it.
     NoSession,
-    /// One assistant at a time.
+    /// One assistant at a time: another one has the session, or is asked
+    /// about.
     SessionBusy,
+    /// The user picked another assistant.
+    UserSwitched,
+    UserDisconnected,
+    /// The user refused the connection.
+    ConnectionRefused,
+    /// The user did not answer the request to connect in time.
+    ConnectionExpired,
     UnknownTool,
     /// What is wrong with the arguments; never quotes them.
     BadArguments(&'static str),
@@ -65,6 +73,10 @@ impl Refusal {
         match self {
             Refusal::NoSession => "no_session",
             Refusal::SessionBusy => "session_busy",
+            Refusal::UserSwitched => "user_switched",
+            Refusal::UserDisconnected => "user_disconnected",
+            Refusal::ConnectionRefused => "connection_refused",
+            Refusal::ConnectionExpired => "connection_expired",
             Refusal::UnknownTool => "unknown_tool",
             Refusal::BadArguments(_) => "bad_arguments",
             Refusal::RateLimited => "rate_limited",
@@ -104,8 +116,23 @@ impl Refusal {
     pub fn message(self) -> &'static str {
         match self {
             Refusal::NoSession => "No session is open.",
-            Refusal::SessionBusy => "Another assistant is already connected.",
-            Refusal::UnknownTool => "There is no tool of that name.",
+            Refusal::SessionBusy => {
+                "The viewer listens to another assistant. To use this one instead, the user has to pick it in the viewer's \
+AI assistant window (Advanced, AI assistant). Ask them, then call again."
+            }
+            Refusal::UserSwitched => {
+                "The user switched to another assistant. Do not call again unless they ask: \
+they can pick this one again in the viewer's AI assistant window (Advanced, AI assistant)."
+            }
+            Refusal::UserDisconnected => "The user disconnected this assistant. Do not call again unless they ask.",
+            Refusal::ConnectionRefused => "The user refused the connection. Do not call again unless they ask.",
+            Refusal::ConnectionExpired => {
+                "The user did not answer the request to connect, so it is declined. Ask them whether they want it, then call again."
+            }
+            Refusal::UnknownTool => {
+                "The viewer has no tool of that name. If the viewer was updated since this assistant started, \
+the user has to restart the assistant."
+            }
             Refusal::BadArguments(what) | Refusal::Tool(what) => what,
             Refusal::RateLimited => "Too many requests: wait a moment.",
             Refusal::LooksTooSoon => "Pictures can be asked for once every 10 seconds: ask for all the angles you need in one call.",

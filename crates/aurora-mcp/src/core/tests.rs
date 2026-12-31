@@ -1,6 +1,7 @@
 //! The whole path of a call against a made-up viewer.
 
 mod activity;
+mod callers;
 
 use super::*;
 use crate::approval::{Line, Shown};
@@ -232,6 +233,8 @@ struct Test {
     /// Milliseconds since the start.
     time: u64,
     requests: RequestId,
+    /// The connection that calls.
+    from: ConnectionId,
 }
 
 impl Test {
@@ -239,7 +242,7 @@ impl Test {
     fn new() -> Test {
         let mut test = Test::connected();
         let now = test.now();
-        test.core.accept(now);
+        test.accept();
         test.core.choose(Choice::WorldRead, true, now);
         test
     }
@@ -283,14 +286,35 @@ impl Test {
         ] {
             core.register(spec).expect("a sound tool");
         }
-        core.connect("Some Client", now).expect("free");
-        Test {
+        let mut test = Test {
             core,
             viewer: Viewer::new(),
             start,
             time: 0,
             requests: 0,
-        }
+            from: 0,
+        };
+        test.connect("Some Client");
+        test
+    }
+
+    /// Another client connects, and has asked for the session, which is free.
+    fn connect(&mut self, client: &str) {
+        self.from += 1;
+        self.core.opened(self.from, client);
+        assert!(self.core.session().is_none());
+        self.core.claim(self.from, self.now());
+    }
+
+    fn accept(&mut self) {
+        let id = self.core.session().expect("a request").id();
+        assert!(self.core.accept(id, self.now()));
+    }
+
+    /// The client goes away.
+    fn leave(&mut self) {
+        let now = self.now();
+        self.core.closed(&mut self.viewer, self.from, now);
     }
 
     fn now(&self) -> Now {
@@ -303,7 +327,7 @@ impl Test {
     fn try_call(&mut self, name: &str, arguments: Value) -> Option<Reply> {
         self.requests += 1;
         let now = self.now();
-        self.core.call(&mut self.viewer, self.requests, name, arguments, now)
+        self.core.call(&mut self.viewer, self.from, self.requests, name, arguments, now)
     }
 
     fn call(&mut self, name: &str, arguments: Value) -> Reply {
@@ -370,14 +394,12 @@ fn nothing_runs_before_the_user_accepts_the_connection() {
     );
     assert_eq!(t.call("plain", json!({})), Reply::AwaitingConnection);
     assert!(t.viewer.told().is_empty());
-    t.core.accept(t.now());
+    t.accept();
     t.done("plain", json!({}));
-    assert_eq!(t.core.connect("Another", t.now()), Err(Refusal::SessionBusy));
-    let now = t.now();
-    t.core.end(&mut t.viewer, End::Disconnected, now);
+    t.leave();
     assert_eq!(t.refused("plain", json!({})), Refusal::NoSession);
     // the next one starts from nothing
-    t.core.connect("Another", t.now()).expect("free");
+    t.connect("Another");
     assert_eq!(t.call("plain", json!({})), Reply::AwaitingConnection);
 }
 
@@ -870,13 +892,14 @@ fn stop_ends_everything_at_once() {
     t.core.end(&mut t.viewer, End::Stopped, now);
     assert_eq!(t.viewer.told(), [format!("cancel {running}"), format!("discard {asking}")]);
     t.viewer.land.allowed.insert(50, 50);
-    assert!(t.poll(5000).is_empty());
+    // the call that waited for the land is told so
+    assert_eq!(t.poll(5000), [(t.requests, Reply::Refused(Refusal::UserDisconnected))]);
     assert!(t.viewer.told().is_empty());
     assert!(!t.answer(asking, true) && t.core.jobs().next().is_none());
-    assert_eq!(t.refused("plain", json!({})), Refusal::NoSession);
+    assert_eq!(t.refused("plain", json!({})), Refusal::UserDisconnected);
     // a new session does not see the old one's sets nor jobs
-    t.core.connect("Again", t.now()).expect("free");
-    t.core.accept(t.now());
+    t.connect("Again");
+    t.accept();
     assert_eq!(t.refused("job_status", json!({ "job": running.to_string() })), Refusal::UnknownJob);
 }
 
@@ -911,13 +934,12 @@ fn the_last_change_is_undone_with_an_approval_or_by_the_user() {
     // the user's own button, even after the session
     let job = t.pending("tag", Test::one_item());
     t.answer(job, true);
-    let now = t.now();
-    t.core.end(&mut t.viewer, End::Disconnected, now);
-    t.core.connect("Again", t.now()).expect("free");
-    t.core.accept(t.now());
+    t.leave();
+    t.connect("Again");
+    t.accept();
     assert_eq!(t.refused("undo_last_batch", json!({})), Refusal::NothingToUndo, "another session's");
     let now = t.now();
-    t.core.end(&mut t.viewer, End::Disconnected, now);
+    t.leave();
     assert_eq!(t.core.can_undo(), Some(3));
     t.viewer.told();
     t.core.take_records();
@@ -1023,10 +1045,9 @@ fn small_changes_run_up_to_the_cap_since_the_last_approval() {
     t.core.choose(Choice::SmallChanges, false, t.now());
     small_changes(&mut t);
     assert!(asks(&mut t, 1));
-    let now = t.now();
-    t.core.end(&mut t.viewer, End::Disconnected, now);
-    t.core.connect("Again", now).expect("free");
-    t.core.accept(now);
+    t.leave();
+    t.connect("Again");
+    t.accept();
     assert!(asks(&mut t, 1), "off again, with the session");
     small_changes(&mut t);
     assert!(asks(&mut t, 1));
@@ -1231,7 +1252,7 @@ fn an_undo_that_lasts_takes_the_rate_and_waits_for_the_user() {
     assert_eq!(t.core.undo_last(&mut t.viewer, now), Err(Refusal::ChangeRunning));
     let follow = json!({ "job": undo.to_string() });
     assert_eq!(t.refused("job_cancel", follow), Refusal::UnknownJob, "the user's own");
-    t.core.end(&mut t.viewer, End::Disconnected, now);
+    t.leave();
     let paused = |t: &Test| matches!(t.state(undo), State::Running { paused: Some(_), .. });
     t.viewer.facts.rlva_held = true;
     t.poll(2000);
@@ -1470,10 +1491,9 @@ fn pictures_have_a_rate_of_their_own() {
     assert_eq!(t.refused("portrait", json!({})), Refusal::LooksTooSoon);
     assert!(t.viewer.told.last().is_some_and(|told| told.starts_with("discard")));
     // connecting again gives none back
-    let now = t.now();
-    t.core.end(&mut t.viewer, End::Disconnected, now);
-    t.core.connect("Again", now).expect("free");
-    t.core.accept(now);
+    t.leave();
+    t.connect("Again");
+    t.accept();
     assert_eq!(t.refused("portrait", json!({})), Refusal::LooksTooSoon);
     t.done("plain", json!({}));
     t.time += 1_500;

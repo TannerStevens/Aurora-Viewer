@@ -53,7 +53,8 @@ impl Builtin {
         match self {
             Builtin::Status => read(
                 "viewer_status",
-                "What the user allows in this session, what is left of the budgets, and whether a build area is ready.",
+                "Whether the viewer can be reached and this assistant is the one it listens to (`active`); then what the user allows \
+in this session, what is left of the budgets, and whether a build area is ready. It asks the user nothing.",
                 nothing,
             ),
             Builtin::JobStatus => read("job_status", "Where a job stands, and its result once it is done.", one_job),
@@ -130,7 +131,7 @@ impl Core {
         let unasked = self.small_changes_left();
         let Some(session) = &self.session else { return Value::Null };
         let grants = &session.grants;
-        json!({
+        Core::active(json!({
             "allowed": {
                 "world_read": grants.world_read(),
                 "texts_of_others": grants.texts_of_others(),
@@ -157,6 +158,6 @@ impl Core {
             "grid_paused": paused,
             "objects_left": facts.room.map(|room| room.left()),
             "result_sets": session.sets.len(),
-        })
+        }))
     }
 }

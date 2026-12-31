@@ -41,9 +41,7 @@ impl Test {
         let now = Now { instant: start, unix: 0 };
         let mut core = Core::new(Limits::default(), Default::default(), now);
         let providers = Providers::new(all_providers(), &mut core);
-        assert!(core.connect("Test", now).is_ok());
-        core.accept(now);
-        Test {
+        let mut test = Test {
             core,
             providers,
             world: World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load())),
@@ -55,7 +53,9 @@ impl Test {
             readiness: Readiness::Ready,
             start,
             milliseconds: 0,
-        }
+        };
+        test.with(crate::mcp::tests::connect);
+        test
     }
 
     fn with<R>(&mut self, act: impl FnOnce(&mut Core, &mut Viewer<'_>, Now) -> R) -> R {
@@ -81,7 +81,7 @@ impl Test {
     /// Far enough from the call before for the rate.
     fn call(&mut self, args: Value) -> Reply {
         self.milliseconds += 11_000;
-        self.with(|core, viewer, now| core.call(viewer, 1, "look_at_me", args, now))
+        self.with(|core, viewer, now| core.call(viewer, 1, 1, "look_at_me", args, now))
             .expect("no land needed")
     }
 
@@ -106,7 +106,7 @@ impl Test {
     fn status(&mut self, job: JobId) -> Reply {
         self.milliseconds += 1000;
         let args = json!({ "job": job.to_string() });
-        self.with(|core, viewer, now| core.call(viewer, 1, "job_status", args, now))
+        self.with(|core, viewer, now| core.call(viewer, 1, 1, "job_status", args, now))
             .expect("an answer")
     }
 

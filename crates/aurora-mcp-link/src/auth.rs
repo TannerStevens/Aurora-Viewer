@@ -7,7 +7,7 @@
 //! 1. the viewer: `{"aurora":"agent-link","v":1,"nonce":…}`;
 //! 2. the client: `{"nonce":…,"proof":HMAC(secret, "client" both nonces)}`;
 //! 3. the viewer: `{"proof":HMAC(secret, "server" both nonces)}`, or
-//!    `{"refused":"busy"}` with it when another assistant is connected.
+//!    `{"refused":"busy"}` with it when too many assistants are connected.
 //!
 //! The role is part of what is signed: a proof cannot be sent back as the
 //! other side's.
@@ -139,7 +139,7 @@ impl Challenge {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Accepted,
-    /// Another assistant is connected to this viewer.
+    /// As many assistants as it takes are connected to this viewer.
     Busy,
     /// Not a viewer that wrote the file.
     NotTheViewer,

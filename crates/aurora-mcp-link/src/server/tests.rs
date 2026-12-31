@@ -1,4 +1,4 @@
-//! The whole way, over real loopback sockets: the shim, the proofs, the
+//! The whole way, over real loopback sockets: the relay, the proofs, the
 //! server, and a viewer that reads its events on another thread.
 
 use super::*;
@@ -11,13 +11,28 @@ use std::sync::mpsc as channel;
 const SOON: Duration = Duration::from_secs(10);
 
 struct Rig {
-    temp: Temp,
+    /// (None: the test keeps the folder)
+    temp: Option<Temp>,
+    folder: PathBuf,
     _runtime: tokio::runtime::Runtime,
     server: Server,
 }
 
+fn about() -> About {
+    About {
+        version: "1.0".into(),
+        instructions: "Hello.",
+        tools: json!([{ "name": "echo" }]),
+    }
+}
+
 fn rig(times: Times) -> Rig {
     let temp = Temp::new();
+    let rig = rig_in(&temp, times);
+    Rig { temp: Some(temp), ..rig }
+}
+
+fn rig_in(temp: &Temp, times: Times) -> Rig {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -29,17 +44,14 @@ fn rig(times: Times) -> Rig {
             folder: temp.0.clone(),
             port: 0,
             account: "Demo Resident".into(),
-            about: About {
-                version: "1.0".into(),
-                instructions: "Hello.",
-                tools: json!([{ "name": "echo" }]),
-            },
+            about: about(),
             times,
         },
     )
     .expect("server");
     Rig {
-        temp,
+        temp: None,
+        folder: temp.0.clone(),
         _runtime: runtime,
         server,
     }
@@ -60,8 +72,8 @@ impl Rig {
     fn link(&self) -> Link {
         let since = Instant::now();
         loop {
-            // the seat of the client before is freed a moment after it left
-            match client::find(&self.temp.0, None) {
+            // the place of the client before is freed a moment after it left
+            match client::find(&self.folder, None) {
                 Err(NoLink::Busy) if since.elapsed() < SOON => std::thread::sleep(Duration::from_millis(10)),
                 link => return link.expect("connected"),
             }
@@ -75,7 +87,7 @@ impl Rig {
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"Test"}}}"#,
         );
         assert_eq!(reply["result"]["instructions"], "Hello.");
-        assert!(matches!(self.event(), Event::Opened { client } if client == "Test"));
+        assert!(matches!(self.event(), Event::Opened { client, .. } if client == "Test"));
         link
     }
 }
@@ -108,6 +120,7 @@ fn a_call_goes_to_the_viewer_and_its_answer_comes_back() {
         tool,
         arguments,
         cancelled,
+        ..
     } = rig.event()
     else {
         panic!("not a call")
@@ -158,18 +171,30 @@ fn a_client_that_gives_up_gets_no_answer() {
 }
 
 #[test]
-fn one_assistant_at_a_time() {
+fn several_assistants_are_connected_and_told_apart() {
     let mut rig = rig(Times::default());
-    let link = rig.open();
-    assert_eq!(client::find(&rig.temp.0, None).err(), Some(NoLink::Busy));
-    drop(link);
-    assert!(matches!(rig.event(), Event::Closed));
-    // the place is free again
-    let mut next = rig.open();
-    // and the user can take it back
-    rig.server.disconnect();
-    assert!(matches!(rig.event(), Event::Closed));
-    assert_eq!(read_line(&mut next.reader, MAX_REPLY).ok().unwrap_or(Line::End), Line::End);
+    let mut links: Vec<Link> = (0..MAX_CONNECTIONS).map(|_| rig.open()).collect();
+    assert_eq!(client::find(&rig.folder, None).err(), Some(NoLink::Busy), "but not without end");
+    // each gets its own answers
+    let mut from = Vec::new();
+    for link in &mut links[..2] {
+        write_line(&mut link.writer, CALL).expect("sent");
+        let Event::Call { connection, request, .. } = rig.event() else {
+            panic!("not a call")
+        };
+        from.push((connection, request));
+    }
+    assert_ne!(from[0].0, from[1].0);
+    for (n, (_, request)) in from.iter().enumerate().rev() {
+        rig.server.answer(*request, json!(n), Vec::new(), false);
+    }
+    for (n, link) in links[..2].iter_mut().enumerate() {
+        assert_eq!(read(link)["result"]["content"][0]["text"], n.to_string());
+    }
+    // one that leaves is named, and its place is free
+    drop(links.remove(1));
+    assert!(matches!(rig.event(), Event::Closed { connection } if connection == from[1].0));
+    rig.open();
 }
 
 /// An assistant can say nothing for hours.
@@ -225,7 +250,7 @@ fn a_line_without_end_and_a_flood_are_closed() {
     let mut rig = rig(Times::default());
     let mut link = rig.open();
     let _ = link.writer.write_all(&vec![b'x'; MAX_MESSAGE + 20_000]);
-    assert!(matches!(rig.event(), Event::Closed));
+    assert!(matches!(rig.event(), Event::Closed { .. }));
 
     let link = rig.open();
     let mut writer = link.writer.try_clone().expect("clone");
@@ -239,14 +264,14 @@ fn a_line_without_end_and_a_flood_are_closed() {
             break;
         }
     }
-    assert!(matches!(rig.event(), Event::Closed));
+    assert!(matches!(rig.event(), Event::Closed { .. }));
     drain.join().expect("thread");
 }
 
 #[test]
 fn the_file_goes_away_with_the_server() {
     let rig = rig(Times::default());
-    let folder = rig.temp.0.clone();
+    let folder = rig.folder.clone();
     assert_eq!(discovery::list(&folder).len(), 1);
     let Rig { server, temp, .. } = rig;
     drop(server);
@@ -254,7 +279,7 @@ fn the_file_goes_away_with_the_server() {
     drop(temp);
 }
 
-/// What the assistant reads of its shim, line by line.
+/// What the assistant reads of its relay, line by line.
 struct Sink(channel::Sender<String>);
 impl Write for Sink {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -266,67 +291,183 @@ impl Write for Sink {
     }
 }
 
-#[test]
-fn the_shim_relays_and_says_when_there_is_no_viewer() {
-    let (mut assistant, input) = {
+/// The relay on a thread of its own, and the assistant that started it.
+struct Assistant {
+    input: std::net::TcpStream,
+    output: channel::Receiver<String>,
+}
+
+const INIT: &str =
+    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"Relayed"}}}"#;
+
+impl Assistant {
+    fn start(folder: &std::path::Path) -> Assistant {
         // a pipe made of a socket pair: std has no other on every system
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("listener");
-        let a = std::net::TcpStream::connect(listener.local_addr().expect("address")).expect("pipe");
-        (a, listener.accept().expect("pipe").0)
-    };
-    let (out_tx, out) = channel::channel();
-    let (gone_tx, gone) = channel::channel();
+        let input = std::net::TcpStream::connect(listener.local_addr().expect("address")).expect("pipe");
+        let from = BufReader::new(listener.accept().expect("pipe").0);
+        let (sink, output) = channel::channel();
+        let folder = folder.to_owned();
+        std::thread::spawn(move || crate::shim::run(&folder, None, &about(), from, Sink(sink)));
+        let mut assistant = Assistant { input, output };
+        let hello = assistant.ask(INIT);
+        assert_eq!(hello["result"]["serverInfo"]["name"], "aurora-viewer");
+        assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
+        assistant.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        assistant
+    }
+
+    fn send(&mut self, line: &str) {
+        write_line(&mut self.input, line).expect("sent");
+    }
+
+    fn next(&self) -> Value {
+        serde_json::from_str(&self.output.recv_timeout(SOON).expect("a line")).expect("json")
+    }
+
+    fn ask(&mut self, line: &str) -> Value {
+        self.send(line);
+        self.next()
+    }
+
+    fn call(&mut self, id: u64, tool: &str) {
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool } }).to_string());
+    }
+
+    /// The words of a tool's answer, which is a result whatever it says.
+    fn body(&self, id: u64, is_error: bool) -> Value {
+        let reply = self.next();
+        assert_eq!(
+            (&reply["id"], &reply["result"]["isError"]),
+            (&json!(id), &json!(is_error)),
+            "{reply}"
+        );
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().expect("text")).expect("json")
+    }
+
+    fn ping(&mut self) {
+        let reply = self.ask(r#"{"jsonrpc":"2.0","id":"ping","method":"ping"}"#);
+        assert_eq!((&reply["id"], &reply["result"]), (&json!("ping"), &json!({})));
+    }
+}
+
+impl Rig {
+    /// The next call, answered with `body`.
+    fn serve(&mut self, body: Value, images: Vec<protocol::Image>) {
+        let Event::Call { request, .. } = self.event() else {
+            panic!("not a call")
+        };
+        self.server.answer(request, body, images, false);
+    }
+}
+
+#[test]
+fn a_relay_without_a_viewer_lists_the_tools_and_says_what_is_missing() {
     let empty = Temp::new();
-    let nobody = empty.0.clone();
-    let mut input = BufReader::new(input);
-    let next = |out: &channel::Receiver<String>| -> Value { serde_json::from_str(&out.recv_timeout(SOON).expect("a line")).expect("json") };
-    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"Shim"}}}"#;
+    let mut assistant = Assistant::start(&empty.0);
+    let tools = assistant.ask(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    assert_eq!(tools["result"]["tools"][0]["name"], "echo");
+    assistant.call(3, "echo");
+    let body = assistant.body(3, true);
+    assert_eq!(body["refused"], "viewer_not_reachable");
+    for what in ["is running", "Let my AI assistant connect", "in the world"] {
+        assert!(body["message"].as_str().is_some_and(|text| text.contains(what)), "{body}");
+    }
+    assistant.call(4, "viewer_status");
+    let body = assistant.body(4, false);
+    assert_eq!((&body["viewer_reachable"], &body["active"]), (&json!(false), &json!(false)));
+    assistant.ping();
+    // and the relay leaves nothing on the disk
+    assert_eq!(std::fs::read_dir(&empty.0).expect("folder").count(), 0);
+}
 
-    // no viewer: the requests are answered, the notifications are not
-    let mut alone = io::Cursor::new(format!(
-        "{init}\n{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}\n{CALL}\n"
-    ));
-    crate::shim::run(&nobody, None, &mut alone, Sink(out_tx.clone()), || {});
-    let first = next(&out);
-    assert_eq!((&first["id"], first["error"]["code"].is_i64()), (&json!(1), true));
-    assert_eq!(next(&out)["id"], "c");
-    assert!(out.try_recv().is_err());
-
+#[test]
+fn a_relay_connects_at_the_first_call_and_says_who_calls() {
     let mut rig = rig(Times::default());
-    let folder = rig.temp.0.clone();
-    std::thread::spawn(move || {
-        crate::shim::run(&folder, None, &mut input, Sink(out_tx), move || {
-            let _ = gone_tx.send(());
-        });
-    });
-    write_line(&mut assistant, init).expect("sent");
-    assert_eq!(next(&out)["result"]["serverInfo"]["name"], "aurora-viewer");
-    assert!(matches!(rig.event(), Event::Opened { client } if client == "Shim"));
-    write_line(&mut assistant, CALL).expect("sent");
-    let Event::Call { request, .. } = rig.event() else {
-        panic!("not a call")
-    };
-    rig.server.answer(request, json!({"é":"日本"}), Vec::new(), false);
-    assert_eq!(next(&out)["result"]["content"][0]["text"], r#"{"é":"日本"}"#);
+    let mut assistant = Assistant::start(&rig.folder);
+    assistant.ask(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    assistant.call(3, "viewer_status");
+    let body = assistant.body(3, false);
+    assert_eq!((&body["viewer_reachable"], &body["active"]), (&json!(true), &json!(false)));
+    assert!(rig.server.try_event().is_none(), "idle, it is not even connected");
+
+    assistant.call(4, "echo");
+    assert!(matches!(rig.event(), Event::Opened { client, .. } if client == "Relayed"));
+    rig.serve(json!({"é":"日本"}), Vec::new());
+    assert_eq!(assistant.body(4, false), json!({"é":"日本"}));
+    // connected, the viewer knows better how things stand
+    assistant.call(5, "viewer_status");
+    rig.serve(json!({ "active": true }), Vec::new());
+    assert_eq!(assistant.body(5, false), json!({ "active": true }));
     // the largest answer there is: five pictures of 600 KiB
-    write_line(&mut assistant, CALL).expect("sent");
-    let Event::Call { request, .. } = rig.event() else {
-        panic!("not a call")
-    };
+    assistant.call(6, "echo");
     let images = (0..5u8)
         .map(|n| protocol::Image {
             mime: "image/jpeg",
             data: vec![n; 600 * 1024],
         })
         .collect();
-    rig.server.answer(request, json!({}), images, false);
-    let content = next(&out)["result"]["content"].clone();
+    rig.serve(json!({}), images);
+    let content = assistant.next()["result"]["content"].clone();
     assert_eq!(content.as_array().map(Vec::len), Some(6));
     assert_eq!(content[5]["data"].as_str().map(str::len), Some(600 * 1024 * 4 / 3));
     assert!(content[5]["data"].as_str().is_some_and(|data| data.starts_with("BAQE")));
-    // the user disconnects it: the shim is told and can end
-    rig.server.disconnect();
-    gone.recv_timeout(SOON).expect("the shim knows");
+    // it goes with its assistant
+    drop(assistant);
+    assert!(matches!(rig.event(), Event::Closed { .. }));
+}
+
+#[test]
+fn a_relay_outlives_the_viewer_and_finds_the_next_one() {
+    let folder = Temp::new();
+    let mut assistant = Assistant::start(&folder.0);
+    assistant.call(1, "echo");
+    assert_eq!(assistant.body(1, true)["refused"], "viewer_not_reachable");
+    let mut id = 1;
+    for _ in 0..2 {
+        // started after the assistant, then started again
+        let mut rig = rig_in(&folder, Times::default());
+        std::thread::sleep(Duration::from_millis(1100));
+        id += 1;
+        assistant.call(id, "echo");
+        assert!(matches!(rig.event(), Event::Opened { client, .. } if client == "Relayed"));
+        rig.serve(json!({ "n": id }), Vec::new());
+        assert_eq!(assistant.body(id, false), json!({ "n": id }));
+        // it closes on a call: that one gets its answer
+        id += 1;
+        assistant.call(id, "echo");
+        assert!(matches!(rig.event(), Event::Call { .. }));
+        drop(rig);
+        assert_eq!(assistant.body(id, true)["refused"], "viewer_closed");
+        id += 1;
+        assistant.call(id, "echo");
+        assert_eq!(assistant.body(id, true)["refused"], "viewer_not_reachable");
+    }
+    assistant.ping();
+}
+
+#[test]
+fn a_relay_answers_pings_while_it_looks_for_the_viewer() {
+    let folder = Temp::new();
+    // one that takes the connection and says nothing: the longest wait
+    let mute = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("listener");
+    let entry = Entry {
+        port: mute.local_addr().expect("address").port(),
+        pid: 1,
+        account: String::new(),
+        secret: Secret::new().expect("secret"),
+    };
+    let _file = Published::new(&folder.0, &entry).expect("file");
+    let mut assistant = Assistant::start(&folder.0);
+    assistant.call(7, "echo");
+    let (held, _) = mute.accept().expect("it looks");
+    assistant.ping();
+    // a call given up meanwhile is never answered, the next one is
+    assistant.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#);
+    assistant.call(8, "echo");
+    assistant.ping();
+    drop(held);
+    assert_eq!(assistant.body(8, true)["refused"], "viewer_not_reachable");
 }
 
 #[test]
@@ -334,7 +475,7 @@ fn the_demo_assistant_waits_for_the_user_then_asks() {
     let mut rig = rig(Times::default());
     let mut step = 0;
     let seen = demo_client::spawn(
-        rig.temp.0.clone(),
+        rig.folder.clone(),
         "Demo",
         Box::new(move |last| {
             step += 1;
@@ -365,6 +506,6 @@ fn the_demo_assistant_waits_for_the_user_then_asks() {
     assert!(matches!(next(), Seen::Answer { tool: "echo", .. }));
     assert!(matches!(next(), Seen::Answer { tool: "echo", .. }));
     assert!(matches!(next(), Seen::Answer { tool: "job_status", body, .. } if body == json!({"n": 3})));
-    rig.server.disconnect();
+    drop(rig);
     assert_eq!(next(), Seen::Closed);
 }

@@ -1,6 +1,7 @@
 //! `aurora-viewer --mcp-stdio`: what an AI assistant starts to reach a
-//! viewer that runs already. It reads and writes the pipes it was given and
-//! nothing else: no window, no log, no settings.
+//! viewer, now or later. It reads and writes the pipes it was given and
+//! nothing else: no window, no log, no settings. It lists the tools without a
+//! viewer: it is the same program, with the same list.
 
 use std::io::{IsTerminal, stdin, stdout};
 
@@ -16,6 +17,6 @@ pub fn relay(account: Option<&str>) -> anyhow::Result<()> {
     // the user's own viewer, and without it never a demo
     let demo = std::env::var_os("AURORA_DEMO").is_some();
     let folder = super::folder(demo).ok_or_else(|| anyhow::anyhow!("no data folder"))?;
-    aurora_mcp_link::shim::run(&folder, account, stdin().lock(), stdout(), || std::process::exit(0));
+    aurora_mcp_link::shim::run(&folder, account, &super::about_alone(), stdin().lock(), stdout());
     Ok(())
 }

@@ -67,11 +67,22 @@ fn add(world: &mut World, n: u128, change: impl FnOnce(&mut InvItem)) -> Uuid {
 fn connected(world: &mut World) -> (Core, Providers) {
     let mut core = Core::new(Limits::default(), Default::default(), now());
     let mut providers = Providers::new(all_providers(), &mut core);
-    assert!(core.connect("Test", now()).is_ok());
+    core.opened(1, "Test");
     let waiting = ask(&mut core, &mut providers, world, "inventory_search", json!({}));
     assert_eq!(waiting, Reply::AwaitingConnection, "nothing is read before the user accepts");
-    core.accept(now());
+    let request = core.session().expect("the call asked for the connection").id();
+    assert!(core.accept(request, now()));
     (core, providers)
+}
+
+/// A client that asked for the connection, as number 1, and that the user
+/// accepted.
+pub(super) fn connect(core: &mut Core, viewer: &mut Viewer<'_>, now: Now) {
+    core.opened(1, "Test");
+    let waiting = core.call(viewer, 1, 1, "inventory_search", json!({}), now);
+    assert_eq!(waiting, Some(Reply::AwaitingConnection), "nothing is read before the user accepts");
+    let request = core.session().expect("the call asked for the connection").id();
+    assert!(core.accept(request, now));
 }
 
 fn ask(core: &mut Core, providers: &mut Providers, world: &mut World, tool: &str, args: Value) -> Reply {
@@ -87,7 +98,7 @@ fn ask(core: &mut Core, providers: &mut Providers, world: &mut World, tool: &str
         sends: &mut Vec::new(),
         log: None,
     };
-    core.call(&mut viewer, 1, tool, args, now()).expect("no tool waits for the land")
+    core.call(&mut viewer, 1, 1, tool, args, now()).expect("no tool waits for the land")
 }
 
 fn detail(world: &mut World, id: Uuid) -> Value {
@@ -113,6 +124,15 @@ fn every_tool_of_every_provider_registers() {
     let providers = Providers::new(providers, &mut core);
     assert_eq!(providers.by_tool.len(), count);
     assert_eq!(core.tools().as_array().map_or(0, Vec::len), before + count);
+}
+
+/// The relay answers `tools/list` in the place of the viewer.
+#[test]
+fn the_relay_lists_what_the_viewer_lists() {
+    let mut core = Core::new(Limits::default(), Default::default(), now());
+    Providers::new(all_providers(), &mut core);
+    let (relay, viewer) = (about_alone(), about(&core));
+    assert_eq!((relay.tools, relay.version), (viewer.tools, viewer.version));
 }
 
 #[test]

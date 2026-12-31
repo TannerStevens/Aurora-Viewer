@@ -17,6 +17,10 @@ pub enum End {
     Refused,
     /// The link was turned off, or the viewer logs out or quits.
     Off,
+    /// The user left the request to connect without an answer.
+    Expired,
+    /// The user picked another assistant.
+    Replaced,
 }
 
 /// How the user, or the time, answered a request.
@@ -34,6 +38,10 @@ pub enum Event {
         client: String,
     },
     Accepted,
+    /// Another assistant asked while one had the session, for the first time.
+    Waits {
+        client: String,
+    },
     /// A choice of the user for this session ("world_read"…).
     Choice {
         name: &'static str,
