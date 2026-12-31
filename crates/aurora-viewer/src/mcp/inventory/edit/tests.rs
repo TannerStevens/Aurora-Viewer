@@ -410,7 +410,7 @@ fn a_folder_takes_along_what_it_holds_and_never_goes_into_itself() {
     assert_eq!(t.prompt().diff[0].holds, Some(holds), "at any depth");
     t.answer(job, false);
     assert_eq!(t.refused("inventory_move", folders([BOXES], INNER)), Refusal::NothingToChange);
-    // one folder, yet no small change
+    // one folder, yet no small change: it counts with all it holds
     t.core.choose(Choice::SmallChanges, true, t.now());
     let job = t.asked("inventory_move", folders([BOXES], HATS));
     assert_eq!(*t.state(job), State::Asking);
@@ -451,10 +451,8 @@ fn a_new_name_is_kept_as_it_was_approved_or_refused() {
     let twice = json!({ "in": ROOT.to_string(), "name": "hats" });
     assert!(matches!(t.refused("inventory_create_folder", twice), Refusal::Tool(_)));
     // the whole of the longest one is in the request, as the assistant's
-    t.core.choose(Choice::SmallChanges, true, t.now());
     let name = "b".repeat(QUOTE);
     let job = t.asked("inventory_create_folder", json!({ "in": HATS.to_string(), "name": name }));
-    assert_eq!(*t.state(job), State::Asking, "a new folder always asks");
     let quoted = Shown::FromAssistant {
         quoted: name.clone(),
         characters: QUOTE,
@@ -683,6 +681,87 @@ fn small_moves_run_up_to_the_cap_and_one_undo_takes_all_back() {
     t.wait(20);
     assert!((0..40).all(|n| t.at(0x3000 + n) == ROOT));
     assert_eq!(t.core.can_undo(), None);
+}
+
+/// A folder, a plan and a move into a new folder that nobody was asked about:
+/// each folder and each thing costs one, and one undo takes all of it back.
+#[test]
+fn folders_and_plans_run_unasked_and_go_back_as_approved_ones_do() {
+    let mut t = Test::new();
+    for n in 0..20 {
+        item(&mut t.world, 0x3000 + n, ROOT);
+    }
+    let before = t.arrangement();
+    let (root, hats) = (ROOT.to_string(), HATS.to_string());
+    t.core.choose(Choice::SmallChanges, true, t.now());
+
+    let job = t.asked("inventory_create_folder", json!({ "in": root, "name": "Tidy" }));
+    t.wait(3);
+    let tidy: Uuid = t.result(job)["folder"]["folder"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .expect("the folder made");
+    assert_eq!(t.core.small_changes_left(), 24);
+    let change = t.last_change();
+    assert_eq!(
+        (&change["started_by"], &change["did"]),
+        (&json!("unasked"), &json!({ "folder_made": 1 }))
+    );
+    assert_eq!(change["things"][0]["folder"], told_folder(tidy, "Tidy"), "its name is in the log");
+
+    // two folders and three things
+    let plan = plan_of(
+        [("w", "Work", &tidy.to_string()), ("d", "Done", "w")],
+        vec![go_items([0x3000, 0x3001], "d"), go_items([0x3002], &hats)],
+    );
+    let job = t.asked("inventory_organize", plan);
+    t.wait(5);
+    let made = Test::made(&t.result(job));
+    assert_eq!((t.at(0x3000), t.at(0x3002)), (made[1], HATS));
+    assert_eq!(t.core.small_changes_left(), 19);
+    let did = json!({ "folder_made": 2, "moved": 3 });
+    assert_eq!((&t.last_change()["started_by"], &t.last_change()["did"]), (&json!("unasked"), &did));
+
+    // a new folder and four things
+    let job = t.asked("inventory_move", into_new((3..7).map(|n| 0x3000 + n), tidy, "Old"));
+    t.wait(5);
+    assert_eq!(t.result(job)["done"], json!(5));
+    assert_eq!(t.core.small_changes_left(), 14);
+
+    // fifteen are one too many, folder included; and nothing of it is done
+    let sent = t.sent.len();
+    let plan = plan_of([("m", "More", &root)], vec![go_items((6..20).map(|n| 0x3000 + n), "m")]);
+    let job = t.asked("inventory_organize", plan);
+    assert_eq!(*t.state(job), State::Asking);
+    assert_eq!((t.prompt().count, t.prompt().cost), (14, 15));
+    t.answer(job, false);
+    assert_eq!((t.sent.len(), t.core.small_changes_left()), (sent, 14));
+
+    assert_eq!(t.core.can_undo(), Some(11), "all of them");
+    t.undo();
+    t.wait(20);
+    let after = t.arrangement();
+    assert!(before.iter().all(|(id, at)| after[id] == *at));
+    let made: Vec<_> = after.iter().filter(|(id, _)| !before.contains_key(id)).collect();
+    assert_eq!(made.len(), 4);
+    assert!(made.iter().all(|(_, at)| **at == Some(TRASH)), "{made:?}");
+    assert_eq!(t.core.can_undo(), None);
+}
+
+/// The assistant's own undo is asked, and does the same.
+#[test]
+fn an_unasked_folder_goes_back_by_undo_last_batch_too() {
+    let mut t = Test::new();
+    t.core.choose(Choice::SmallChanges, true, t.now());
+    let job = t.asked("inventory_create_folder", json!({ "in": HATS.to_string(), "name": "Tidy" }));
+    t.wait(3);
+    assert!(matches!(t.state(job), State::Done(_)));
+    let made = t.world.inventory.folders[&HATS].children[0];
+    let undo = t.asked("undo_last_batch", json!({}));
+    assert_eq!(*t.state(undo), State::Asking);
+    t.answer(undo, true);
+    t.wait(3);
+    assert_eq!(parent(&t.world.inventory, made), Some(TRASH));
 }
 
 #[test]
@@ -1104,12 +1183,8 @@ fn a_plan_follows_the_rules_of_a_move() {
     // nothing that may move: refused, the folder is not made either
     let nothing = plan_of([("m", "More", &root)], vec![go_items([0x201], "m")]);
     assert_eq!(t.refused("inventory_organize", nothing), Refusal::NothingToChange);
-    // always asked when it makes a folder, small or not
+    // a small one runs, as any small move
     t.core.choose(Choice::SmallChanges, true, t.now());
-    let job = t.asked("inventory_organize", plan_of([("m", "More", &root)], vec![go_items([101], "m")]));
-    assert_eq!(*t.state(job), State::Asking);
-    t.answer(job, false);
-    // and as any small move when it makes none
     let small = plan_of([], vec![go_items([101], &hats), go_items([102], &BOXES.to_string())]);
     let job = t.asked("inventory_organize", small);
     t.wait(3);

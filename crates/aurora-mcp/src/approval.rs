@@ -99,7 +99,8 @@ pub struct Proposal {
     pub things: Option<Arc<[Uuid]>>,
     /// The request can be shown in place too; None: as text only.
     pub in_place: Option<InPlace>,
-    /// The tool wants the user asked whatever the session was granted.
+    /// The tool wants the user asked about this call, whatever the session was
+    /// granted ([`crate::ToolSpec::unasked`] is for all its calls).
     pub ask: bool,
     /// What goes along with the things it changes, such as all that a folder
     /// holds: counted with them against [`crate::budget::SOFT_CAP`].
@@ -153,8 +154,13 @@ pub struct Prompt {
     /// click away.
     pub ids: Option<Arc<[Uuid]>>,
     pub in_place: Option<InPlace>,
-    /// Some of it, the search apart, is the assistant's words.
-    pub words: bool,
+    /// The assistant's words in it, the search apart, each once and as quoted:
+    /// the names it gives to what it makes.
+    pub words: Vec<String>,
+    /// What it takes of [`crate::budget::SOFT_CAP`] when it runs without a
+    /// request: one for each thing that changes, each folder it makes and each
+    /// thing that goes along.
+    pub cost: u32,
 }
 
 impl Prompt {
@@ -171,25 +177,31 @@ impl Prompt {
         let mut diff = proposal.diff.unwrap_or_default();
         let mut makes = proposal.makes;
         let mut lines = proposal.lines;
-        let mut words = false;
+        let mut words = Vec::new();
         let mut check = |value: &mut Shown| {
             guard(value, arguments);
-            words |= matches!(value, Shown::FromAssistant { .. });
+            if let Shown::FromAssistant { quoted, .. } = value
+                && !words.contains(quoted)
+            {
+                words.push(quoted.clone());
+            }
         };
-        diff.iter_mut().for_each(|delta| delta.each_text(&mut check));
+        // (the folders in their own order, before what goes into them)
         makes.iter_mut().for_each(|place| place.each_text(&mut check));
+        diff.iter_mut().for_each(|delta| delta.each_text(&mut check));
         lines.iter_mut().for_each(|line| check(&mut line.value));
-        let named = diff.iter().filter(|delta| !delta.along).count();
+        let changed = if told {
+            diff.iter().filter(|delta| !delta.along).count()
+        } else {
+            ids.as_ref().map_or(proposal.count, |ids| ids.len())
+        };
+        let cost = u32::try_from(changed.saturating_add(makes.len())).unwrap_or(u32::MAX);
         Prompt {
             tool,
             kind,
             irreversible,
             action: proposal.action,
-            count: if told {
-                if named == 0 { makes.len() } else { named }
-            } else {
-                ids.as_ref().map_or(proposal.count, |ids| ids.len())
-            },
+            count: if told && changed == 0 { makes.len() } else { changed },
             given: selected.map(|(ids, _)| ids.len()),
             places: by_place(&diff, &makes),
             lines,
@@ -198,13 +210,8 @@ impl Prompt {
             diff,
             in_place: proposal.in_place,
             words,
+            cost: cost.max(proposal.grid_actions).saturating_add(proposal.carried),
         }
-    }
-
-    /// Whether it holds words of the assistant that the change would write:
-    /// the user reads them, whatever the session was granted.
-    pub(crate) fn has_words(&self) -> bool {
-        self.words
     }
 }
 
@@ -319,7 +326,6 @@ mod tests {
                 other => assert!(!format!("{other:?}").to_lowercase().contains("press allow"), "{other:?}"),
             }
         }
-        assert!(prompt.has_words());
         assert!(matches!(prompt.lines[1].value, Shown::FromAssistant { .. }));
         assert!(matches!(prompt.lines[2].value, Shown::FromAssistant { .. }));
         assert_eq!(prompt.lines[3].value, Shown::Name("Hats".into()), "the user's own stay");
@@ -386,10 +392,10 @@ mod tests {
             let told = format!("{:?} {:?}", prompt.diff, prompt.places);
             assert!(told.contains("FromAssistant") && !told.contains("Name("), "{told}");
             assert!(!told.contains("already agreed"), "cut: {told}");
-            assert!(prompt.has_words(), "so it is always asked");
+            assert_eq!(prompt.words, [&WORDS[..QUOTE]], "once, for the activity");
             // the same name, when the call does not hold it
             let prompt = Prompt::new("t", Kind::Batch, false, proposal, None, &json!({}));
-            assert!(!prompt.has_words());
+            assert!(prompt.words.is_empty());
         }
     }
 
@@ -413,13 +419,21 @@ mod tests {
         let arguments = json!({ "new_folders": [{ "name": WORDS }, { "name": "2023" }] });
         let prompt = Prompt::new("t", Kind::Batch, false, proposal.clone(), None, &arguments);
         assert_eq!((prompt.count, prompt.places.len()), (1, 3));
+        assert_eq!(prompt.cost, 3, "the thing and both folders");
+        assert_eq!(prompt.words, [&WORDS[..QUOTE], "2023"], "the outer one first");
         assert!(prompt.places[1].arrives.is_empty() && prompt.places[2].arrives == [0]);
         // the name of the folder around another one is marked too
         let told = format!("{:?} {:?}", prompt.diff, prompt.places);
         assert!(!told.contains("Name(") && !told.contains("already agreed"), "{told}");
         // folders alone are what the change is about
         proposal.diff = Some(Vec::new());
-        assert_eq!(Prompt::new("t", Kind::Batch, false, proposal, None, &arguments).count, 2);
+        let alone = Prompt::new("t", Kind::Batch, false, proposal.clone(), None, &arguments);
+        assert_eq!((alone.count, alone.cost), (2, 2));
+        // what goes along, and what is sent beyond the things named
+        (proposal.carried, proposal.grid_actions) = (7, 4);
+        assert_eq!(Prompt::new("t", Kind::Batch, false, proposal.clone(), None, &arguments).cost, 11);
+        proposal.carried = u32::MAX;
+        assert_eq!(Prompt::new("t", Kind::Batch, false, proposal, None, &arguments).cost, u32::MAX);
     }
 
     #[test]

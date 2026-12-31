@@ -18556,7 +18556,7 @@ agent-link-disclosure-log-read = Tout ce qu’il demande, tout ce qui lui est en
 agent-link-disclosure-scripted = Un compte surtout piloté par un programme doit être déclaré à Second Life comme agent scripté. Ce lien est fait pour un assistant que vous dirigez vous-même.
 agent-link-turn-on = Activer
 agent-link-small-changes = Petites modifications de l’inventaire sans demander
-agent-link-small-changes-scope = Il peut déplacer vos affaires sans demande, jusqu’à { $cap } depuis votre dernière approbation, et seulement quand vous êtes à l’ordinateur. Au-delà, pour un nouveau dossier ou un changement de tenue, il demande toujours.
+agent-link-small-changes-rule = Il peut modifier votre inventaire sans demande : jusqu’à { $cap } choses depuis votre dernière approbation, et seulement quand vous êtes à l’ordinateur. Chaque chose déplacée ou créée compte pour une. Au-delà, il demande toujours, comme pour un changement de tenue.
 agent-link-small-changes-left = { $count ->
     [one] Encore { $count } élément avant qu’il demande
    *[other] Encore { $count } éléments avant qu’il demande
@@ -18591,6 +18591,7 @@ agent-link-undo-scope = { $count ->
    *[other] Remet jusqu’à { $count } éléments comme avant : ceux que vous n’avez pas changés depuis.
     }
 agent-link-log-unasked = Modifié sans demander : { $tool }, { $count }
+agent-link-log-unasked-names = Modifié sans demander : { $tool }, { $count }. Noms qu’il a choisis : { $names }
 agent-link-log-put-back-except = Une modification a été annulée, sauf { $count } laissés tels quels
 agent-link-disclosure-can-change = Il peut aussi déplacer les objets et les dossiers de votre inventaire, créer des dossiers, et mettre ou enlever vos vêtements et vos accessoires, ce que les autres voient. Vous approuvez chaque modification dans le viewer, sauf si vous laissez passer les petites de l’inventaire pour une connexion : un changement de tenue demande toujours. Vous pouvez annuler ce qu’il a fait.
 agent-link-line-left-worn = Laissés, déjà portés :

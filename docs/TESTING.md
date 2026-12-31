@@ -3571,9 +3571,20 @@ objects”", then shows the
 folders they leave (red minus) and the new one with all of them (green plus).
 Approve it, look at the inventory window (the folder "Tidied
 objects"), then press "Undo its changes": all goes back and the folder is in
-the Trash. `small`: it asks for a folder, then moves 4 things at a time into
-it. With "Small inventory changes without asking" turned on, the moves run
-until 25 things have changed, then it asks again.
+the Trash.
+
+`small`: click Allow, then turn "Small inventory changes without asking" on
+within 30 seconds (left off, each change asks). Without any request, the
+assistant makes a folder "Small changes" (24 left), makes two folders in it
+with two things each, in one plan (18 left), then moves 4 things at a time
+into the first one (14, 10, 6, 2). The line under the switch counts down, and
+the activity says "Changed without asking" with what each change took and the
+names it chose. The next 4 things are more than what is left: it asks, and
+approving starts the count again. "Undo its changes" before that puts
+everything back at once, the three folders in the Trash. `small-auto` turns the
+switch on by itself, and approves what is asked (at frame 900, then every 600
+frames): with `AURORA_FPS_LIMIT=60`, the names show near frame 630, 6 things
+are left near frame 1250, and the first request is there at frame 1950.
 
 `wear`: the avatar wears the demo outfit and a two-prim backpack on the spine.
 The assistant reads the attachment points and the outfit, then asks to put the
@@ -3640,9 +3651,9 @@ the start. `switch-auto` accepts the first one and picks the second at frame
 To see a switch wait for the work to end, let a real assistant (above) call
 while the move of `bulk` runs, and pick it.
 
-`move-auto` and `small-auto` click in the user's place, for captures: the connection accepted
-after frame 420, the first request approved at frame 900 and, for
-`move-auto`, Undo at frame 1400. A run without anybody at the computer also
+`move-auto` clicks in the user's place, for captures: the connection accepted
+after frame 420, the first request approved at frame 900, and Undo at frame
+1400. A run without anybody at the computer also
 needs `AURORA_DEMO_AGENT_PRESENT=1`: a change waits when nobody used the
 computer for 10 minutes. That variable does nothing outside the demo. Changes
 are refused on Linux and macOS without it.

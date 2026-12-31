@@ -18541,7 +18541,7 @@ agent-link-disclosure-log-read = Everything it asks, everything sent to it and w
 agent-link-disclosure-scripted = An account run mainly by a program must be registered with Second Life as a scripted agent. This link is for an assistant that you direct yourself.
 agent-link-turn-on = Turn on
 agent-link-small-changes = Small inventory changes without asking
-agent-link-small-changes-scope = It can move your things without a request, up to { $cap } since you last approved a change, and only while you are at the computer. More than that, a new folder, or a change of outfit always asks.
+agent-link-small-changes-rule = It can change your inventory without a request: up to { $cap } things since you last approved a change, and only while you are at the computer. Each thing it moves or makes counts as one. More than that always asks, and so does a change of outfit.
 agent-link-small-changes-left = { $count ->
     [one] { $count } more thing can change before it asks
    *[other] { $count } more things can change before it asks
@@ -18576,6 +18576,7 @@ agent-link-undo-scope = { $count ->
    *[other] Puts back up to { $count } things: those you have not changed since.
     }
 agent-link-log-unasked = Changed without asking: { $tool }, { $count }
+agent-link-log-unasked-names = Changed without asking: { $tool }, { $count }. Names it chose: { $names }
 agent-link-log-put-back-except = A change was put back, except { $count } left as they are
 agent-link-disclosure-can-change = It can also move your inventory items and folders, make folders, and put on or take off your clothes and attachments, which others see. You approve each change in the viewer, unless you let small inventory ones run for a connection: a change of outfit always asks. You can undo what it did.
 agent-link-line-left-worn = Left out, worn already:

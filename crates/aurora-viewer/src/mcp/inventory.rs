@@ -100,6 +100,7 @@ left out unless asked for. `incomplete` means some folders are not loaded yet.",
         requires: &[],
         accepts: &[],
         each: None,
+        unasked: false,
     },
     ToolSpec {
         name: "inventory_items",
@@ -111,6 +112,7 @@ rights of the user, owner, asset. Use `offset` to read further.",
         requires: &[],
         accepts: &[EntityKind::Item],
         each: None,
+        unasked: false,
     },
     ToolSpec {
         name: "inventory_folder",
@@ -122,6 +124,7 @@ user's inventory.",
         requires: &[],
         accepts: &[],
         each: None,
+        unasked: false,
     },
 ];
 

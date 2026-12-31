@@ -49,6 +49,7 @@ impl Builtin {
             requires: &[],
             accepts: &[],
             each: None,
+            unasked: false,
         };
         match self {
             Builtin::Status => read(

@@ -155,7 +155,8 @@ fn line(record: &Record) -> Value {
         Event::Sent { tool, body, .. } => json!({ "event": "sent", "tool": tool, "body": tree(body) }),
         Event::Refused { tool, why } => json!({ "event": "refused", "tool": tool, "why": why.code() }),
         Event::Asked { job, tool, count } => json!({ "event": "asked", "job": job.to_string(), "tool": tool, "count": count }),
-        Event::Unasked { job, tool, count } => json!({ "event": "unasked", "job": job.to_string(), "tool": tool, "count": count }),
+        // (the names are in the arguments of the call, above)
+        Event::Unasked { job, tool, cost, .. } => json!({ "event": "unasked", "job": job.to_string(), "tool": tool, "count": cost }),
         Event::Answered { job, answer } => {
             let answer = match answer {
                 Answer::Approved => "approved",

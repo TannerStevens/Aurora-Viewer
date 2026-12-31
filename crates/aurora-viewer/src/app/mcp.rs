@@ -87,7 +87,8 @@ enum Demo {
     /// It moves things, reads in the log what it did, and puts them back from
     /// what the log says.
     Logs { auto: bool },
-    /// Many small moves, for the switch that lets them run without asking.
+    /// A folder, a small plan, then many small moves, for the switch that lets
+    /// them run without asking.
     Small { auto: bool },
     /// It puts six product folders away in a new subtree, in one request.
     Organizes { auto: bool },
@@ -501,8 +502,8 @@ impl App {
     /// The user's clicks, in the runs nobody looks at: the first request is
     /// approved after a while on screen; then, for `move-auto` and
     /// `organize-auto`, Undo. For `wear-auto`, both requests are approved, then
-    /// the last one is undone; for `look-auto`, `log-auto` and `bulk-auto`, all
-    /// are approved. For `switch-auto`, the second assistant is picked once.
+    /// the last one is undone; for `look-auto`, `log-auto`, `small-auto` and
+    /// `bulk-auto`, all are approved. For `switch-auto`, the second assistant is picked once.
     fn demo_agent_link_clicks(&mut self, mode: Demo) {
         if let Demo::Switches { auto: true } = mode {
             let first = self.mcp.session().is_some_and(|session| session.number() == 1);
@@ -515,6 +516,7 @@ impl App {
         if let Demo::Wears { auto: true }
         | Demo::Looks { auto: true }
         | Demo::Logs { auto: true }
+        | Demo::Small { auto: true }
         | Demo::Organizes { auto: true }
         | Demo::Gathers { auto: true } = mode
         {
@@ -530,14 +532,12 @@ impl App {
             }
             return;
         }
-        let (Demo::Moves { auto: true } | Demo::Small { auto: true }) = mode else {
-            return;
-        };
+        let Demo::Moves { auto: true } = mode else { return };
         let asked = self.mcp.prompt().map(|(job, _)| job);
         if let Some(job) = asked.filter(|_| self.frame_count == 900) {
             self.agent_link_action(Action::Answer(job, true));
         }
-        if matches!(mode, Demo::Moves { .. }) && self.frame_count == 1400 {
+        if self.frame_count == 1400 {
             self.agent_link_action(Action::Undo);
         }
     }
@@ -704,36 +704,55 @@ fn script(mode: Demo) -> Script {
             }
             (step <= 200).then(|| ("inventory_folder", json!({ "limit": 1 })))
         }),
-        Demo::Small { .. } => Box::new(move |last| {
-            step += 1;
-            let result = &last["result"];
-            Some(match step {
-                1 => ("inventory_folder", json!({})),
-                2 => (
-                    "inventory_create_folder",
-                    json!({ "in": id(&result["id"], "folder"), "name": "Small moves" }),
-                ),
-                3 => {
-                    folder = id(&result["result"]["folder"], "folder");
-                    ("inventory_search", json!({ "limit": 60, "sort": "newest" }))
+        Demo::Small { .. } => {
+            // half a minute for the user to turn the switch on
+            let mut looks = 15;
+            Box::new(move |last| {
+                step += 1;
+                let result = &last["result"];
+                if step == 3 && last["allowed"]["small_changes_without_asking"] == false && looks > 0 {
+                    // on the client's own thread
+                    std::thread::sleep(Duration::from_secs(2));
+                    (looks, step) = (looks - 1, 2);
                 }
-                _ => {
-                    if step == 4 {
-                        ids = result["rows"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|row| id(&row["id"], "item"))
-                            .collect();
+                Some(match step {
+                    1 => ("inventory_folder", json!({})),
+                    2 => {
+                        if folder.is_null() {
+                            folder = id(&result["id"], "folder");
+                        }
+                        ("viewer_status", json!({}))
                     }
-                    let some: Vec<Value> = ids.drain(..ids.len().min(4)).collect();
-                    if some.is_empty() {
-                        return None;
+                    3 => ("inventory_create_folder", json!({ "in": folder, "name": "Small changes" })),
+                    4 => {
+                        folder = id(&result["result"]["folder"], "folder");
+                        ("inventory_search", json!({ "limit": 60, "sort": "newest" }))
                     }
-                    ("inventory_move", json!({ "kind": "item", "ids": some, "to": folder }))
-                }
+                    5 => {
+                        let rows = result["rows"].as_array().into_iter().flatten();
+                        ids = rows.map(|row| id(&row["id"], "item")).collect();
+                        if folder.is_null() || ids.len() < 4 {
+                            // declined, or nothing to tidy
+                            return None;
+                        }
+                        let new = |name: &str| json!({ "key": name, "name": name, "in": folder });
+                        let mut two = |to: &str| json!({ "kind": "item", "ids": ids.drain(..2).collect::<Vec<_>>(), "to": to });
+                        let plan = json!({
+                            "new_folders": [new("Newest"), new("Older")],
+                            "moves": [two("Newest"), two("Older")],
+                        });
+                        ("inventory_organize", plan)
+                    }
+                    _ => {
+                        let some: Vec<Value> = ids.drain(..ids.len().min(4)).collect();
+                        if some.is_empty() {
+                            return None;
+                        }
+                        ("inventory_move", json!({ "kind": "item", "ids": some, "to": folder }))
+                    }
+                })
             })
-        }),
+        }
         _ => Box::new(move |last| {
             step += 1;
             Some(match step {

@@ -75,6 +75,11 @@ impl Flags {
         self.has(Flag::ChangesLocal) || self.has(Flag::ReachesGrid) || self.has(Flag::VisibleToOthers) || self.has(Flag::ChangesOwnAvatar)
     }
 
+    /// Whether every one of its flags is among `allowed`.
+    pub const fn within(self, allowed: Flags) -> bool {
+        self.0 & !allowed.0 == 0
+    }
+
     /// Whether other residents see the result: what is counted for the day.
     pub const fn seen(self) -> bool {
         self.has(Flag::VisibleToOthers) || self.has(Flag::ChangesOwnAvatar)
@@ -153,7 +158,26 @@ pub struct ToolSpec {
     /// that does not do the same to all of them: the core then reads `ids`,
     /// `set` and `kind` in each entry. None: once, beside the arguments.
     pub each: Option<&'static str>,
+    /// It may run without a request while the user lets small inventory
+    /// changes run (`Choice::SmallChanges`).
+    ///
+    /// One rule for all: a tool that changes the inventory, or what the user
+    /// keeps about it, says `true`, and each thing it changes, makes or takes
+    /// along costs one of [`crate::budget::SOFT_CAP`]
+    /// (`approval::Prompt::cost`). `false` is the way out, for a tool that must
+    /// be asked for every time, such as one whose Undo cannot put everything
+    /// back; `approval::Proposal::ask` is the same for a single call. The user
+    /// is told of no exception but the outfit and the pictures, so another one
+    /// belongs in the hint of the switch. What is not a change of the
+    /// inventory cannot say `true` ([`SpecError::NotASmallChange`]).
+    pub unasked: bool,
 }
+
+/// What the client reads after the description of a tool that may run
+/// without a request.
+const UNASKED: &str = " The user is asked to approve it, unless they let small inventory changes run without asking: then \
+it runs at once, without a request, while it fits in the `small_changes_left` of viewer_status. Each thing it changes or \
+makes takes one, and a folder counts with all it holds.";
 
 /// The arguments the core reads and checks: a tool never declares them.
 pub const CORE_ARGUMENTS: [&str; 4] = ["target", "ids", "set", "kind"];
@@ -181,6 +205,9 @@ pub enum SpecError {
     /// Sends a picture and changes something: the request would say one of
     /// the two.
     ImageAndChange,
+    /// May run without a request, yet it is not only a change of the
+    /// inventory.
+    NotASmallChange,
 }
 
 impl ToolSpec {
@@ -193,6 +220,16 @@ impl ToolSpec {
 
     pub fn needs_area(&self) -> bool {
         self.requires.contains(&Requirement::ValidBuildArea)
+    }
+
+    /// Whether all it does is to change the inventory, or what the user keeps
+    /// about it in a group of tools of its own: nobody else sees it, it can be
+    /// undone and it asks for no land.
+    pub(crate) fn changes_inventory(&self) -> bool {
+        self.flags.writes()
+            && self.flags.within(Flags::of(&[Flag::ReachesGrid, Flag::ChangesLocal]))
+            && (self.scope == Scope::INVENTORY || !self.scope.is_built_in())
+            && self.requires.is_empty()
     }
 
     /// Whether the declaration holds together.
@@ -242,6 +279,9 @@ impl ToolSpec {
         if has(Flag::SendsImage) && self.flags.writes() {
             return Err(SpecError::ImageAndChange);
         }
+        if self.unasked && !self.changes_inventory() {
+            return Err(SpecError::NotASmallChange);
+        }
         Ok(())
     }
 
@@ -286,9 +326,10 @@ impl ToolSpec {
 
     /// The entry of `tools/list`.
     pub fn listing(&self) -> Value {
+        let unasked = if self.unasked { UNASKED } else { "" };
         json!({
             "name": self.name,
-            "description": self.description,
+            "description": format!("{}{unasked}", self.description),
             "inputSchema": self.full_schema(),
             "annotations": {
                 "readOnlyHint": !self.flags.writes(),
@@ -339,6 +380,7 @@ mod tests {
             requires,
             accepts: &[],
             each: None,
+            unasked: false,
         }
     }
 
@@ -384,6 +426,40 @@ mod tests {
         for change in [ChangesLocal, ReachesGrid] {
             assert_eq!(tool(&[SendsImage, change], &[]).check(), Err(SpecError::ImageAndChange));
         }
+    }
+
+    #[test]
+    fn only_a_change_of_the_inventory_may_say_it_runs_unasked() {
+        let small = |scope, flags: &[Flag], requires| ToolSpec {
+            scope,
+            unasked: true,
+            ..tool(flags, requires)
+        };
+        let refused = Err(SpecError::NotASmallChange);
+        for scope in [Scope::INVENTORY, Scope("tags")] {
+            for flag in [Flag::ReachesGrid, Flag::ChangesLocal] {
+                assert_eq!(small(scope, &[flag], &[]).check(), Ok(()), "{scope:?} {flag:?}");
+                assert_eq!(small(scope, &[flag], ALL).check(), refused, "land");
+                for other in Flag::ALL {
+                    if !matches!(other, Flag::ReachesGrid | Flag::ChangesLocal) {
+                        assert!(small(scope, &[flag, other], &[]).check().is_err(), "{other:?}");
+                    }
+                }
+            }
+            assert_eq!(small(scope, &[], &[]).check(), refused, "a question");
+        }
+        for scope in [Scope::LINK, Scope::WORLD, Scope::BUILD] {
+            assert_eq!(small(scope, &[Flag::ReachesGrid], &[]).check(), refused, "{scope:?}");
+        }
+        // and the client is told, by the core rather than by each tool
+        let told = |spec: ToolSpec| {
+            spec.listing()["description"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("small_changes_left")
+        };
+        assert!(told(small(Scope::INVENTORY, &[Flag::ReachesGrid], &[])));
+        assert!(!told(tool(&[Flag::ReachesGrid], &[])));
     }
 
     #[test]
