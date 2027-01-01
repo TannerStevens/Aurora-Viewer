@@ -32,10 +32,14 @@ const TOO_MANY: Refusal = Refusal::BadArguments("One call names, or makes with t
 const TOO_MUCH: Refusal =
     Refusal::BadArguments("One call changes 50000 items at most, and 100000 tags on them in all: ask for the rest in another one.");
 pub(super) const UNKNOWN: Refusal = Refusal::BadArguments("One of `tags` is not a tag of the user's: tags_list gives those there are.");
+const UNKNOWN_REMOVED: Refusal =
+    Refusal::BadArguments("One of the tags to `remove` is not a tag of the user's: tags_list gives those there are.");
+const NEITHER: Refusal = Refusal::BadArguments("Each of `changes` needs tags to `add` or to `remove`.");
+const BOTH: Refusal = Refusal::BadArguments("The same tag may not be in `add` and in `remove` of one entry, nor for one item in two.");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What becomes of a tag on some items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Act {
-    Made,
     Tagged,
     Untagged,
 }
@@ -43,10 +47,22 @@ pub(super) enum Act {
 impl Act {
     pub fn word(self) -> Word {
         match self {
-            Act::Made => Word::TagMade,
             Act::Tagged => Word::Tagged,
             Act::Untagged => Word::Untagged,
         }
+    }
+
+    /// The word of what an undo makes of it.
+    pub fn back(self) -> Word {
+        match self {
+            Act::Tagged => Word::Untagged,
+            Act::Untagged => Word::Tagged,
+        }
+    }
+
+    /// An item that has the tag, or not (`held`), is as this leaves it.
+    pub fn is_done(self, held: bool) -> bool {
+        held == (self == Act::Tagged)
     }
 }
 
@@ -58,9 +74,10 @@ pub(super) struct Item {
     pub subject: Uuid,
 }
 
-/// A tag and items.
+/// A tag, and the items it goes on or comes off.
 #[derive(Debug, Clone)]
 pub(super) struct Given {
+    pub act: Act,
     pub tag: TagPath,
     pub items: Vec<Item>,
 }
@@ -68,13 +85,12 @@ pub(super) struct Given {
 /// What the user is asked to approve.
 #[derive(Debug)]
 pub(super) struct Plan {
-    pub act: Act,
     /// The tags to make, by path: each after the one above it.
     pub makes: Vec<TagPath>,
     /// Those that must be there.
     pub uses: Vec<TagPath>,
-    /// Each tag once, in the order of the call, and what it goes on or comes
-    /// off.
+    /// Each tag once on each side, in the order of the call. None: the call
+    /// only makes tags.
     pub gives: Vec<Given>,
     /// The same for what is as asked already: for the log.
     pub already: Vec<Given>,
@@ -83,7 +99,7 @@ pub(super) struct Plan {
 /// Why one of the things given is not touched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Left {
-    /// It has, or lacks, all the tags asked for it already.
+    /// It has, or lacks, the tags as asked already.
     Already,
     /// A folder, or in the Trash.
     CannotHave,
@@ -120,6 +136,28 @@ pub(super) fn read(list: Option<&Value>) -> Result<Vec<TagPath>, Refusal> {
     list.iter().map(path).collect()
 }
 
+/// The tags that one entry of a call puts on its things, and takes off them.
+fn sides(tool: &str, entry: &Value) -> Result<Vec<(Act, Vec<TagPath>)>, Refusal> {
+    let one = |act| Ok(vec![(act, read(entry.get("tags"))?)]);
+    let side = |name: &str| match entry.get(name) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) if list.is_empty() => Ok(Vec::new()),
+        list => read(list),
+    };
+    match tool {
+        "tags_assign" => one(Act::Tagged),
+        "tags_unassign" => one(Act::Untagged),
+        _ => {
+            let (add, remove) = (side("add")?, side("remove")?);
+            match () {
+                () if add.is_empty() && remove.is_empty() => Err(NEITHER),
+                () if add.iter().any(|tag| remove.contains(tag)) => Err(BOTH),
+                () => Ok(vec![(Act::Tagged, add), (Act::Untagged, remove)]),
+            }
+        }
+    }
+}
+
 /// What the user reads is what the tag is: a letter that shows nothing, or
 /// accents piled on one letter, is no word of any language.
 pub(super) fn readable(text: &str) -> bool {
@@ -152,7 +190,7 @@ pub(super) fn known<'a>(tags: &Tags, path: &'a TagPath) -> &'a str {
 }
 
 /// The tags to make for `wanted`, those above them included, by path.
-fn makes(tags: &Tags, wanted: &[TagPath]) -> Result<Vec<TagPath>, Refusal> {
+fn makes<'a>(tags: &Tags, wanted: impl IntoIterator<Item = &'a TagPath>) -> Result<Vec<TagPath>, Refusal> {
     let mut makes: HashSet<TagPath> = HashSet::new();
     for path in wanted {
         if !readable(path.as_str().strip_prefix(known(tags, path)).unwrap_or(path.as_str())) {
@@ -176,8 +214,8 @@ fn place(tags: &Tags, path: &TagPath) -> Place {
     Place::Tag(TagPlace::new(path.as_str(), known(tags, path)))
 }
 
-/// A line that counts what is left out, when something is.
-fn left_line(label: &'static str, count: usize) -> Option<Line> {
+/// A line that counts something, when there is some.
+fn count_line(label: &'static str, count: usize) -> Option<Line> {
     let value = Shown::Number(count as i64);
     (count > 0).then_some(Line { label, value })
 }
@@ -186,8 +224,7 @@ impl Plan {
     pub fn of(inv: &Inventory, call: &ApprovedCall) -> Result<(Plan, Proposal), Refusal> {
         match call.tool() {
             "tags_create" => Plan::create(&inv.tags, call.arguments()),
-            "tags_assign" => Plan::change(inv, call, Act::Tagged),
-            "tags_unassign" => Plan::change(inv, call, Act::Untagged),
+            "tags_change" | "tags_assign" | "tags_unassign" => Plan::change(inv, call),
             _ => Err(Refusal::UnknownTool),
         }
     }
@@ -205,11 +242,10 @@ impl Plan {
             action: "tags_create",
             diff: Some(Vec::new()),
             makes: makes.iter().map(|tag| place(tags, tag)).collect(),
-            lines: left_line("left_tag_there", there).into_iter().collect(),
+            lines: count_line("left_tag_there", there).into_iter().collect(),
             ..Proposal::default()
         };
         let plan = Plan {
-            act: Act::Made,
             uses: Vec::new(),
             makes,
             gives: Vec::new(),
@@ -218,7 +254,8 @@ impl Plan {
         Ok((plan, proposal))
     }
 
-    fn change(inv: &Inventory, call: &ApprovedCall, act: Act) -> Result<(Plan, Proposal), Refusal> {
+    /// `tags_change`, and its two short forms.
+    fn change(inv: &Inventory, call: &ApprovedCall) -> Result<(Plan, Proposal), Refusal> {
         let tags = &inv.tags;
         let entries = call
             .arguments()
@@ -228,50 +265,70 @@ impl Plan {
         if entries.is_empty() {
             return Err(Refusal::BadArguments("Give `changes`: the tags, and the items they are for."));
         }
-        let lists = entries.iter().map(|entry| read(entry.get("tags"))).collect::<Result<Vec<_>, _>>()?;
-        let mut wanted: Vec<TagPath> = Vec::new();
-        for path in lists.iter().flatten() {
-            if !wanted.contains(path) {
-                wanted.push(path.clone());
-                if wanted.len() > MAX_TAGS {
+        let entries = entries
+            .iter()
+            .map(|entry| sides(call.tool(), entry))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut wanted: Vec<(Act, TagPath)> = Vec::new();
+        let mut named: HashSet<&TagPath> = HashSet::new();
+        for (act, list) in entries.iter().flatten() {
+            for path in list {
+                if wanted.iter().any(|(its, tag)| its == act && tag == path) {
+                    continue;
+                }
+                wanted.push((*act, path.clone()));
+                named.insert(path);
+                if named.len() > MAX_TAGS {
                     return Err(TOO_MANY);
                 }
             }
         }
-        let makes = makes(tags, &wanted)?;
-        if act == Act::Untagged && !makes.is_empty() {
-            return Err(UNKNOWN);
+        let of = |act: Act| wanted.iter().filter(move |(its, _)| *its == act).map(|(_, tag)| tag);
+        if of(Act::Untagged).any(|tag| tags.find(tag).is_none()) {
+            return Err(if call.tool() == "tags_change" { UNKNOWN_REMOVED } else { UNKNOWN });
         }
+        let makes = makes(tags, of(Act::Tagged))?;
+        let action = match (of(Act::Tagged).next(), of(Act::Untagged).next()) {
+            (_, None) => "tags_assign",
+            (None, _) => "tags_unassign",
+            _ => "tags_change",
+        };
 
         // each thing is judged once, however many tags and entries it is in
         let mut judged: HashMap<Uuid, Result<Uuid, Left>> = HashMap::new();
-        let mut order: Vec<Uuid> = Vec::new();
+        // a link and what it points at are one, by the one given first
+        let mut first: HashMap<Uuid, Uuid> = HashMap::new();
         for id in call.selections().iter().flat_map(|selection| selection.ids.iter()) {
             judged.entry(*id).or_insert_with(|| {
-                order.push(*id);
-                judge(inv, *id, call.friends_and_places())
+                let verdict = judge(inv, *id, call.friends_and_places());
+                if let Ok(subject) = verdict {
+                    first.entry(subject).or_insert(*id);
+                }
+                verdict
             });
             if judged.len() > MAX_THINGS {
                 return Err(TOO_MUCH);
             }
         }
-        let ids: Vec<Option<tags::TagId>> = wanted.iter().map(|tag| tags.find(tag)).collect();
+        let ids: Vec<Option<tags::TagId>> = wanted.iter().map(|(_, tag)| tags.find(tag)).collect();
+        // the same tag on the other side: for other items, or refused
+        let other = |(act, tag): &(Act, TagPath)| wanted.iter().position(|(its, path)| its != act && path == tag);
+        let others: Vec<Option<usize>> = wanted.iter().map(other).collect();
         let empty = || -> Vec<Given> {
             wanted
                 .iter()
-                .map(|tag| Given {
+                .map(|(act, tag)| Given {
+                    act: *act,
                     tag: tag.clone(),
                     items: Vec::new(),
                 })
                 .collect()
         };
         let (mut gives, mut already) = (empty(), empty());
-        // (a link and what it points at are one)
         let mut seen: HashSet<(usize, Uuid)> = HashSet::new();
-        let mut pairs = 0;
-        for (list, selection) in lists.iter().zip(call.selections()) {
-            for path in list {
-                let Some(n) = wanted.iter().position(|tag| tag == path) else {
+        for (entry, selection) in entries.iter().zip(call.selections()) {
+            for (act, path) in entry.iter().flat_map(|(act, list)| list.iter().map(move |path| (*act, path))) {
+                let Some(n) = wanted.iter().position(|(its, tag)| *its == act && tag == path) else {
                     continue;
                 };
                 for id in selection.ids.iter() {
@@ -279,14 +336,16 @@ impl Plan {
                     if !seen.insert((n, *subject)) {
                         continue;
                     }
-                    pairs += 1;
-                    if pairs > MAX_PAIRS {
+                    if others[n].is_some_and(|other| seen.contains(&(other, *subject))) {
+                        return Err(BOTH);
+                    }
+                    if seen.len() > MAX_PAIRS {
                         return Err(TOO_MUCH);
                     }
-                    let as_asked = holds(tags, *subject, ids[n]) == (act == Act::Tagged);
+                    let as_asked = act.is_done(holds(tags, *subject, ids[n]));
                     let to = if as_asked { &mut already } else { &mut gives };
                     to[n].items.push(Item {
-                        id: *id,
+                        id: first.get(subject).copied().unwrap_or(*id),
                         subject: *subject,
                     });
                 }
@@ -309,10 +368,9 @@ impl Plan {
             .into_iter()
             .filter(|tag| gives.iter().any(|given| given.tag.is_or_under(tag)))
             .collect();
-        let proposal = request(inv, act, &gives, &made, &lefts, changed.len());
+        let proposal = request(inv, action, &gives, &made, &lefts, changed.len());
         let used = |given: &&Given| tags.find(&given.tag).is_some();
         let plan = Plan {
-            act,
             uses: gives.iter().filter(used).map(|given| given.tag.clone()).collect(),
             makes: made,
             gives,
@@ -335,13 +393,12 @@ impl Plan {
         for given in &self.gives {
             let tag = inv.tags.find(&given.tag);
             let (go, stay): (Vec<Item>, Vec<Item>) = given.items.iter().partition(|item| {
-                judge(inv, item.id, friends_and_places) == Ok(item.subject)
-                    && holds(&inv.tags, item.subject, tag) != (self.act == Act::Tagged)
+                judge(inv, item.id, friends_and_places) == Ok(item.subject) && !given.act.is_done(holds(&inv.tags, item.subject, tag))
             });
             for (list, items) in [(&mut done, go), (&mut left, stay)] {
                 if !items.is_empty() {
-                    let tag = given.tag.clone();
-                    list.push(Given { tag, items });
+                    let (act, tag) = (given.act, given.tag.clone());
+                    list.push(Given { act, tag, items });
                 }
             }
         }
@@ -349,7 +406,42 @@ impl Plan {
     }
 }
 
-fn request(inv: &Inventory, act: Act, gives: &[Given], made: &[TagPath], lefts: &HashMap<Left, usize>, things: usize) -> Proposal {
+/// The items that will have a tag and one under it, at least one of the two
+/// put on them by this change: the one above says nothing more. It is told,
+/// not refused.
+fn doubled(tags: &Tags, gives: &[Given]) -> usize {
+    #[derive(Default)]
+    struct Change<'a> {
+        gets: Vec<&'a TagPath>,
+        loses: Vec<&'a TagPath>,
+    }
+    let mut changes: HashMap<Uuid, Change<'_>> = HashMap::new();
+    for given in gives {
+        for item in &given.items {
+            let change = changes.entry(item.subject).or_default();
+            match given.act {
+                Act::Tagged => change.gets.push(&given.tag),
+                Act::Untagged => change.loses.push(&given.tag),
+            }
+        }
+    }
+    let twice = |a: &TagPath, b: &TagPath| a != b && (a.is_or_under(b) || b.is_or_under(a));
+    let doubled = |(subject, change): &(&Uuid, &Change<'_>)| {
+        let has = tags.of(**subject).iter().map(|tag| tags.path(*tag));
+        let mut stays = has.filter(|tag| !change.loses.contains(tag)).chain(change.gets.iter().copied());
+        stays.any(|tag| change.gets.iter().any(|got| twice(got, tag)))
+    };
+    changes.iter().filter(doubled).count()
+}
+
+fn request(
+    inv: &Inventory,
+    action: &'static str,
+    gives: &[Given],
+    made: &[TagPath],
+    lefts: &HashMap<Left, usize>,
+    things: usize,
+) -> Proposal {
     let pairs = gives.iter().map(|given| given.items.len()).sum::<usize>();
     let mut diff = Vec::with_capacity(pairs);
     let mut sources: Vec<Source> = Vec::new();
@@ -369,26 +461,34 @@ fn request(inv: &Inventory, act: Act, gives: &[Given], made: &[TagPath], lefts: 
                 });
                 sources[at].things.push(diff.len());
             }
-            diff.push(match act {
+            diff.push(match given.act {
                 Act::Untagged => Delta::own(item.id, tag.clone(), Place::Nowhere),
-                Act::Made | Act::Tagged => Delta::own(item.id, Place::Nowhere, tag.clone()),
+                Act::Tagged => Delta::own(item.id, Place::Nowhere, tag.clone()),
             });
         }
     }
+    let as_asked = match action {
+        "tags_assign" => "left_tagged",
+        "tags_unassign" => "left_not_tagged",
+        _ => "left_as_asked",
+    };
     let left = [
-        (if act == Act::Tagged { "left_tagged" } else { "left_not_tagged" }, Left::Already),
+        (as_asked, Left::Already),
         ("left_not_taggable", Left::CannotHave),
         ("left_protected", Left::Protected),
         ("left_unknown", Left::Unknown),
     ];
     Proposal {
-        action: if act == Act::Tagged { "tags_assign" } else { "tags_unassign" },
+        action,
         diff: Some(diff),
         makes: made.iter().map(|tag| place(&inv.tags, tag)).collect(),
         sources,
-        lines: left
+        lines: count_line("tag_and_under", doubled(&inv.tags, gives))
             .into_iter()
-            .filter_map(|(label, why)| left_line(label, lefts.get(&why).copied().unwrap_or(0)))
+            .chain(
+                left.into_iter()
+                    .filter_map(|(label, why)| count_line(label, lefts.get(&why).copied().unwrap_or(0))),
+            )
             .collect(),
         // each tag on each thing is one change, for the small ones; the core
         // counts the tags made

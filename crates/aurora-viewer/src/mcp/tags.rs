@@ -73,6 +73,21 @@ computer: nothing in Second Life changes. undo_last_batch removes them.",
         unasked: true,
     },
     ToolSpec {
+        name: "tags_change",
+        description: "Put tags on inventory items and take others off, in one request and one undo: the way to correct or refine \
+tags. Each of `changes` puts all of its `add` on all of its items and takes all of its `remove` off them; one of the two may \
+be left out. As in tags_assign, a tag to add that does not exist is made; as in tags_unassign, only the very tags to remove \
+come off. An item with a tag needs none of those above it: a search finds it under them too. undo_last_batch takes it all \
+back. Each tag put on or taken off each item is one change, and so is each tag made.",
+        schema: change_schema,
+        scope: Scope::INVENTORY,
+        flags: Flags::of(&[Flag::ChangesLocal]),
+        requires: &[],
+        accepts: &[EntityKind::Item],
+        each: Some("changes"),
+        unasked: true,
+    },
+    ToolSpec {
         name: "tags_assign",
         description: "Put tags on inventory items, thousands at once if need be: give the `set` of an inventory_search rather \
 than its ids. Each of `changes` puts all of its `tags` on all of its items. A tag that does not exist is made, and shown as \
@@ -172,6 +187,18 @@ fn changes_schema(tags: &str) -> Value {
     }, "required": ["changes"] })
 }
 
+fn change_schema() -> Value {
+    json!({ "type": "object", "properties": {
+        "changes": { "type": "array", "minItems": 1, "items": {
+            "type": "object",
+            "properties": {
+                "add": paths_schema("Whole paths of the tags to put on, there already or to be made."),
+                "remove": paths_schema("Whole paths of the tags to take off, none of them in `add`."),
+            },
+        } },
+    }, "required": ["changes"] })
+}
+
 fn assign_schema() -> Value {
     changes_schema("Whole paths, there already or to be made.")
 }
@@ -229,8 +256,8 @@ struct Record {
 #[derive(Debug)]
 enum Done {
     Items {
-        act: Act,
-        /// Each tag, and the items it was put on or taken off.
+        /// Each tag, and the items it was put on or taken off. None: it only
+        /// made tags.
         done: Vec<Given>,
         /// The tags it made.
         made: Vec<TagPath>,
@@ -322,28 +349,25 @@ impl Provider for TagsProvider {
         }
         let started = std::time::Instant::now();
         let (done, left) = plan.now(inv, call.friends_and_places());
-        let made: Vec<TagPath> = match plan.act {
-            Act::Made => plan.makes.clone(),
-            // (one whose items were all moved to the Trash since)
-            _ => plan
-                .makes
-                .iter()
-                .filter(|tag| done.iter().any(|given| given.tag.is_or_under(tag)))
-                .cloned()
-                .collect(),
+        let only_makes = plan.gives.is_empty();
+        // (not one whose items were all moved to the Trash since)
+        let used = |tag: &&TagPath| only_makes || done.iter().any(|given| given.tag.is_or_under(tag));
+        let made: Vec<TagPath> = plan.makes.iter().filter(used).cloned().collect();
+        let changes: Vec<Change> = if only_makes {
+            made.iter().map(|tag| Change::Create { tag: tag.clone() }).collect()
+        } else {
+            let change = |given: &Given| match given.act {
+                Act::Tagged => Change::Assign {
+                    items: given.items.iter().filter_map(|item| tags::snapshot(inv, item.id)).collect(),
+                    tag: given.tag.clone(),
+                },
+                Act::Untagged => Change::Unassign {
+                    items: given.items.iter().map(|item| item.subject).collect(),
+                    tag: given.tag.clone(),
+                },
+            };
+            done.iter().map(change).collect()
         };
-        let mut changes: Vec<Change> = Vec::with_capacity(done.len().max(made.len()));
-        match plan.act {
-            Act::Made => changes.extend(made.iter().map(|tag| Change::Create { tag: tag.clone() })),
-            Act::Tagged => changes.extend(done.iter().map(|given| Change::Assign {
-                items: given.items.iter().filter_map(|item| tags::snapshot(inv, item.id)).collect(),
-                tag: given.tag.clone(),
-            })),
-            Act::Untagged => changes.extend(done.iter().map(|given| Change::Unassign {
-                items: given.items.iter().map(|item| item.subject).collect(),
-                tag: given.tag.clone(),
-            })),
-        }
         let step = match inv.tags.step(changes, true) {
             Ok(Some(step)) => step,
             Ok(None) => return Applied::Refused(Refusal::NothingToChange),
@@ -358,7 +382,7 @@ impl Provider for TagsProvider {
             Did::things(
                 &mut rows,
                 &kinds,
-                plan.act.word(),
+                given.act.word(),
                 &given.tag,
                 given.items.iter().map(|item| item.id),
             );
@@ -368,14 +392,14 @@ impl Provider for TagsProvider {
         }
         self.did.insert(job, rows);
         let changed: HashSet<Uuid> = done.iter().flat_map(|given| &given.items).map(|item| item.subject).collect();
-        let things = if plan.act == Act::Made { made.len() } else { changed.len() };
+        let things = if only_makes { made.len() } else { changed.len() };
         let things = u32::try_from(things).unwrap_or(u32::MAX);
         log::info!(
             "agent link: {job}: tags changed on {things} things in {:.1} ms",
             started.elapsed().as_secs_f64() * 1000.0
         );
         let mut output = Vec::new();
-        if plan.act != Act::Made {
+        if !only_makes {
             output.push(("done", Output::Int(i64::from(things))));
             let still: HashSet<Uuid> = left.iter().flat_map(|given| &given.items).map(|item| item.subject).collect();
             output.push(("left_as_they_are", count(still.difference(&changed).count())));
@@ -385,7 +409,7 @@ impl Provider for TagsProvider {
         }
         let record = Record {
             step,
-            what: Done::Items { act: plan.act, done, made },
+            what: Done::Items { done, made },
             things,
             left: 0,
         };
@@ -421,8 +445,8 @@ impl Provider for TagsProvider {
         if undone != StepUndo::Undone {
             log::info!("agent link: {job}: the tags of {target} stay as they are: {undone:?}");
         }
-        let (act, done, made) = match (&record.what, before) {
-            (Done::Items { act, done, made }, _) => (*act, done, made),
+        let (done, made) = match (&record.what, before) {
+            (Done::Items { done, made }, _) => (done, made),
             (Done::Whole(whole), before) => {
                 let (mut rows, back, left) = if undone == StepUndo::Undone {
                     (whole.rows_back(), record.things, 0)
@@ -450,12 +474,11 @@ impl Provider for TagsProvider {
             let tag = inv.tags.find(&given.tag);
             let (put_back, stays): (Vec<plan::Item>, Vec<plan::Item>) = given.items.iter().partition(|item| {
                 let held = tag.is_some_and(|tag| inv.tags.of(item.subject).contains(&tag));
-                held == (act == Act::Untagged)
+                !given.act.is_done(held)
             });
             back.extend(put_back.iter().map(|item| item.subject));
             left.extend(stays.iter().map(|item| item.subject));
-            let word = if act == Act::Untagged { Word::Tagged } else { Word::Untagged };
-            for (word, items) in [(word, put_back), (Word::Left, stays)] {
+            for (word, items) in [(given.act.back(), put_back), (Word::Left, stays)] {
                 Did::things(&mut rows, &kinds, word, &given.tag, items.iter().map(|item| item.id));
             }
         }

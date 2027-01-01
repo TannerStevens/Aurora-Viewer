@@ -229,6 +229,13 @@ fn on(tags: &[&str], items: impl IntoIterator<Item = u128>) -> Value {
     json!({ "changes": [{ "tags": tags, "ids": ids(items) }] })
 }
 
+/// Entries of `tags_change`: what to add, to remove, and the items.
+fn both(changes: &[(&[&str], &[&str], &[u128])]) -> Value {
+    let one =
+        |(add, remove, items): &(&[&str], &[&str], &[u128])| json!({ "add": add, "remove": remove, "ids": ids(items.iter().copied()) });
+    json!({ "changes": changes.iter().map(one).collect::<Vec<_>>() })
+}
+
 fn line(prompt: &Prompt, label: &str) -> i64 {
     let find = |line: &&aurora_mcp::approval::Line| line.label == label;
     match prompt.lines.iter().find(find).map(|line| &line.value) {
@@ -401,6 +408,8 @@ fn each_change_of_the_tags_has_its_cost() {
         ("tags_assign", on(&["object", "style"], [100, 105, 106]), 5),
         ("tags_assign", on(&["object", "new.one"], [105, 106]), 6),
         ("tags_unassign", on(&["object", "object.prim"], [100, 101]), 3),
+        // two come off, two go on and one is made
+        ("tags_change", both(&[(&["object.mesh"], &["object"], &[100, 101])]), 5),
         ("tags_rename", rename(&[("style", "look")]), 1),
         // two under it, and two made above it
         ("tags_rename", rename(&[("object", "a.b.thing")]), 5),
@@ -537,6 +546,204 @@ fn only_the_very_tag_is_taken_off() {
 }
 
 #[test]
+fn tags_go_on_and_come_off_in_one_request_and_one_undo() {
+    let mut t = Test::new();
+    t.user(&[100, 101], "clothing");
+    t.user(&[100, 102], "style.modren");
+    t.user(&[103], "style.old");
+    let before = t.all();
+    // one tag comes off some items and goes on another: both sides of it
+    let args = both(&[
+        (&["clothing.shirt"], &["clothing"], &[100, 101, 104]),
+        (&["style.modern"], &["style.modren"], &[100, 102]),
+        (&["clothing"], &[], &[103]),
+        (&[], &["style.old"], &[103, 105]),
+    ]);
+    let job = t.asked("tags_change", args);
+    let prompt = t.prompt();
+    assert_eq!((prompt.action, prompt.count, prompt.given), ("tags_change", 5, Some(6)));
+    assert_eq!(
+        makes(prompt),
+        [("clothing", "shirt"), ("style", "modern")].map(|(a, b)| (a.to_owned(), b.to_owned()))
+    );
+    assert_eq!(
+        (prompt.cost, prompt.diff.len()),
+        (13, 11),
+        "each tag on or off each item, and the two made"
+    );
+    let sides = |path: &str| {
+        let at = prompt
+            .places
+            .iter()
+            .find(|at| matches!(&at.place, Place::Tag(tag) if tag.path() == path));
+        at.map(|at| (at.leaves.len(), at.arrives.len()))
+    };
+    assert_eq!(sides("clothing"), Some((2, 1)));
+    assert_eq!((sides("clothing.shirt"), sides("style.modren")), (Some((0, 3)), Some((2, 0))));
+    assert_eq!((line(prompt, "left_as_asked"), line(prompt, "tag_and_under")), (1, 0));
+    let result = t.answer(job).expect("done");
+    assert_eq!((&result["done"], &result["left_as_they_are"]), (&json!(5), &json!(1)));
+    assert_eq!(t.tags_of(100), ["clothing.shirt", "style.modern"]);
+    assert_eq!((t.tags_of(103), t.tags_of(105).len()), (vec!["clothing".to_owned()], 0));
+    let change = t.last_change();
+    assert_eq!(
+        (
+            &change["did"]["tagged"],
+            &change["did"]["untagged"],
+            &change["did"]["left_as_it_was"]
+        ),
+        (&json!(6), &json!(5), &json!(2))
+    );
+    let back = t.undo().expect("undone");
+    assert_eq!((&back["put_back"], &back["left_as_they_are"]), (&json!(5), &json!(0)));
+    assert_eq!(t.all(), before);
+    let change = t.last_change();
+    assert_eq!((&change["did"]["tagged"], &change["did"]["untagged"]), (&json!(5), &json!(6)));
+}
+
+/// What the log says of a change, given to `tags_change` the other way round.
+#[test]
+fn the_log_of_a_mixed_change_is_enough_to_put_it_back() {
+    let mut t = Test::new();
+    t.user(&[100, 101], "a");
+    t.user(&[102], "b");
+    let before = t.all();
+    t.approved("tags_change", both(&[(&["b"], &["a"], &[100, 101, 102])]));
+    let rows = t.last_change()["things"].as_array().expect("rows").clone();
+    let back = |word: &str, side: &str| -> Vec<Value> {
+        let did = rows.iter().filter(|row| row["did"] == word);
+        did.map(|row| json!({ side: [row["tag"]["untrusted"]], "ids": [row["id"]["item"]] }))
+            .collect()
+    };
+    let changes = [back("tagged", "remove"), back("untagged", "add")].concat();
+    assert_eq!(changes.len(), 4);
+    t.approved("tags_change", json!({ "changes": changes }));
+    assert_eq!(t.all(), before);
+}
+
+#[test]
+fn a_mixed_change_that_contradicts_itself_or_says_nothing_is_refused() {
+    let mut t = Test::new();
+    t.user(&[100], "a");
+    // a link is what it points at
+    t.add(202, ROOT, |it| (it.asset_type, it.asset_id) = (24, Uuid::from_u128(100)));
+    let before = t.all();
+    let mut why = |args: Value| match t.refused("tags_change", args) {
+        Refusal::BadArguments(why) => why,
+        other => panic!("{other:?}"),
+    };
+    for (args, says) in [
+        (both(&[(&["a"], &["A"], &[100])]), "same tag"),
+        (both(&[(&["new"], &["new"], &[100])]), "same tag"),
+        (both(&[(&["a"], &[], &[100]), (&[], &["a"], &[101, 202])]), "same tag"),
+        (both(&[(&[], &[], &[100])]), "`add`"),
+        (json!({ "changes": [{ "ids": ids([100]) }] }), "`add`"),
+        (json!({ "changes": [] }), "changes"),
+        (both(&[(&["b"], &["nothing"], &[100])]), "`remove`"),
+        (both(&[(&["not/one"], &[], &[100])]), "not a tag"),
+        (both(&[(&["a\u{3164}b"], &[], &[100])]), "shows nothing"),
+    ] {
+        let why = why(args.clone());
+        assert!(why.contains(says), "{args}: {why}");
+    }
+    let many = |range: std::ops::Range<u32>| -> Vec<String> { range.map(|n| format!("n{n}")).collect() };
+    let args = json!({ "changes": [
+        { "add": many(0..60), "ids": ids([100]) },
+        { "add": many(60..120), "ids": ids([100]) },
+    ] });
+    assert_eq!(t.refused("tags_change", args), plan_too_many());
+    assert_eq!(t.refused("tags_change", both(&[(&["a"], &[], &[100])])), Refusal::NothingToChange);
+    assert_eq!(t.all(), before);
+}
+
+/// A link in one entry and what it points at in another are one item.
+#[test]
+fn a_link_and_its_item_in_two_entries_are_one_thing() {
+    let mut t = Test::new();
+    t.user(&[100, 109], "a");
+    t.user(&[109], "b");
+    t.add(202, ROOT, |it| (it.asset_type, it.asset_id) = (24, Uuid::from_u128(100)));
+    let job = t.asked("tags_change", both(&[(&["b"], &[], &[202]), (&[], &["a"], &[100])]));
+    assert_eq!((t.prompt().count, t.prompt().cost), (1, 2));
+    assert_eq!(t.answer(job).expect("done")["done"], 1);
+    assert_eq!(t.tags_of(100), ["b"]);
+}
+
+#[test]
+fn a_small_mixed_change_runs_unasked_and_counts_both_sides() {
+    let mut t = Test::new();
+    t.user(&(100..110).collect::<Vec<_>>(), "old");
+    let before = t.all();
+    t.small_changes();
+    // 8 off, 8 on and a tag made
+    let all: Vec<u128> = (100..108).collect();
+    t.unasked("tags_change", both(&[(&["new"], &["old"], &all)]));
+    assert_eq!(t.core.small_changes_left(), 8);
+    t.undo().expect("undone");
+    assert_eq!(t.all(), before);
+    // 10 and 10, and the tag, do not fit
+    let all: Vec<u128> = (100..110).collect();
+    let job = t.asked("tags_change", both(&[(&["new"], &["old"], &all)]));
+    assert_eq!(t.prompt().cost, 21);
+    t.declined(job);
+}
+
+#[test]
+fn a_mixed_change_is_judged_again_when_approved() {
+    let mut t = Test::new();
+    t.user(&[100, 101, 102], "a");
+    t.user(&[109], "b");
+    let job = t.asked("tags_change", both(&[(&["b"], &["a"], &[100, 101, 102])]));
+    t.user(&[100], "b");
+    t.world.inventory.items.get_mut(&Uuid::from_u128(101)).expect("there").parent = BIN;
+    let result = t.answer(job).expect("done");
+    assert_eq!((&result["done"], &result["left_as_they_are"]), (&json!(2), &json!(1)));
+    assert_eq!((t.tags_of(100), t.tags_of(101)), (vec!["b".to_owned()], vec!["a".to_owned()]));
+    // a tag to take off that is gone since
+    let job = t.asked("tags_change", both(&[(&["b"], &["a"], &[101, 103])]));
+    assert_eq!(t.prompt().count, 1);
+    t.declined(job);
+    let job = t.asked("tags_change", both(&[(&["a"], &["b"], &[102])]));
+    let inv = &mut t.world.inventory;
+    let b = TagPath::parse("b").expect("a path");
+    inv.tags.step(vec![Change::Delete { tag: b }], true).expect("deleted");
+    assert_eq!(t.answer(job), Err(CHANGED));
+}
+
+/// A tag says nothing more on an item that has one under it: the request
+/// counts those items, once each, and refuses nothing.
+#[test]
+fn items_that_end_up_with_a_tag_and_one_under_it_are_counted() {
+    let mut t = Test::new();
+    t.user(&[100, 101], "clothing.shirt");
+    t.user(&[101], "clothing.hat.red");
+    t.user(&[102], "clothing");
+    t.user(&[103], "clothing");
+    t.user(&[103], "clothing.shirt");
+    t.user(&[104], "clothing-old");
+    for (tool, args, count) in [
+        // the one above goes on: 103 has it, and gains nothing new
+        ("tags_assign", on(&["clothing"], [100, 101, 103, 104, 105]), 2),
+        // the one under goes on
+        ("tags_assign", on(&["clothing.hat"], [102, 105]), 1),
+        ("tags_assign", on(&["clothing.hat.blue.pale"], [101, 102, 103]), 2),
+        // both at once
+        ("tags_assign", on(&["style", "style.old"], [105, 106]), 2),
+        // beside it, not under it
+        ("tags_assign", on(&["clothing.hat"], [100]), 0),
+        // what takes the other one off leaves one
+        ("tags_change", both(&[(&["clothing.hat"], &["clothing"], &[102])]), 0),
+        ("tags_change", both(&[(&["clothing"], &["clothing.shirt"], &[100, 101])]), 1),
+        // nothing goes on
+        ("tags_unassign", on(&["clothing.shirt"], [100, 103]), 0),
+    ] {
+        let job = t.asked(tool, args.clone());
+        assert_eq!(line(t.prompt(), "tag_and_under"), count, "{tool} {args}");
+        t.declined(job);
+    }
+}
+
+#[test]
 fn what_changed_while_the_user_read_is_judged_again() {
     let mut t = Test::new();
     t.user(&[100], "object");
@@ -658,6 +865,7 @@ fn turned_off_or_not_loaded_the_tools_say_so() {
     let calls = [
         ("tags_list", json!({})),
         ("tags_create", json!({ "tags": ["a"] })),
+        ("tags_change", both(&[(&["a"], &["object"], &[100])])),
         ("tags_assign", on(&["a"], [100])),
         ("tags_unassign", on(&["object"], [100])),
         ("tags_rename", rename(&[("object", "a")])),

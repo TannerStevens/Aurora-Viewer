@@ -18363,6 +18363,9 @@ agent-link-undo = 変更を元に戻す
 agent-link-do-tag = { $count ->
    *[other] { $shown }件のアイテムにタグを付ける
     }
+agent-link-do-change-tags = { $count ->
+   *[other] { $shown }件のアイテムのタグを変更
+    }
 agent-link-do-untag = { $count ->
    *[other] { $shown }件のアイテムからタグを外す
     }
@@ -18410,6 +18413,8 @@ agent-link-tags-in-folders = { $count ->
     }
 agent-link-line-left-tagged = 対象外（すでにタグ付き）：
 agent-link-line-left-not-tagged = 対象外（タグなし）：
+agent-link-line-left-as-asked = 対象外（すでに指定どおり）：
+agent-link-line-tag-and-under = タグとその下のタグの両方が付くアイテム：
 agent-link-line-left-not-taggable = 対象外（ごみ箱の中、またはフォルダ）：
 agent-link-line-tag = タグ：
 agent-link-line-tagged = タグ付き：

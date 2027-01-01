@@ -18676,6 +18676,10 @@ agent-link-do-tag = { $count ->
     [one] Tag { $shown } item
    *[other] Tag { $shown } items
     }
+agent-link-do-change-tags = { $count ->
+    [one] Change the tags of { $shown } item
+   *[other] Change the tags of { $shown } items
+    }
 agent-link-do-untag = { $count ->
     [one] Remove a tag from { $shown } item
    *[other] Remove a tag from { $shown } items
@@ -18736,6 +18740,8 @@ agent-link-tags-in-folders = { $count ->
     }
 agent-link-line-left-tagged = Left out, tagged already:
 agent-link-line-left-not-tagged = Left out, without the tag:
+agent-link-line-left-as-asked = Left out, already as asked:
+agent-link-line-tag-and-under = Items that end up with a tag and one under it:
 agent-link-line-left-not-taggable = Left out, in the Trash or a folder:
 agent-link-line-tag = With the tag:
 agent-link-line-tagged = Tagged:

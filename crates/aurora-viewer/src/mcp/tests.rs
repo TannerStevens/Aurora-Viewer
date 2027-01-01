@@ -141,6 +141,7 @@ fn every_change_of_the_inventory_may_run_unasked_and_no_other() {
             "inventory_organize",
             "inventory_create_folder",
             "tags_create",
+            "tags_change",
             "tags_assign",
             "tags_unassign",
             "tags_rename",

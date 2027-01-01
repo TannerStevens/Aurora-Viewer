@@ -100,7 +100,8 @@ enum Demo {
     /// `undo`: the user takes back the thousands instead.
     Tags { auto: bool, undo: bool },
     /// It makes a few tags on a few things, then renames one, joins one to
-    /// another and deletes one, each with what is under it.
+    /// another and deletes one, each with what is under it; then it puts tags
+    /// on some of the things and takes others off in one request.
     TagsEdit { auto: bool },
     /// A second assistant asks while the first one is connected, and the user
     /// picks it in the window.
@@ -527,7 +528,7 @@ impl App {
     /// the last one is undone; for `look-auto`, `log-auto`, `small-auto` and
     /// `bulk-auto`, all are approved; for `tags-auto` too, then the last is
     /// undone, with the tag in sight in the inventory; for `tags-undo`, the
-    /// second is undone; for `tags-edit-auto`, all four are approved, then the
+    /// second is undone; for `tags-edit-auto`, all five are approved, then the
     /// last is undone. For `switch-auto`, the second assistant is picked once.
     fn demo_agent_link_clicks(&mut self, mode: Demo) {
         if let Demo::Switches { auto: true } = mode {
@@ -565,7 +566,7 @@ impl App {
                     self.agent_link_action(Action::Answer(job, true));
                 } else if matches!(
                     (mode, self.frame_count),
-                    (Demo::Wears { .. }, 3300) | (Demo::Organizes { .. }, 2100) | (Demo::Tags { .. } | Demo::TagsEdit { .. }, 3300)
+                    (Demo::Wears { .. }, 3300) | (Demo::Organizes { .. }, 2100) | (Demo::Tags { .. }, 3300) | (Demo::TagsEdit { .. }, 3900)
                 ) {
                     self.agent_link_action(Action::Undo);
                 }
@@ -785,7 +786,8 @@ fn script(mode: Demo) -> Script {
                 1 => ("inventory_search", json!({ "types": ["object"], "sort": "newest", "limit": 20 })),
                 2 => {
                     let rows = result["rows"].as_array().cloned().unwrap_or_default();
-                    let mut some = rows.iter().map(|row| id(&row["id"], "item"));
+                    ids = rows.iter().map(|row| id(&row["id"], "item")).collect();
+                    let mut some = ids.iter();
                     let mut on = |tag: &str, count| json!({ "tags": [tag], "ids": some.by_ref().take(count).collect::<Vec<_>>() });
                     // (the first one is misspelled)
                     let changes = [
@@ -804,8 +806,21 @@ fn script(mode: Demo) -> Script {
                 ),
                 4 => ("tags_merge", json!({ "from": "rustic", "into": "style.rustic" })),
                 5 => ("tags_delete", json!({ "tags": ["style.modern"] })),
-                6 => ("activity_log", json!({ "kind": "tags", "minutes": 5 })),
-                7 => ("tags_list", json!({ "under": "style" })),
+                6 => {
+                    // two in the garden, and the two in `style.rustic`: short
+                    // enough for the whole request to be in sight
+                    let some = |range: std::ops::Range<usize>| ids.get(range).unwrap_or_default();
+                    let changes = json!([
+                        { "ids": some(12..13), "add": ["style.rustic.barn"], "remove": ["style.rustic"] },
+                        // (here the one above it stays, and says nothing more)
+                        { "ids": some(13..14), "add": ["style.rustic.barn"] },
+                        // (nor does this one: it is above the one they have)
+                        { "ids": some(7..9), "add": ["style"] },
+                    ]);
+                    ("tags_change", json!({ "changes": changes }))
+                }
+                7 => ("activity_log", json!({ "kind": "tags", "minutes": 5 })),
+                8 => ("tags_list", json!({ "under": "style" })),
                 _ => return None,
             })
         }),

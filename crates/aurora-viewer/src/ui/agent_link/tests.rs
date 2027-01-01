@@ -1109,12 +1109,17 @@ fn a_request_about_tags_opens_with_the_exact_count() {
             ..change("tags_unassign", tags.iter().map(own).collect())
         }
     };
+    let mixed = Prompt {
+        count: 2,
+        ..change("tags_change", Vec::new())
+    };
     let prompts = [
         tagged(3412, &tag("object.prim", "object.prim")),
         tagged(1, &tag("object.prim", "object.prim")),
         off(&["a"]),
         off(&["a", "b"]),
         made,
+        mixed,
     ];
     let titles = prompts.each_ref().map(|prompt| unmarked(&read(prompt).remove(0)));
     assert_eq!(
@@ -1124,7 +1129,8 @@ fn a_request_about_tags_opens_with_the_exact_count() {
             "Tag 1 item",
             "Remove a tag from 1 item",
             "Remove 2 tags from 1 item",
-            "Make 12 tags"
+            "Make 12 tags",
+            "Change the tags of 2 items"
         ]
     );
 }
@@ -1146,6 +1152,40 @@ fn a_new_tag_is_drawn_after_the_one_it_goes_under_and_quoted() {
     let texts = read(&tagged(1, &tag("object.prim", "object.prim")));
     assert!(texts.iter().any(|text| text == "object.prim"));
     assert!(!texts.iter().any(|text| text == tr!("agent-link-diff-new")));
+}
+
+/// One tag that an item gets and another one loses is one place.
+#[test]
+fn a_change_of_tags_shows_both_sides_and_what_a_tag_adds_nothing_to() {
+    let own = |n, from: &Place, to: &Place| Delta::own(Uuid::from_u128(n), from.clone(), to.clone());
+    let (old, new) = (tag("style.old", "style.old"), tag("style.new", "style"));
+    let diff = vec![
+        own(1, &old, &Place::Nowhere),
+        own(1, &Place::Nowhere, &new),
+        own(2, &old, &Place::Nowhere),
+        own(3, &Place::Nowhere, &old),
+    ];
+    let line = |label, n| Line {
+        label,
+        value: Shown::Number(n),
+    };
+    let prompt = Prompt {
+        count: 3,
+        given: Some(5),
+        lines: vec![line("tag_and_under", 68), line("left_as_asked", 2)],
+        ..change("tags_change", diff)
+    };
+    let texts: Vec<String> = read(&prompt).iter().map(|text| unmarked(text)).collect();
+    assert_eq!(count_of(&texts, "style.old"), 1, "{texts:?}");
+    for wanted in [
+        "“.new”",
+        "Out of 5 it named; the others stay as they are.",
+        "Items that end up with a tag and one under it:",
+        "68",
+        "Left out, already as asked:",
+    ] {
+        assert!(texts.iter().any(|text| text == wanted), "{wanted}: {texts:?}");
+    }
 }
 
 #[test]

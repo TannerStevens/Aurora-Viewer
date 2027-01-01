@@ -651,7 +651,7 @@ fn request(
         note(
             ui,
             p,
-            &if matches!(prompt.action, "tags_assign" | "tags_unassign") {
+            &if matches!(prompt.action, "tags_change" | "tags_assign" | "tags_unassign") {
                 tr!("agent-link-tags-given", count = count, shown = aurora_i18n::integer(count))
             } else {
                 tr!("agent-link-change-given", count = count)
@@ -760,7 +760,7 @@ fn title(prompt: &Prompt, names: &dyn Fn(Uuid) -> String) -> (String, String) {
         ("wear", _) => tr!("agent-link-do-wear", count = count),
         ("wear_replacing", _) => tr!("agent-link-do-wear-replacing", count = count),
         ("take_off", _) => tr!("agent-link-do-take-off", count = count),
-        ("tags_assign" | "tags_unassign" | "tags_create", _) => return (tags_title(prompt), String::new()),
+        ("tags_change" | "tags_assign" | "tags_unassign" | "tags_create", _) => return (tags_title(prompt), String::new()),
         ("tags_delete", _) => tr!("agent-link-do-delete-tags", count = count, shown = aurora_i18n::integer(count)),
         ("tags_rename", _) => tr!("agent-link-do-rename-tags", count = count, shown = aurora_i18n::integer(count)),
         ("tags_merge", _) => tr!("agent-link-do-merge-tag").to_owned(),
@@ -805,6 +805,7 @@ fn tags_title(prompt: &Prompt) -> String {
     let tags = prompt.places.len() as i64;
     match prompt.action {
         "tags_create" => tr!("agent-link-do-make-tags", count = count, shown = shown),
+        "tags_change" => tr!("agent-link-do-change-tags", count = count, shown = shown),
         "tags_assign" => tr!("agent-link-do-tag", count = count, shown = shown),
         _ if tags == 1 => tr!("agent-link-do-untag", count = count, shown = shown),
         _ => tr!("agent-link-do-untag-several", count = count, shown = shown, tags = tags),
@@ -868,6 +869,8 @@ fn label_of(label: &'static str) -> &'static str {
         "left_not_worn" => tr!("agent-link-line-left-not-worn"),
         "left_tag_there" => tr!("agent-link-line-left-there"),
         "left_tagged" => tr!("agent-link-line-left-tagged"),
+        "left_as_asked" => tr!("agent-link-line-left-as-asked"),
+        "tag_and_under" => tr!("agent-link-line-tag-and-under"),
         "left_not_tagged" => tr!("agent-link-line-left-not-tagged"),
         "left_not_taggable" => tr!("agent-link-line-left-not-taggable"),
         "tag" => tr!("agent-link-line-tag"),

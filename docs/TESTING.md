@@ -2457,7 +2457,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_SCRIPTS=<mode>` | Editing and saving scripts offline |
 | `AURORA_DEMO_SCRIPT_RECOVERY=1\|recover\|edit` | Copies of unsaved scripts and their recovery at login |
 | `AURORA_DEMO_EDITOR_SYNC=1\|<port>` | External script editor sync with a local demo editor |
-| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|wear\|look\|log\|small\|organize\|bulk\|tags\|tags-edit\|switch` | Agent Link: a local demo assistant connects, reads or tidies the demo inventory (`organize`, `bulk`: large moves; `tags`: thousands of items tagged at once; `tags-edit`: tags renamed, merged, deleted), changes the outfit, asks to see the avatar, or reads back what it changed; `switch`: two assistants |
+| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|wear\|look\|log\|small\|organize\|bulk\|tags\|tags-edit\|switch` | Agent Link: a local demo assistant connects, reads or tidies the demo inventory (`organize`, `bulk`: large moves; `tags`: thousands of items tagged at once; `tags-edit`: tags renamed, merged, deleted, and some put on and taken off at once), changes the outfit, asks to see the avatar, or reads back what it changed; `switch`: two assistants |
 | `AURORA_DEMO_AGENT_PRESENT=1\|0` | Agent Link in the demo: somebody is (1) or is not (0) at the computer, whatever is true |
 | `AURORA_AGENT_LINK=1\|0` | Agent Link on or off for this launch, the setting untouched |
 | `AURORA_AGENT_LINK_PORT=<port>` | Agent Link on this port of 127.0.0.1 (1024 or above) instead of one the system picks |
@@ -3655,16 +3655,21 @@ longer be undone there. The log has the time each change took (`tags changed on`
 in the inventory window at frame 1560, and undoes the last at frame 3300.
 `tags-undo` approves the first two and undoes the thousands at frame 2100.
 
-`tags-edit`: on the same inventory. The assistant asks four times: to put a few
+`tags-edit`: on the same inventory. The assistant asks five times: to put a few
 new tags on 18 objects; to rename one it misspelled ("Rename 1 tag":
 `style.modren`, an arrow, `style` and `.modern` quoted as new; "The tag under it
 moves along."); to merge `rustic` into `style.rustic` ("6 items go to
 “style.rustic” or a tag under it.", "“rustic” and the 2 tags under it are then
 removed.", and what becomes of the saved searches); to delete `style.modern`
-("7 items lose a tag."). "Undo its changes" takes back the last one approved:
-the deleted tags are on their items again. `tags-edit-auto` approves the four
-from frame 900 on, every 600 frames, and undoes the last at frame 3300; the
-three requests about tags are on screen at frames 1450, 2050 and 2650.
+("7 items lose a tag."); then to put tags on four of the objects and take one off
+one of them, in one request ("Change the tags of 4 items": one leaves
+`style.rustic`, two get `style.rustic.barn`, two get `style`; "Items that end up
+with a tag and one under it: 3" counts the two that get `style` above the tag
+they have, and the one that gets the barn and keeps `style.rustic`). "Undo its changes" takes back the last one approved:
+after the fourth, the deleted tags are on their items again; after the fifth,
+each object has the tags it had. `tags-edit-auto` approves the five from frame
+900 on, every 600 frames, and undoes the last at frame 3900; the last four
+requests are on screen at frames 1450, 2050, 2650 and 3250.
 
 `switch`: two assistants. The first one asks to connect: click Allow. Each
 then asks for the top folder every four seconds, whatever it is told. The

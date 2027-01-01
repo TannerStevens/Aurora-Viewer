@@ -18,7 +18,7 @@ It is off until the user turns it on (Preferences › Privacy › AI assistant).
 | `viewer_status`, `inventory_search`, `inventory_items`, `inventory_folder` | there |
 | `inventory_move`, `inventory_organize`, `inventory_create_folder`, with their approval; `undo_last_batch` and the user's Undo | there |
 | `activity_log`: what the assistant's own changes did, to put things back | there |
-| `tags_list`, `tags_create`, `tags_assign`, `tags_unassign`, and searches by tag, while the user has inventory tags on | there |
+| `tags_list`, `tags_create`, `tags_change`, `tags_assign`, `tags_unassign`, and searches by tag, while the user has inventory tags on | there |
 | `tags_rename`, `tags_delete`, with the same Undo | there |
 | `tags_merge`, asked every time; its Undo leaves the saved searches as they are | there |
 | `outfit_current`, `attach_points` | there |
@@ -329,6 +329,11 @@ goes to its provider like the rest. The texts of the tags feature say it too.
   call is the normal case: 50,000 items at most, and 100,000 tags on them in
   all. Assigning a tag that does not exist makes it. Unassigning takes off the
   very tag named, not those under it;
+- `tags_change` does both in one request and one undo: each of its `changes`
+  has tags to `add`, tags to `remove`, or both, and its things. It is how a
+  correction is one approval; the two above are its short forms, with the
+  same limits. The same tag to add and to remove, in one entry or for one
+  item in two, is refused;
 - `tags_rename` takes `renames`, 100 a call, each a `tag` and the whole path it
   goes `to`: a new name, or another place in the hierarchy. All of them or
   none, in the order given, so that two tags can swap names through a third
@@ -348,6 +353,7 @@ not turn the user's saved searches back. What each costs of the 25:
 | `tags_create` | a tag made, those above it included |
 | `tags_assign` | a tag put on an item, a tag made |
 | `tags_unassign` | a tag taken off an item |
+| `tags_change` | a tag put on an item, a tag taken off an item, a tag made |
 | `tags_rename` | a tag renamed, a tag under it that moves along, a tag made above it |
 | `tags_delete` | a tag deleted, a tag under it, a tag lost by an item |
 
@@ -373,6 +379,13 @@ What cannot have the tag, or has it already, is left out and counted. All of
 it is judged again when the user approves; if a tag the request showed as new
 was made since, or one it used is gone, nothing changes and the assistant has
 to ask again.
+
+A tag says nothing more on an item that has one under it: a search for
+`clothing` finds what has `clothing.shirt`. When a request puts tags on, it
+counts the items that end up with a tag and one under it, whichever of the two
+it puts there ("Items that end up with a tag and one under it: 68"). Nothing is
+refused for it. An item the request gives neither of them is not counted, nor
+is one that loses the other tag in the same request.
 
 A new tag's name shows whole in the request. It may not hold a letter that
 draws nothing, nor more than three accents on one letter.

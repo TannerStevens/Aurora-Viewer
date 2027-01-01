@@ -18691,6 +18691,10 @@ agent-link-do-tag = { $count ->
     [one] Étiqueter { $shown } objet
    *[other] Étiqueter { $shown } objets
     }
+agent-link-do-change-tags = { $count ->
+    [one] Modifier les étiquettes de { $shown } objet
+   *[other] Modifier les étiquettes de { $shown } objets
+    }
 agent-link-do-untag = { $count ->
     [one] Retirer une étiquette de { $shown } objet
    *[other] Retirer une étiquette de { $shown } objets
@@ -18751,6 +18755,8 @@ agent-link-tags-in-folders = { $count ->
     }
 agent-link-line-left-tagged = Laissés, déjà étiquetés :
 agent-link-line-left-not-tagged = Laissés, sans l’étiquette :
+agent-link-line-left-as-asked = Laissés, déjà comme demandé :
+agent-link-line-tag-and-under = Objets qui auront une étiquette et une autre sous celle-ci :
 agent-link-line-left-not-taggable = Laissés, dans la Corbeille ou dossiers :
 agent-link-line-tag = Avec l’étiquette :
 agent-link-line-tagged = Étiquetés :
