@@ -16367,6 +16367,19 @@ inventory-tags-merge-confirm = { $count ->
    *[other] 「{ $into }」は既にあります。「{ $tag }」を統合しますか？{ $count }個のアイテムが移ります。
 }
 inventory-tags-merge = 統合
+inventory-tags-note = 説明とノートカード
+inventory-tags-description-hint = このタグの用途
+inventory-tags-description-left = { $count ->
+   *[other] 残り{ $count }文字
+}
+inventory-tags-notecard-open = ノートカードを開く
+inventory-tags-notecard-link = 選択したノートカードをリンク
+inventory-tags-notecard-unlink = リンクを解除
+inventory-tags-notecard-select = このタグにリンクするには、インベントリでノートカードを1つ選択してください。
+inventory-tags-notecard-help = ノートカードはインベントリのアイテムです。本文はこのコンピュータではなくインベントリに保存され、タグにはリンクだけが保存されます。
+inventory-tags-notecard-gone = リンクされたノートカードはごみ箱にあるか、インベントリにありません。
+inventory-tags-notecard-waiting = リンクされたノートカードはまだ読み込まれていません。
+inventory-tags-merge-drops = 両方のタグに説明やノートカードがある場合は、残るタグのものが保持され、もう一方は破棄されます。
 inventory-tags-lost = インベントリにないアイテム（{ $count }）
 inventory-tags-back = 取り戻したアイテムのタグの復元を提案する
 inventory-tags-back-help = コピー不可のアイテムはRezするとインベントリからなくなり、取り戻すと新しいアイテムになります。なくなったタグ付きアイテムと同じ名前であれば、同じタグを付けるかどうかを通知でお知らせします。

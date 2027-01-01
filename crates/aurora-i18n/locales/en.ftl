@@ -16602,6 +16602,20 @@ inventory-tags-merge-confirm = { $count ->
    *[other] “{ $into }” already exists. Merge “{ $tag }” into it? { $count } items move to it.
 }
 inventory-tags-merge = Merge
+inventory-tags-note = Description and notecard
+inventory-tags-description-hint = What this tag is for
+inventory-tags-description-left = { $count ->
+    [one] { $count } character left
+   *[other] { $count } characters left
+}
+inventory-tags-notecard-open = Open the notecard
+inventory-tags-notecard-link = Link the selected notecard
+inventory-tags-notecard-unlink = Unlink
+inventory-tags-notecard-select = Select one notecard in the inventory to link it to this tag.
+inventory-tags-notecard-help = A notecard is an item of your inventory: its text is kept there, not on this computer. Only the link is kept with your tags.
+inventory-tags-notecard-gone = The linked notecard is in the Trash or no longer in the inventory.
+inventory-tags-notecard-waiting = The linked notecard is not loaded yet.
+inventory-tags-merge-drops = Where both tags have a description or a notecard, the one of the tag that stays is kept and the other is dropped.
 inventory-tags-lost = No longer in the inventory ({ $count })
 inventory-tags-back = Offer to restore the tags of items you take back
 inventory-tags-back-help = A no-copy item you rez leaves the inventory, and is a new one when you take it back. If its name is the one of a tagged item that left, a notification offers to give it the same tags.

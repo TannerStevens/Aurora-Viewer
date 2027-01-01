@@ -597,6 +597,155 @@ fn the_window_keeps_its_size() {
     );
 }
 
+fn describe(inv: &mut Inventory, tag: &str, text: &str) {
+    let text = text.into();
+    inv.tags.apply(Change::Describe { tag: path(tag), text }).unwrap();
+}
+
+fn link_to(inv: &mut Inventory, tag: &str, notecard: u128) {
+    let notecard = Some(id(notecard));
+    inv.tags.apply(Change::Link { tag: path(tag), notecard }).unwrap();
+}
+
+fn said(window: &Window, tag: &str) -> (String, Option<u128>) {
+    let tags = &window.inv.tags;
+    let tag = tags.find(&path(tag)).expect("the tag");
+    (tags.description(tag).to_owned(), tags.notecard(tag).map(|id| id.as_u128()))
+}
+
+impl Window {
+    /// Opens the note row of a tag.
+    fn annotate(&mut self, tag: &str) {
+        let editor = self.st.tag_editor.as_mut().unwrap();
+        let tree = std::mem::take(&mut editor.tree);
+        editor.annotate(tree.iter().find(|node| node.path == path(tag)).expect("its row"));
+        editor.tree = tree;
+        self.frames(3);
+    }
+}
+
+#[test]
+fn a_description_is_written_under_its_tag() {
+    let mut window = Window::new(inventory(), &[8100]);
+    window.annotate("build");
+    assert!(window.shows("build"), "its row stays");
+    window.write("Things\nto  build");
+    window.key(Key::Enter);
+    assert_eq!(said(&window, "build").0, "Things to build");
+    assert!(window.editor().note.is_none());
+    // given up by Escape alone, not by a click elsewhere
+    window.annotate("build");
+    window.write(" more");
+    window.click_row("demo");
+    assert!(window.editor().note.is_some());
+    assert!(tags_of(&window.inv, 8100).contains(&"demo"), "no click on the row");
+    window.key(Key::Escape);
+    assert!(window.editor().note.is_some(), "pressed elsewhere");
+    window.click("Things to build more");
+    window.key(Key::Escape);
+    assert!(window.editor().note.is_none() && window.st.tag_editor.is_some());
+    assert_eq!(said(&window, "build").0, "Things to build");
+    // too long: said, and not saved
+    window.annotate("build");
+    window.write(&"x".repeat(MAX_DESCRIPTION));
+    let long = aurora_i18n::tr!("inventory-tags-error-description-long", max = MAX_DESCRIPTION);
+    assert!(window.shows(&long));
+    window.key(Key::Enter);
+    assert!(window.editor().note.is_some());
+    // saved empty: none
+    window.st.tag_editor.as_mut().unwrap().note.as_mut().unwrap().text.clear();
+    window.click(aurora_i18n::tr!("common-save"));
+    assert_eq!(said(&window, "build").0, "");
+}
+
+#[test]
+fn a_tag_is_linked_to_the_one_notecard_selected() {
+    // 8103 is a notecard
+    let mut window = Window::new(inventory(), &[8100]);
+    window.annotate("build.script");
+    let link = aurora_i18n::tr!("inventory-tags-notecard-link");
+    window.write("kept");
+    window.click(link);
+    assert_eq!(said(&window, "build.script").1, None, "an object is selected");
+    window.st.selection = HashSet::from([id(8100), id(8103)]);
+    window.click(link);
+    assert_eq!(said(&window, "build.script").1, None, "two items are");
+    window.st.selection = HashSet::from([id(8103)]);
+    window.click(link);
+    assert_eq!(said(&window, "build.script"), (String::new(), Some(8103)));
+    assert_eq!(window.editor().note.as_ref().unwrap().text, "kept");
+    assert!(window.shows(&rules::name(&window.inv, id(8103))));
+    window.click(aurora_i18n::tr!("inventory-tags-notecard-unlink"));
+    assert_eq!(said(&window, "build.script").1, None);
+}
+
+#[test]
+fn a_linked_notecard_opens_from_the_row_and_says_when_it_is_gone() {
+    let mut inv = inventory();
+    link_to(&mut inv, "demo", 8103);
+    link_to(&mut inv, "build", 9999);
+    for folder in inv.folders.values_mut() {
+        folder.state = crate::world::inventory::FetchState::Fetched;
+    }
+    let mut window = Window::new(inv, &[8103]);
+    window.annotate("demo");
+    let open = window.at(aurora_i18n::tr!("inventory-tags-notecard-open"));
+    let p = crate::theme::Theme::default().palette();
+    let mut actions = Vec::new();
+    let Window { frames, inv, st, prefs } = &mut window;
+    frames.click(open, |ui| show(ui.ctx(), &p, inv, st, prefs, &mut actions));
+    assert!(matches!(actions.as_slice(), [InvAction::Preview(item, _)] if *item == id(8103)));
+
+    // not all read yet: no warning, nothing to unlink
+    let unlink = aurora_i18n::tr!("inventory-tags-notecard-unlink");
+    window.annotate("build");
+    assert!(window.shows(aurora_i18n::tr!("inventory-tags-notecard-waiting")) && !window.shows(unlink));
+    window.inv.set_background_idle(true);
+    assert!(window.shows(aurora_i18n::tr!("inventory-tags-notecard-gone")) && window.shows(unlink));
+    window.click(aurora_i18n::tr!("inventory-tags-notecard-link"));
+    assert_eq!(said(&window, "build").1, Some(8103));
+    // in the Trash
+    let trash = rules::system(&window.inv, 14).unwrap();
+    window.inv.items.get_mut(&id(8103)).unwrap().parent = trash;
+    window.inv.generation += 1;
+    assert!(window.shows(aurora_i18n::tr!("inventory-tags-notecard-gone")));
+    window.click(unlink);
+    assert_eq!(said(&window, "build").1, None);
+}
+
+#[test]
+fn a_description_is_told_where_its_tag_is() {
+    let mut inv = inventory();
+    describe(&mut inv, "demo", "Shown to visitors");
+    let mut window = Window::new(inv, &[8100]);
+    let texts = window.frame(Vec::new());
+    let places: Vec<_> = texts.iter().filter(|t| t.source == "demo").map(|t| t.rect.center()).collect();
+    assert_eq!(places.len(), 2, "its pill and its row");
+    let p = crate::theme::Theme::default().palette();
+    for at in places {
+        let Window { frames, inv, st, prefs } = &mut window;
+        let texts = frames.hover(at, |ui| show(ui.ctx(), &p, inv, st, prefs, &mut Vec::new()));
+        assert!(texts.iter().any(|t| t.source.contains("Shown to visitors")));
+    }
+}
+
+#[test]
+fn a_merge_says_when_it_drops_a_note() {
+    let mut inv = inventory();
+    let drops = |inv: &Inventory| inv.tags.merge_drops(&path("build"), &path("demo"));
+    inv.tags.apply(Change::Create { tag: path("demo.script") }).unwrap();
+    describe(&mut inv, "build.script", "one");
+    link_to(&mut inv, "demo.script", 8103);
+    assert!(!drops(&inv), "one each");
+    describe(&mut inv, "demo.script", "one");
+    assert!(!drops(&inv), "the same");
+    describe(&mut inv, "demo.script", "two");
+    assert!(drops(&inv), "under the tags merged");
+    let mut window = Window::new(inv, &[]);
+    window.st.tag_editor.as_mut().unwrap().merge = Some((path("build"), path("demo")));
+    assert!(window.shows(aurora_i18n::tr!("inventory-tags-merge-drops")));
+}
+
 /// An inventory window that browses `tag`.
 fn browsing(inv: &Inventory, tag: &str) -> InventoryUi {
     let mut st = InventoryUi::default();

@@ -16619,6 +16619,20 @@ inventory-tags-merge-confirm = { $count ->
    *[other] « { $into } » existe déjà. Y fusionner « { $tag } » ? { $count } éléments y passent.
 }
 inventory-tags-merge = Fusionner
+inventory-tags-note = Description et note
+inventory-tags-description-hint = À quoi sert cette étiquette
+inventory-tags-description-left = { $count ->
+    [one] { $count } caractère restant
+   *[other] { $count } caractères restants
+}
+inventory-tags-notecard-open = Ouvrir la note
+inventory-tags-notecard-link = Lier la note sélectionnée
+inventory-tags-notecard-unlink = Délier
+inventory-tags-notecard-select = Sélectionnez une seule note dans l’inventaire pour la lier à cette étiquette.
+inventory-tags-notecard-help = Une note est un objet de votre inventaire : son texte y est conservé, pas sur cet ordinateur. Seul le lien est conservé avec vos étiquettes.
+inventory-tags-notecard-gone = La note liée est dans la corbeille ou n’est plus dans l’inventaire.
+inventory-tags-notecard-waiting = La note liée n’est pas encore chargée.
+inventory-tags-merge-drops = Quand les deux étiquettes ont une description ou une note, celle de l’étiquette qui reste est conservée et l’autre est abandonnée.
 inventory-tags-lost = Absents de l’inventaire ({ $count })
 inventory-tags-back = Proposer de rendre leurs étiquettes aux objets repris
 inventory-tags-back-help = Un objet non copiable que vous posez dans le monde quitte l’inventaire, et devient un nouvel objet quand vous le reprenez. S’il porte le nom d’un objet étiqueté qui est parti, une notification propose de lui donner les mêmes étiquettes.

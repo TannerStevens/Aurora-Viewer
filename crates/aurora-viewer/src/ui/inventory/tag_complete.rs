@@ -59,14 +59,21 @@ pub(super) fn keys(ui: &egui::Ui, rows: usize, picked: &mut Option<usize>) -> Ke
     keys
 }
 
+/// What the hover of a row says; empty for nothing.
+pub(super) type About<'a> = &'a dyn Fn(usize) -> &'a str;
+
 /// The rows where `ui` is; the one clicked.
-pub(super) fn rows(ui: &mut egui::Ui, p: &Palette, labels: &[&str], picked: Option<usize>) -> Option<usize> {
+fn rows(ui: &mut egui::Ui, p: &Palette, labels: &[&str], about: About, picked: Option<usize>) -> Option<usize> {
     let mut clicked = None;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for (i, label) in labels.iter().enumerate() {
-            if menu::suggestion_row(ui, p, "tags-filled", label, "", picked == Some(i)).clicked() {
+            let row = menu::suggestion_row(ui, p, "tags-filled", label, "", picked == Some(i));
+            if row.clicked() {
                 clicked = Some(i);
+            }
+            if !about(i).is_empty() {
+                row.on_hover_text(about(i));
             }
         }
     });
@@ -74,7 +81,15 @@ pub(super) fn rows(ui: &mut egui::Ui, p: &Palette, labels: &[&str], picked: Opti
 }
 
 /// The rows in an overlay under `field`; the one clicked.
-pub(super) fn popup(ui: &egui::Ui, p: &Palette, id: egui::Id, field: Rect, labels: &[&str], picked: Option<usize>) -> Option<usize> {
+pub(super) fn popup(
+    ui: &egui::Ui,
+    p: &Palette,
+    id: egui::Id,
+    field: Rect,
+    labels: &[&str],
+    about: About,
+    picked: Option<usize>,
+) -> Option<usize> {
     let mut clicked = None;
     egui::Area::new(id)
         .fade_in(false)
@@ -84,7 +99,7 @@ pub(super) fn popup(ui: &egui::Ui, p: &Palette, id: egui::Id, field: Rect, label
         .show(ui.ctx(), |ui| {
             widgets::overlay(ui, p, egui::Margin::same(4), |ui| {
                 ui.set_min_width(field.width().max(LIST_WIDTH));
-                clicked = rows(ui, p, labels, picked);
+                clicked = rows(ui, p, labels, about, picked);
             });
         });
     clicked
@@ -138,8 +153,8 @@ pub(super) fn value_field(
     if !offered.is_empty() {
         let labels: Vec<&str> = offered.iter().map(String::as_str).collect();
         let clicked = match list {
-            List::Popup => popup(ui, p, id.with("list"), field.rect, &labels, picked),
-            List::Inline => rows(ui, p, &labels, picked),
+            List::Popup => popup(ui, p, id.with("list"), field.rect, &labels, &|_| "", picked),
+            List::Inline => rows(ui, p, &labels, &|_| "", picked),
         };
         chosen = chosen.or_else(|| clicked.and_then(|i| offered.get(i).cloned()));
     }

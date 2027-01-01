@@ -12,12 +12,13 @@ use super::tag_complete;
 use super::*;
 use crate::ui::scroll_area::ScrollArea;
 use crate::ui::widgets::{self, ActionKind, Floater, TagPill};
-use crate::world::inventory::tags::lost::{Found, Lost, lost};
+use crate::world::inventory::tags::lost::{Found, Lost, lost, whole};
 use crate::world::inventory::tags::{
-    Change, MAX_DESCRIPTION, MAX_PATH, MAX_SEGMENT, MAX_SEGMENTS, PathError, Refused, Snapshot, TagPath, Tags, snapshot, taggable,
+    Change, MAX_DESCRIPTION, MAX_PATH, MAX_SEGMENT, MAX_SEGMENTS, PathError, Refused, Snapshot, TagPath, Tags, described, snapshot,
+    taggable,
 };
 use egui::Sense;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The paths offered under the add field, "Create" apart.
 const OFFERED: usize = 8;
@@ -26,6 +27,10 @@ const SIZE: Vec2 = Vec2::new(380.0, 460.0);
 const PILLS: f32 = 3.0 * widgets::TAG_PILL + 2.0 * GAP;
 const GAP: f32 = 4.0;
 const ROW: f32 = 24.0;
+/// The marks of a tag that has a description or a notecard, after its count.
+const GLYPH: f32 = 18.0;
+const DESCRIPTION: &str = "info-circle-filled";
+const NOTECARD: &str = "file-text-filled";
 /// The lost items in sight, the others being scrolled to.
 const LOST_ROWS: f32 = 5.0;
 /// The lines of pills of the details and the properties.
@@ -122,6 +127,8 @@ struct Summary {
     name: Option<String>,
     /// Each item once: an entry that shows it (a link or itself), and its id.
     items: Vec<(Uuid, Uuid)>,
+    /// The one item, when it is a notecard: what a tag can be linked to.
+    notecard: Option<Uuid>,
     /// The tags some of them have, by path, and how many have it.
     tags: Vec<(TagPath, usize)>,
     /// These and the ones above them, by path, and how many items have it or
@@ -223,6 +230,28 @@ pub(super) struct Node {
     pub(super) items: usize,
     /// It has tags under it.
     pub(super) branch: bool,
+    pub(super) description: String,
+    /// The item of the notecard linked to it.
+    notecard: Option<Uuid>,
+}
+
+/// A notecard linked to a tag.
+#[derive(Clone, Debug, PartialEq)]
+enum Card {
+    /// In the inventory, under this name.
+    There(String),
+    /// Not there, but the inventory is not all read yet.
+    Unknown,
+    /// Gone, or in the Trash.
+    Gone,
+}
+
+fn card(inv: &Inventory, id: Uuid) -> Card {
+    match inv.items.get(&id) {
+        Some(item) if item.asset_type == 7 && taggable(inv, id) == Some(id) => Card::There(rules::name(inv, id)),
+        None if !whole(inv) => Card::Unknown,
+        _ => Card::Gone,
+    }
 }
 
 struct Rename {
@@ -230,6 +259,17 @@ struct Rename {
     text: String,
     /// The field takes the keyboard this frame.
     focus: bool,
+    error: Option<String>,
+}
+
+/// The description of a tag being written, under its row.
+struct Note {
+    tag: TagPath,
+    text: String,
+    /// The field takes the keyboard this frame.
+    focus: bool,
+    /// It had it at the last one.
+    focused: bool,
     error: Option<String>,
 }
 
@@ -243,6 +283,8 @@ pub(super) struct Editor {
     /// The revision `tree` shows.
     tree_of: u64,
     tree: Vec<Node>,
+    /// The notecards linked to the tags.
+    cards: HashMap<Uuid, Card>,
     /// The tagged items that are gone, and what they were looked for in: the
     /// tags' revision and the inventory's state.
     lost: Found,
@@ -258,6 +300,7 @@ pub(super) struct Editor {
     listed: bool,
     error: Option<String>,
     rename: Option<Rename>,
+    note: Option<Note>,
     delete: Option<TagPath>,
     /// A tag and the one it was renamed to, which exists: asks to merge.
     merge: Option<(TagPath, TagPath)>,
@@ -277,6 +320,11 @@ enum Ask {
     Rename(TagPath, TagPath),
     Merge(TagPath, TagPath),
     Delete(TagPath),
+    Describe(TagPath, String),
+    /// Links the tag to this notecard, or to none.
+    Link(TagPath, Option<Uuid>),
+    /// The window of a notecard, not a change.
+    Open(Uuid),
     Undo,
     /// Takes every tag off these items, which are gone.
     Forget(Vec<Uuid>),
@@ -300,6 +348,7 @@ impl Editor {
             summary: Summary::default(),
             tree_of: 0,
             tree: Vec::new(),
+            cards: HashMap::new(),
             lost: Found::Items(Vec::new()),
             lost_of: None,
             lost_open: false,
@@ -310,6 +359,7 @@ impl Editor {
             listed: false,
             error: None,
             rename: None,
+            note: None,
             delete: None,
             merge: None,
             asked: false,
@@ -336,7 +386,8 @@ impl Editor {
             self.summary = summary(inv, entries);
         }
         let lost_of = Some((revision, inv.generation, inv.too_big.len(), inv.retrying_folders.len()));
-        if self.lost_of != lost_of {
+        let moved = self.lost_of != lost_of;
+        if moved {
             self.lost_of = lost_of;
             let count = |found: &Found| match found {
                 Found::Items(lost) => lost.len(),
@@ -354,6 +405,9 @@ impl Editor {
             if self.rename.as_ref().is_some_and(|rename| gone(&rename.from)) {
                 self.rename = None;
             }
+            if self.note.as_ref().is_some_and(|note| gone(&note.tag)) {
+                self.note = None;
+            }
             if self.delete.as_ref().is_some_and(gone) {
                 self.delete = None;
             }
@@ -361,6 +415,31 @@ impl Editor {
                 self.merge = None;
             }
         }
+        if moved {
+            let linked = self.tree.iter().filter_map(|node| node.notecard);
+            self.cards = linked.map(|id| (id, card(inv, id))).collect();
+        }
+    }
+
+    /// One question at a time: those under the rows are given up.
+    fn give_up(&mut self) {
+        self.rename = None;
+        self.note = None;
+        self.delete = None;
+        self.merge = None;
+    }
+
+    /// Opens the description and the notecard of the tag, under its row.
+    fn annotate(&mut self, node: &Node) {
+        self.give_up();
+        self.note = Some(Note {
+            tag: node.path.clone(),
+            text: node.description.clone(),
+            focus: true,
+            focused: false,
+            error: None,
+        });
+        self.asked = true;
     }
 
     /// Does what the window asked for; a refusal is said where it was asked.
@@ -372,7 +451,7 @@ impl Editor {
                 inv.tags.undo();
                 return;
             }
-            Ask::Show(_) | Ask::Find(_) | Ask::Export | Ask::Import => return,
+            Ask::Show(_) | Ask::Find(_) | Ask::Open(_) | Ask::Export | Ask::Import => return,
             Ask::Forget(items) => {
                 self.error = step(inv, &items, None);
                 return;
@@ -407,6 +486,8 @@ impl Editor {
             Ask::Create(tag) => Change::Create { tag },
             Ask::Rename(tag, to) => Change::Rename { tag, to },
             Ask::Delete(tag) => Change::Delete { tag },
+            Ask::Describe(tag, text) => Change::Describe { tag, text },
+            Ask::Link(tag, notecard) => Change::Link { tag, notecard },
         };
         let named = match &change {
             Change::Rename { to, .. } => to.clone(),
@@ -414,8 +495,13 @@ impl Editor {
             Change::Describe { tag, .. } | Change::Link { tag, .. } => tag.clone(),
         };
         let renames = matches!(change, Change::Rename { .. });
+        let describes = matches!(change, Change::Describe { .. });
+        // (what is typed in the description stays)
+        let links = matches!(change, Change::Link { .. });
         match inv.tags.apply(change) {
             Ok(_) if renames => self.rename = None,
+            Ok(_) if describes => self.note = None,
+            Ok(_) if links => {}
             Ok(_) => {
                 self.delete = None;
                 self.merge = None;
@@ -441,7 +527,10 @@ impl Editor {
                         rename.error = Some(reason);
                         rename.focus = true;
                     }
-                    _ => self.error = Some(reason),
+                    _ => match &mut self.note {
+                        Some(note) if describes || links => note.error = Some(reason),
+                        _ => self.error = Some(reason),
+                    },
                 }
             }
         }
@@ -520,9 +609,14 @@ fn summary(inv: &Inventory, entries: &HashSet<Uuid>) -> Summary {
         [(entry, item)] => Some(rules::name(inv, if inv.items.contains_key(item) { *item } else { *entry })),
         _ => None,
     };
+    let notecard = match items.as_slice() {
+        [(_, item)] => inv.items.get(item).filter(|it| it.asset_type == 7).map(|it| it.id),
+        _ => None,
+    };
     Summary {
         name,
         items,
+        notecard,
         tags,
         covered,
     }
@@ -541,6 +635,8 @@ pub(super) fn tree(tags: &Tags) -> Vec<Node> {
             depth,
             items: totals.get(&tag).copied().unwrap_or(0),
             branch: !children.is_empty(),
+            description: tags.description(tag).to_owned(),
+            notecard: tags.notecard(tag),
         });
         left.extend(children.iter().rev().map(|child| (*child, depth + 1)));
     }
@@ -607,6 +703,7 @@ pub(super) fn show(
         Some(Ask::Show(tag)) => browse_from(inv, st, prefs, tag, actions),
         Some(Ask::Export) => actions.push(InvAction::ExportTags),
         Some(Ask::Import) => actions.push(InvAction::ImportTags),
+        Some(Ask::Open(id)) => actions.push(InvAction::Preview(id, Some(clipboard::focus_id(st)))),
         Some(Ask::Find(name)) => find_from(inv, st, prefs, name, actions),
         Some(ask) => editor.perform(inv, ask),
         None => {}
@@ -618,6 +715,11 @@ pub(super) fn show(
 
 fn note(ui: &mut egui::Ui, text: impl Into<String>, color: egui::Color32) {
     ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).wrap());
+}
+
+/// What the tag `path` is for, if the user said it.
+fn about<'a>(tags: &'a Tags, path: &TagPath) -> Option<&'a str> {
+    tags.find(path).map(|tag| tags.description(tag)).filter(|text| !text.is_empty())
 }
 
 impl Editor {
@@ -635,9 +737,9 @@ impl Editor {
             if tags.read_only() {
                 note(ui, aurora_i18n::tr!("inventory-tags-read-only"), p.warn);
             }
-            ask = self.pills(ui, p, editable);
+            ask = self.pills(ui, p, tags, editable);
             ask = self.add_field(ui, p, tags, editable).or(ask);
-            ask = self.all_tags(ui, p, editable).or(ask);
+            ask = self.all_tags(ui, p, tags, editable).or(ask);
         }
         let any = !self.tree.is_empty();
         footer.show(ui, |ui| {
@@ -670,7 +772,7 @@ impl Editor {
 
     /// The tags of the items. One that only some have says how many; a click
     /// gives it to the others, its cross takes it off those that have it.
-    fn pills(&self, ui: &mut egui::Ui, p: &Palette, editable: bool) -> Option<Ask> {
+    fn pills(&self, ui: &mut egui::Ui, p: &Palette, tags: &Tags, editable: bool) -> Option<Ask> {
         let all = self.summary.items.len();
         if all == 0 {
             return None;
@@ -697,6 +799,7 @@ impl Editor {
                             note: count.as_deref(),
                             dim: partial,
                             click: (partial && editable).then(|| aurora_i18n::tr!("inventory-tags-give-all")),
+                            about: about(tags, tag),
                             remove: editable.then(|| aurora_i18n::tr!("inventory-tags-remove")),
                             max_width,
                         };
@@ -816,9 +919,9 @@ impl Editor {
         self.listed = !offered.is_empty();
         if self.listed {
             let labels: Vec<&str> = offered.iter().map(|offer| offer.label.as_str()).collect();
-            if let Some(offer) =
-                tag_complete::popup(ui, p, id.with("list"), field.rect, &labels, self.picked).and_then(|row| offered.get(row))
-            {
+            let tip = |row: usize| offered.get(row).and_then(|offer| about(tags, &offer.tag)).unwrap_or_default();
+            let clicked = tag_complete::popup(ui, p, id.with("list"), field.rect, &labels, &tip, self.picked);
+            if let Some(offer) = clicked.and_then(|row| offered.get(row)) {
                 ask = Some(offer.ask());
                 field.request_focus();
             }
@@ -915,17 +1018,14 @@ impl Editor {
         });
         section.header.on_hover_text(aurora_i18n::tr!("inventory-tags-lost-help"));
         if forget_all && !self.forget_all {
-            // one question at a time
-            self.rename = None;
-            self.delete = None;
-            self.merge = None;
+            self.give_up();
         }
         self.forget_all = forget_all;
         ask
     }
 
     /// Every tag, to give it, show its items, rename and delete it.
-    fn all_tags(&mut self, ui: &mut egui::Ui, p: &Palette, editable: bool) -> Option<Ask> {
+    fn all_tags(&mut self, ui: &mut egui::Ui, p: &Palette, tags: &Tags, editable: bool) -> Option<Ask> {
         let mut ask = None;
         widgets::collapsing(ui, p, "inventory_tags_all", aurora_i18n::tr!("inventory-tags-all"), true, |ui| {
             if self.tree.is_empty() {
@@ -940,7 +1040,7 @@ impl Editor {
                     let tree = std::mem::take(&mut self.tree);
                     // (read before the rows: the press that gives up a rename
                     // is no click on the row under it)
-                    let asking = self.rename.is_some() || self.delete.is_some() || self.merge.is_some();
+                    let asking = self.rename.is_some() || self.note.is_some() || self.delete.is_some() || self.merge.is_some();
                     let ticks = editable && !self.summary.items.is_empty();
                     for node in &tree {
                         let top = ui.cursor().min;
@@ -949,11 +1049,14 @@ impl Editor {
                         } else if self.delete.as_ref().is_some_and(|tag| *tag == node.path) {
                             ask = self.delete_row(ui, p, node).or(ask.take());
                         } else if self.merge.as_ref().is_some_and(|(from, _)| *from == node.path) {
-                            ask = self.merge_row(ui, p, node).or(ask.take());
+                            ask = self.merge_row(ui, p, tags, node).or(ask.take());
                         } else {
                             let tick = ticks.then(|| self.summary.tick(&node.path));
                             ask = self.node_row(ui, p, node, editable, tick, asking).or(ask.take());
-                            continue;
+                            if self.note.as_ref().is_none_or(|note| note.tag != node.path) {
+                                continue;
+                            }
+                            ask = self.note_row(ui, p, node, editable).or(ask.take());
                         }
                         // (its buttons could be under the last row in sight)
                         if self.rename.is_none() && std::mem::take(&mut self.asked) {
@@ -1001,7 +1104,7 @@ impl Editor {
         let buttons = match (hot, editable) {
             (false, _) => 0.0,
             (true, false) => 28.0,
-            (true, true) => 76.0,
+            (true, true) => 100.0,
         };
         let mut x = rect.left() + 12.0 + node.depth as f32 * 14.0;
         if let Some(tick) = tick {
@@ -1023,14 +1126,54 @@ impl Editor {
         let count = ui
             .painter()
             .layout_no_wrap(aurora_i18n::integer(node.items as i64), egui::FontId::proportional(12.0), p.muted);
-        let room = rect.right() - buttons - 6.0 - x - count.size().x - 8.0;
+        let glyphs = [!node.description.is_empty(), node.notecard.is_some()];
+        let noted = glyphs.iter().filter(|shown| **shown).count() as f32 * GLYPH;
+        let room = rect.right() - buttons - 6.0 - x - count.size().x - 8.0 - noted;
         let name = widgets::elided_galley(ui, RichText::new(node.path.leaf()).font(font).color(p.ink), room);
         let cut = name.elided;
         let width = name.size().x;
         widgets::paint_row_text(ui.painter(), name, x, rect.center().y, p.ink);
+        let mut after = x + width + 8.0 + count.size().x + 2.0;
         widgets::paint_row_text(ui.painter(), count, x + width + 8.0, rect.center().y, p.muted);
+        if glyphs[0] {
+            let center = egui::pos2(after + GLYPH / 2.0, rect.center().y);
+            widgets::paint_glyph(ui.painter(), DESCRIPTION, center, 12.0, p.muted);
+            after += GLYPH;
+        }
+        if let Some(id) = node.notecard {
+            let place = egui::Rect::from_min_size(egui::pos2(after, rect.top()), Vec2::new(GLYPH, ROW));
+            let missing = self.cards.get(&id) == Some(&Card::Gone);
+            let there = matches!(self.cards.get(&id), Some(Card::There(_)));
+            // (over the row: it takes its own clicks)
+            let glyph = ui.interact(
+                place,
+                ui.make_persistent_id(("inventory_tags_card", node.path.as_str())),
+                Sense::click(),
+            );
+            let ink = match glyph.hovered() {
+                _ if missing => p.warn,
+                true => p.ink,
+                false => p.muted,
+            };
+            widgets::paint_glyph(ui.painter(), NOTECARD, place.center(), 12.0, ink);
+            if glyph.clicked() {
+                if there {
+                    ask = Some(Ask::Open(id));
+                } else if editable {
+                    self.annotate(node);
+                }
+            }
+            glyph.on_hover_text(match self.cards.get(&id) {
+                Some(Card::There(name)) => format!("{name}\n{}", aurora_i18n::tr!("inventory-tags-notecard-open")),
+                Some(Card::Gone) => aurora_i18n::tr!("inventory-tags-notecard-gone").to_owned(),
+                _ => aurora_i18n::tr!("inventory-tags-notecard-waiting").to_owned(),
+            });
+        }
         if cut || node.depth > 0 {
             response = response.on_hover_text(node.path.as_str());
+        }
+        if !node.description.is_empty() {
+            response = response.on_hover_text(&node.description);
         }
         if let Some(tick) = tick.filter(|_| !asking) {
             response.on_hover_ui(|ui| {
@@ -1053,21 +1196,22 @@ impl Editor {
             if node.items == 0 && !node.branch {
                 ask = Some(Ask::Delete(node.path.clone()));
             } else {
-                self.rename = None;
-                self.merge = None;
+                self.give_up();
                 self.delete = Some(node.path.clone());
                 self.asked = true;
             }
         }
         if editable && widgets::icon_button(&mut ui, p, "pencil-filled", aurora_i18n::tr!("common-rename"), true) {
-            self.delete = None;
-            self.merge = None;
+            self.give_up();
             self.rename = Some(Rename {
                 from: node.path.clone(),
                 text: node.path.as_str().to_owned(),
                 focus: true,
                 error: None,
             });
+        }
+        if editable && widgets::icon_button(&mut ui, p, DESCRIPTION, aurora_i18n::tr!("inventory-tags-note"), true) {
+            self.annotate(node);
         }
         if widgets::icon_button(&mut ui, p, "search-filled", aurora_i18n::tr!("inventory-tags-search"), true) {
             ask = Some(Ask::Show(node.path.clone()));
@@ -1118,9 +1262,126 @@ impl Editor {
         ask
     }
 
+    /// What the tag is for, and its notecard. Unlike a rename it is not given
+    /// up by a click elsewhere: the notecard to link is selected in the
+    /// inventory meanwhile.
+    fn note_row(&mut self, ui: &mut egui::Ui, p: &Palette, node: &Node, editable: bool) -> Option<Ask> {
+        let note = self.note.as_mut()?;
+        let id = ui.make_persistent_id("inventory_tags_description");
+        let focused = ui.memory(|m| m.has_focus(id));
+        // taken before the field is drawn: Enter is no line of it, and no
+        // dialog behind closes on Escape (egui took the focus on it already).
+        // An Escape pressed in the inventory meanwhile is not for the field.
+        let escape = note.focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let enter = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        ui.add_space(GAP);
+        let field = ui.add(
+            egui::TextEdit::multiline(&mut note.text)
+                .id(id)
+                .return_key(None)
+                .desired_rows(3)
+                .desired_width(ui.available_width())
+                .hint_text(aurora_i18n::tr!("inventory-tags-description-hint")),
+        );
+        if field.changed() {
+            note.error = None;
+        }
+        if std::mem::take(&mut note.focus) {
+            field.request_focus();
+            caret(ui.ctx(), id, &note.text, false);
+        }
+        note.focused = field.has_focus();
+        let used = described(&note.text).chars().count();
+        let fits = used <= MAX_DESCRIPTION;
+        let size = Vec2::new(0.0, ROW);
+        let (mut ask, mut done) = (None, escape);
+        ui.add_space(GAP);
+        ui.horizontal(|ui| {
+            let save = aurora_i18n::tr!("common-save");
+            let save = widgets::action_button_if(ui, p, "", save, ActionKind::Primary, size, editable && fits).clicked();
+            if save || enter && editable && fits {
+                ask = Some(Ask::Describe(note.tag.clone(), note.text.clone()));
+            }
+            done |= widgets::action_button(ui, p, "", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked();
+            if fits {
+                let left = aurora_i18n::tr!("inventory-tags-description-left", count = MAX_DESCRIPTION - used);
+                ui.label(RichText::new(left).size(12.0).color(p.muted));
+            }
+        });
+        if !fits {
+            note_over(ui, p);
+        }
+        if let Some(error) = &note.error {
+            self::note(ui, error, p.warn);
+        }
+        ui.add_space(GAP);
+        ask = self.notecard_part(ui, p, node, editable).or(ask);
+        ui.add_space(GAP);
+        if done {
+            self.note = None;
+        }
+        ask
+    }
+
+    /// The notecard linked to the tag, to open or to unlink, or the one
+    /// selected in the inventory, to link.
+    fn notecard_part(&self, ui: &mut egui::Ui, p: &Palette, node: &Node, editable: bool) -> Option<Ask> {
+        let size = Vec2::new(0.0, ROW);
+        let help = aurora_i18n::tr!("inventory-tags-notecard-help");
+        let mut ask = None;
+        let link = |ui: &mut egui::Ui, label: &str| {
+            let selected = self.summary.notecard;
+            let button = widgets::action_button_if(ui, p, NOTECARD, label, ActionKind::Flat, size, editable && selected.is_some());
+            let clicked = button.clicked();
+            if selected.is_some() {
+                button.on_hover_text(help);
+            } else {
+                button.on_hover_text(format!("{}\n{help}", aurora_i18n::tr!("inventory-tags-notecard-select")));
+            }
+            selected.filter(|_| clicked)
+        };
+        let Some(id) = node.notecard else {
+            let chosen = link(ui, aurora_i18n::tr!("inventory-tags-notecard-link"))?;
+            return Some(Ask::Link(node.path.clone(), Some(chosen)));
+        };
+        let card = self.cards.get(&id).unwrap_or(&Card::Unknown);
+        match card {
+            Card::There(name) => {
+                ui.horizontal(|ui| {
+                    let (_, place) = ui.allocate_space(Vec2::splat(14.0));
+                    widgets::paint_glyph(ui.painter(), NOTECARD, place.center(), 13.0, p.muted);
+                    let name = egui::Label::new(RichText::new(name).size(13.0).color(p.ink)).truncate();
+                    ui.add(name).on_hover_text(help);
+                });
+            }
+            Card::Unknown => note(ui, aurora_i18n::tr!("inventory-tags-notecard-waiting"), p.muted),
+            Card::Gone => note(ui, aurora_i18n::tr!("inventory-tags-notecard-gone"), p.warn),
+        }
+        if *card == Card::Unknown {
+            return None;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if *card == Card::Gone {
+                if let Some(chosen) = link(ui, aurora_i18n::tr!("inventory-tags-notecard-link")) {
+                    ask = Some(Ask::Link(node.path.clone(), Some(chosen)));
+                }
+            } else {
+                let open = aurora_i18n::tr!("inventory-tags-notecard-open");
+                if widgets::action_button(ui, p, "", open, ActionKind::Flat, size).clicked() {
+                    ask = Some(Ask::Open(id));
+                }
+            }
+            let unlink = aurora_i18n::tr!("inventory-tags-notecard-unlink");
+            if widgets::action_button_if(ui, p, "", unlink, ActionKind::Flat, size, editable).clicked() {
+                ask = Some(Ask::Link(node.path.clone(), None));
+            }
+        });
+        ask
+    }
+
     /// The tag was given the name of another: they become one, or nothing
     /// changes.
-    fn merge_row(&mut self, ui: &mut egui::Ui, p: &Palette, node: &Node) -> Option<Ask> {
+    fn merge_row(&mut self, ui: &mut egui::Ui, p: &Palette, tags: &Tags, node: &Node) -> Option<Ask> {
         let (from, to) = self.merge.clone()?;
         let question = aurora_i18n::tr!(
             "inventory-tags-merge-confirm",
@@ -1131,6 +1392,9 @@ impl Editor {
         let (mut ask, mut cancel) = (None, false);
         ui.add_space(GAP);
         note(ui, question, p.ink);
+        if tags.merge_drops(&from, &to) {
+            note(ui, aurora_i18n::tr!("inventory-tags-merge-drops"), p.warn);
+        }
         ui.add_space(GAP);
         ui.horizontal(|ui| {
             let size = Vec2::new(0.0, ROW);
@@ -1171,6 +1435,12 @@ impl Editor {
         }
         ask
     }
+}
+
+/// The description typed is too long to be saved.
+fn note_over(ui: &mut egui::Ui, p: &Palette) {
+    let reason = aurora_i18n::tr!("inventory-tags-error-description-long", max = MAX_DESCRIPTION);
+    note(ui, reason, p.warn);
 }
 
 /// An item that is gone, its tags after its name, and its buttons.
@@ -1278,9 +1548,10 @@ pub(super) fn row(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, prefs: &Inven
         return asked;
     }
     let room = ui.available_width();
-    fn pill<'a>(label: &'a str, click: &'a str, max_width: f32) -> TagPill<'a> {
+    fn pill<'a>(label: &'a str, about: Option<&'a str>, click: &'a str, max_width: f32) -> TagPill<'a> {
         TagPill {
             label,
+            about,
             click: Some(click),
             max_width,
             ..Default::default()
@@ -1290,20 +1561,23 @@ pub(super) fn row(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, prefs: &Inven
     let edit = aurora_i18n::tr!("inventory-tags-edit");
     let widths: Vec<f32> = tags
         .iter()
-        .map(|tag| pill(inv.tags.path(*tag).as_str(), find, room).width(ui))
+        .map(|tag| pill(inv.tags.path(*tag).as_str(), None, find, room).width(ui))
         .collect();
-    let shown = fitting(&widths, pill(&format!("+{}", tags.len()), edit, room).width(ui), room);
+    let shown = fitting(&widths, pill(&format!("+{}", tags.len()), None, edit, room).width(ui), room);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(GAP);
         ui.spacing_mut().interact_size.y = widgets::TAG_PILL;
         for tag in &tags[..shown] {
             let tag = inv.tags.path(*tag);
-            if widgets::tag_pill(ui, p, &pill(tag.as_str(), find, room)).0.clicked() {
+            if widgets::tag_pill(ui, p, &pill(tag.as_str(), about(&inv.tags, tag), find, room))
+                .0
+                .clicked()
+            {
                 asked = Some(Asked::Search(tag.clone()));
             }
         }
         if shown < tags.len()
-            && widgets::tag_pill(ui, p, &pill(&format!("+{}", tags.len() - shown), edit, room))
+            && widgets::tag_pill(ui, p, &pill(&format!("+{}", tags.len() - shown), None, edit, room))
                 .0
                 .clicked()
         {

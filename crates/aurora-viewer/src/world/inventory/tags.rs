@@ -411,6 +411,12 @@ impl Tags {
         Ok(step)
     }
 
+    /// Whether [`Tags::merge`] would leave out a description or a notecard of
+    /// `from`, or of a tag under it, as the tag it joins has another.
+    pub fn merge_drops(&self, from: &TagPath, to: &TagPath) -> bool {
+        self.index.merge_drops(from, to)
+    }
+
     /// Takes every tag off `items`, which are no more, and out of the steps
     /// kept: an undo does not tag them again. No step itself. A step left with
     /// nothing to give back stays one: its undo takes it and changes nothing.

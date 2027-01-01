@@ -383,6 +383,24 @@ impl Index {
         Ok(changes)
     }
 
+    /// Whether [`Index::merged`] leaves out what a tag says of itself, for
+    /// the other words or the other notecard of the one it joins.
+    pub fn merge_drops(&self, from: &TagPath, to: &TagPath) -> bool {
+        let Some(tag) = self.find(from).filter(|_| !to.is_or_under(from)) else {
+            return false;
+        };
+        let moved = self.moved(tag, from, to).unwrap_or_default();
+        moved.into_iter().any(|(tag, path)| {
+            let Some(there) = self.find(&path).filter(|_| !path.is_or_under(from)) else {
+                return false;
+            };
+            let (text, other) = (self.description(tag), self.description(there));
+            let words = !text.is_empty() && !other.is_empty() && text != other;
+            let cards = self.notecard(tag).zip(self.notecard(there)).is_some_and(|(a, b)| a != b);
+            words || cards
+        })
+    }
+
     fn rename(&mut self, from: &TagPath, to: &TagPath) -> Result<Vec<Change>, Refused> {
         let tag = self.find(from).ok_or(Refused::UnknownTag)?;
         if from == to {

@@ -312,6 +312,8 @@ pub struct TagPill<'a> {
     pub dim: bool,
     /// Whether a click on the pill does something, and what it says of it.
     pub click: Option<&'a str>,
+    /// More about it, on hover.
+    pub about: Option<&'a str>,
     /// A cross that takes it away, and what it says.
     pub remove: Option<&'a str>,
     /// The widest it may be: its label is cut there, whole on hover.
@@ -399,13 +401,9 @@ pub fn tag_pill(ui: &mut egui::Ui, p: &Palette, pill: &TagPill) -> (egui::Respon
             false
         };
     }
-    // the whole path when it is cut, and what a click does
-    let tip = match (cut, pill.click) {
-        (true, Some(click)) => format!("{}\n{click}", pill.label),
-        (true, None) => pill.label.to_owned(),
-        (false, Some(click)) => click.to_owned(),
-        (false, None) => String::new(),
-    };
+    // the whole path when it is cut, what it is, and what a click does
+    let lines = [cut.then_some(pill.label), pill.about, pill.click];
+    let tip = lines.into_iter().flatten().collect::<Vec<_>>().join("\n");
     if !tip.is_empty() && !on_cross {
         response = response.on_hover_text(tip);
     }

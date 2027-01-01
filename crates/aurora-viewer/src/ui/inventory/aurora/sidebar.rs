@@ -584,6 +584,11 @@ fn tag_tree(ui: &mut egui::Ui, p: &Palette, inv: &mut Inventory, st: &mut Invent
                 st.side.tags.set_open(&node.path, !open);
             }
             tag_target(ui, p, inv, st, &node.path, response.rect);
+            let response = if node.description.is_empty() {
+                response
+            } else {
+                response.on_hover_text(&node.description)
+            };
             menu::context_menu(&response, p, |ui| {
                 if menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("inventory-tags-edit")) {
                     tags::open(st, &[]);
