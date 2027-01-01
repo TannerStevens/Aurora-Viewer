@@ -4,10 +4,10 @@
 //! is asked about, the call of another is refused at once and that one waits
 //! in a list, from which the user picks. The core has one session, always.
 
-use super::{Core, Host, Reply};
+use super::waiting::connection_job;
+use super::{Core, Host, Reply, RequestId};
 use crate::approval;
 use crate::audit::{End, Event};
-use crate::job::State;
 use crate::session::Session;
 use crate::{Now, Refusal, one_line};
 use serde_json::{Value, json};
@@ -26,6 +26,40 @@ struct Caller {
     since: Option<Now>,
     /// Why its session ended, until it is told.
     told: Option<Refusal>,
+    /// Its last request to connect.
+    request: Option<Request>,
+}
+
+/// A request to connect, which the assistant follows as a job.
+#[derive(Clone, Copy)]
+struct Request {
+    /// The session it was for.
+    session: u64,
+    accepted: bool,
+    /// Why that session ended.
+    ended: Option<Refusal>,
+}
+
+impl Request {
+    /// Its state, in the words of the jobs.
+    fn state(&self) -> &'static str {
+        match self.ended {
+            None if self.accepted => "done",
+            None => "waiting_for_the_user",
+            Some(Refusal::ConnectionExpired) => "expired",
+            Some(Refusal::ConnectionRefused | Refusal::UserDisconnected) if !self.accepted => "declined",
+            Some(_) => "cancelled",
+        }
+    }
+}
+
+/// What became of a call before the rules.
+pub(super) enum Gate {
+    /// Its connection has the session, or has just claimed it.
+    Through,
+    Answer(Reply),
+    /// It waits: a poll answers.
+    Held,
 }
 
 /// An assistant that asked while another one had the session.
@@ -81,6 +115,7 @@ impl Core {
             number: self.callers.numbered,
             since: None,
             told: None,
+            request: None,
         });
     }
 
@@ -88,6 +123,7 @@ impl Core {
     pub fn closed(&mut self, host: &mut dyn Host, connection: ConnectionId, now: Now) {
         self.callers.list.retain(|caller| caller.connection != connection);
         self.callers.picked.take_if(|picked| *picked == connection);
+        self.held.retain(|held| held.connection != connection);
         if self.has_session(connection) {
             self.end(host, End::Disconnected, now);
             self.switch(host, now);
@@ -98,6 +134,7 @@ impl Core {
     pub fn close_all(&mut self, host: &mut dyn Host, now: Now) {
         self.callers.list.clear();
         self.callers.picked = None;
+        self.held.clear();
         self.end(host, End::Off, now);
     }
 
@@ -118,20 +155,30 @@ impl Core {
         })
     }
 
-    /// A call before the rules: None when its connection has the session, or
-    /// has just claimed it.
-    pub(super) fn outside(&mut self, connection: ConnectionId, tool: &str, now: Now) -> Option<Reply> {
+    /// A call before the rules. Asking how things stand, or how a job does,
+    /// never makes a request to connect.
+    pub(super) fn outside(&mut self, connection: ConnectionId, request: RequestId, tool: &str, arguments: &Value, now: Now) -> Gate {
         let status = tool == "viewer_status";
-        if let Some(session) = self.session.as_ref().filter(|session| session.connection == connection) {
-            let asks = status && !session.grants.accepted();
-            return asks.then(|| idle("The user has not accepted the connection in the viewer yet."));
+        let own = self.session.as_ref().filter(|session| session.connection == connection);
+        if own.is_some_and(|session| session.grants.accepted()) {
+            return Gate::Through;
+        }
+        if matches!(tool, "job_status" | "job_cancel") {
+            return self.follow_outside(connection, request, tool, arguments, now);
+        }
+        if own.is_some() {
+            return if status {
+                Gate::Answer(idle("The user has not accepted the connection in the viewer yet."))
+            } else {
+                Gate::Through
+            };
         }
         let busy = self.session.is_some();
         let Some(caller) = self.callers.get(connection) else {
-            return Some(Reply::Refused(Refusal::NoSession));
+            return Gate::Answer(Reply::Refused(Refusal::NoSession));
         };
         if status {
-            return Some(idle(if busy {
+            return Gate::Answer(idle(if busy {
                 Refusal::SessionBusy.message()
             } else {
                 "This assistant has no session: its first call of another tool asks the user."
@@ -144,13 +191,54 @@ impl Core {
                 let client = caller.client.clone();
                 self.record(now, Event::Waits { client });
             }
-            return Some(Reply::Refused(told.unwrap_or(Refusal::SessionBusy)));
+            return Gate::Answer(Reply::Refused(told.unwrap_or(Refusal::SessionBusy)));
         }
         if let Some(why) = told {
-            return Some(Reply::Refused(why));
+            return Gate::Answer(Reply::Refused(why));
         }
         self.claim(connection, now);
-        None
+        Gate::Through
+    }
+
+    /// What the last request to connect of `connection` came to, if `job` is
+    /// its id: its session, its state and the answer of `job_status`.
+    pub(super) fn connection_request(&mut self, connection: ConnectionId, job: &str) -> Option<(u64, &'static str, Value)> {
+        let request = self.callers.get(connection)?.request?;
+        if connection_job(request.session) != job {
+            return None;
+        }
+        let state = request.state();
+        let mut body = json!({ "job": job, "state": state });
+        match request.ended {
+            Some(why) => why.write("reason", &mut body),
+            None if request.accepted => body["message"] = json!("The user accepted the connection: send your call again."),
+            None => {}
+        }
+        Some((request.session, state, body))
+    }
+
+    /// Whether the user is asked to accept `connection` now.
+    pub(super) fn waits_for_the_user(&self, connection: ConnectionId) -> bool {
+        let own = self.session.as_ref().filter(|session| session.connection == connection);
+        own.is_some_and(|session| !session.grants.accepted())
+    }
+
+    /// The assistant was told how its request to connect ended.
+    pub(super) fn connection_told(&mut self, connection: ConnectionId) {
+        if let Some(caller) = self.callers.get(connection) {
+            caller.told = None;
+        }
+    }
+
+    /// The answer about a job, for a connection that has no session to have
+    /// jobs in.
+    pub(super) fn no_session(&mut self, connection: ConnectionId) -> Reply {
+        if let Some(session) = self.session.as_ref().filter(|session| session.connection == connection) {
+            return Reply::AwaitingConnection(session.id);
+        }
+        let busy = self.session.is_some();
+        let told = self.callers.get(connection).and_then(|caller| caller.told.take());
+        Reply::Refused(told.unwrap_or(if busy { Refusal::SessionBusy } else { Refusal::NoSession }))
     }
 
     /// The connection has the session from here on. It can do nothing with it
@@ -161,6 +249,11 @@ impl Core {
         let client = caller.client.clone();
         let number = caller.number;
         self.last_session += 1;
+        caller.request = Some(Request {
+            session: self.last_session,
+            accepted: false,
+            ended: None,
+        });
         self.session = Some(Session::new(self.last_session, connection, &client, number, &self.limits, now));
         self.session_jobs_from = self.last_job + 1;
         self.record(now, Event::Connected { client });
@@ -174,6 +267,10 @@ impl Core {
             return false;
         };
         session.grants.accept();
+        let connection = session.connection;
+        if let Some(request) = self.callers.get(connection).and_then(|caller| caller.request.as_mut()) {
+            request.accepted = true;
+        }
         self.record(now, Event::Accepted);
         true
     }
@@ -193,15 +290,7 @@ impl Core {
         }
         self.callers.picked = Some(connection);
         // nothing new of the other one starts
-        let asking: Vec<_> = self
-            .jobs
-            .iter()
-            .filter(|job| job.state == State::Asking)
-            .map(|job| job.id)
-            .collect();
-        for job in asking {
-            self.answer(host, job, false, now);
-        }
+        self.decline_all(host, now);
         self.switch(host, now);
         true
     }
@@ -241,6 +330,9 @@ impl Core {
         };
         if let Some(caller) = self.callers.get(connection) {
             caller.told = Some(refusal);
+            if let Some(request) = &mut caller.request {
+                request.ended = Some(refusal);
+            }
         }
         refusal
     }

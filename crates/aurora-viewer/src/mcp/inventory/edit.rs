@@ -55,6 +55,8 @@ and counted. At most 1000 at once. What it did can be undone with undo_last_batc
         requires: &[],
         accepts: &[EntityKind::Item, EntityKind::Folder],
         each: None,
+        folders: false,
+        sets_in: None,
         unasked: true,
     },
     ToolSpec {
@@ -69,6 +71,8 @@ once at most, and undo_last_batch puts all of it back. What is already there or 
         requires: &[],
         accepts: &[EntityKind::Item, EntityKind::Folder],
         each: Some("moves"),
+        folders: false,
+        sets_in: None,
         unasked: true,
     },
     ToolSpec {
@@ -81,6 +85,8 @@ inventory_move alone. It can be undone with undo_last_batch.",
         requires: &[],
         accepts: &[],
         each: None,
+        folders: false,
+        sets_in: None,
         unasked: true,
     },
 ];

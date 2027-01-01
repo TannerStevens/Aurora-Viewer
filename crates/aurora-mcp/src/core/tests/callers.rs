@@ -56,10 +56,10 @@ fn a_connection_claims_nothing_before_its_first_call() {
     assert_eq!(status.body().as_object().map(|body| body.len()), Some(3), "and nothing else");
     assert!(t.core.session().is_none() && t.waiting().is_empty() && t.events().is_empty());
 
-    assert_eq!(t.plain(12), Reply::AwaitingConnection);
+    assert!(matches!(t.plain(12), Reply::AwaitingConnection(_)));
     assert!(t.core.session().is_some_and(|s| s.client() == "code" && s.number() == 3));
     assert_eq!(t.call("viewer_status", json!({})).body()["active"], json!(false));
-    assert_eq!(t.plain(12), Reply::AwaitingConnection, "the same request");
+    assert!(matches!(t.plain(12), Reply::AwaitingConnection(_)), "the same request");
     assert!(t.viewer.told().is_empty());
     t.accept();
     assert_eq!(t.call("viewer_status", json!({})).body()["active"], json!(true));
@@ -69,7 +69,7 @@ fn a_connection_claims_nothing_before_its_first_call() {
 #[test]
 fn a_request_to_connect_left_without_an_answer_is_declined() {
     let mut t = Test::idle(2);
-    assert_eq!(t.plain(11), Reply::AwaitingConnection);
+    assert!(matches!(t.plain(11), Reply::AwaitingConnection(_)));
     let first = t.core.session().expect("asked").id();
     t.poll(119_000);
     assert!(t.core.session().is_some());
@@ -80,7 +80,7 @@ fn a_request_to_connect_left_without_an_answer_is_declined() {
     assert_eq!(t.events().last(), Some(&Event::Ended(End::Expired)));
     // it is told, then may ask again; the old request accepts nothing
     assert_eq!(t.plain(11), Reply::Refused(Refusal::ConnectionExpired));
-    assert_eq!(t.plain(11), Reply::AwaitingConnection);
+    assert!(matches!(t.plain(11), Reply::AwaitingConnection(_)));
     assert!(!t.core.accept(first, t.now()));
     t.accept();
     // accepted, it does not expire
@@ -117,7 +117,7 @@ fn a_second_assistant_is_refused_and_listed() {
     t.from = 11;
     t.leave();
     assert_eq!(t.waiting(), [(13, 4, false)]);
-    assert_eq!(t.plain(13), Reply::AwaitingConnection);
+    assert!(matches!(t.plain(13), Reply::AwaitingConnection(_)));
     assert!(t.waiting().is_empty());
 }
 

@@ -1,6 +1,7 @@
 //! The tools of the core itself: what the link allows now, the jobs, and
 //! undo. They follow the same rules as the others.
 
+use super::waiting::MAX_WAIT;
 use super::{ApprovedCall, Core, Host, Reply};
 use crate::approval::Proposal;
 use crate::job::JobId;
@@ -38,6 +39,16 @@ fn one_job() -> Value {
     })
 }
 
+/// The same, for a call that may wait for it.
+fn followed_job() -> Value {
+    let mut schema = one_job();
+    schema["properties"]["wait_seconds"] = json!({
+        "type": "number", "minimum": 0, "maximum": MAX_WAIT.as_secs(),
+        "description": "Wait up to this long for the job to leave the state it is in, and answer as soon as it does. Default: 0, answer at once.",
+    });
+    schema
+}
+
 impl Builtin {
     pub fn spec(self) -> ToolSpec {
         let read = |name, description, schema| ToolSpec {
@@ -49,6 +60,8 @@ impl Builtin {
             requires: &[],
             accepts: &[],
             each: None,
+            folders: false,
+            sets_in: None,
             unasked: false,
         };
         match self {
@@ -58,8 +71,18 @@ impl Builtin {
 in this session, what is left of the budgets, and whether a build area is ready. It asks the user nothing.",
                 nothing,
             ),
-            Builtin::JobStatus => read("job_status", "Where a job stands, and its result once it is done.", one_job),
-            Builtin::JobCancel => read("job_cancel", "Cancels a job, or a request the user has not answered.", one_job),
+            Builtin::JobStatus => read(
+                "job_status",
+                "Where a job stands, and its result once it is done. With `wait_seconds` it answers when the state changes, or at the \
+end of the wait: better than calling again and again. It also follows the `job` of a request to connect, and never makes one. \
+`queued` jobs wait for their turn, at `position`: they are worked out when it comes, and may fail then.",
+                followed_job,
+            ),
+            Builtin::JobCancel => read(
+                "job_cancel",
+                "Cancels a job, or a request the user has not answered, shown or still queued.",
+                one_job,
+            ),
             Builtin::Activity => read(
                 "activity_log",
                 "What your own changes did, the newest first, so that you can put things back yourself where undo_last_batch does \
@@ -74,8 +97,10 @@ each change are shown: when `more_things` is there, call again with its `job` to
                 flags: Flags::of(&[Flag::ChangesLocal, Flag::ReachesGrid]),
                 ..read(
                     "undo_last_batch",
-                    "Asks the user to undo your last change of this session: what is still where that change left it goes back. \
-Small changes made without asking are undone together.",
+                    "Asks the user to undo your last change of this session that is not undone yet: what is still where that change left \
+it goes back. Call it again for the change before; the last 8 that the user approved can be undone, and small changes made \
+without asking are undone together. The result says what was `undone`, and how many times it can still be called (`undos_left`). \
+It is refused while a change runs or waits.",
                     nothing,
                 )
             },
@@ -96,11 +121,8 @@ impl Core {
     pub(super) fn run_builtin(&mut self, host: &mut dyn Host, builtin: Builtin, call: &ApprovedCall, now: Now) -> Result<Reply, Refusal> {
         match builtin {
             Builtin::Status => Ok(Reply::Done(self.status(host, now))),
-            Builtin::JobStatus => {
-                let id = self.own_job(call)?;
-                let job = self.jobs.iter_mut().find(|job| job.id == id).ok_or(Refusal::UnknownJob)?;
-                Ok(job.deliver())
-            }
+            // it may wait for the job (`Core::follow`)
+            Builtin::JobStatus => Err(Refusal::UnknownTool),
             Builtin::JobCancel => {
                 let id = self.own_job(call)?;
                 let cancelled = self.cancel_job(host, id, now);
@@ -113,7 +135,7 @@ impl Core {
         }
     }
 
-    fn own_job(&self, call: &ApprovedCall) -> Result<JobId, Refusal> {
+    pub(super) fn own_job(&self, call: &ApprovedCall) -> Result<JobId, Refusal> {
         let given = call.arguments()["job"].as_str().ok_or(Refusal::UnknownJob)?;
         let own = |job: &&super::Job| job.id.to_string() == given;
         // the user's own undo is not the assistant's to follow or cancel

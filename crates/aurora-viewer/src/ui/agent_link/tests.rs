@@ -111,6 +111,7 @@ fn asking(activity: &VecDeque<Row>) -> View<'_> {
         waiting: Vec::new(),
         prompt: None,
         running: None,
+        queued: 0,
         undo: None,
         names: &|id| format!("Thing {}", id.as_u128()),
         places: &|mut place| {
@@ -644,7 +645,7 @@ fn a_request_for_a_thousand_things_keeps_its_buttons_and_draws_what_is_in_sight(
     let looked_up = std::cell::Cell::new(0);
     let view = View {
         prompt: Some((job(), &prompt)),
-        undo: Some(3),
+        undo: undoing("inventory_move", 3, 0),
         names: &|id| {
             looked_up.set(looked_up.get() + 1);
             format!("Thing {}", id.as_u128())
@@ -753,19 +754,161 @@ fn accepted_view(activity: &VecDeque<Row>) -> View<'_> {
     }
 }
 
+fn undoing(tool: &'static str, things: u32, more: u32) -> Option<NextUndo> {
+    Some(NextUndo {
+        tool: Some(tool),
+        changes: 1,
+        things,
+        more,
+        failed: false,
+    })
+}
+
+/// Where the button of Undo is.
+fn undo_at(output: &egui::FullOutput) -> egui::Pos2 {
+    let texts = Screen::texts(output);
+    let label = texts.iter().find(|text| text.starts_with("Undo: ")).expect("the button");
+    Screen::at(output, label).expect("drawn")
+}
+
+/// All that is drawn, as one text.
+fn words(output: &egui::FullOutput) -> String {
+    plain(Screen::texts(output)).join("\n")
+}
+
+/// One request, and two behind it.
+fn with_queue<'a>(activity: &'a VecDeque<Row>, job: u64, prompt: &'a Prompt) -> View<'a> {
+    View {
+        prompt: Some((JobId(job), prompt)),
+        queued: 2,
+        ..accepted_view(activity)
+    }
+}
+
+#[test]
+fn the_queue_is_counted_and_declined_at_once() {
+    let activity = VecDeque::new();
+    let prompt = gathered(3, 1);
+    let mut view = with_queue(&activity, 1, &prompt);
+    let mut screen = Screen::new();
+    screen.frame(&view, 0.0, vec![]);
+    let (_, output) = screen.frame(&view, 1.0, vec![]);
+    assert!(words(&output).contains("2 more requests wait"), "{}", words(&output));
+    let all = Screen::at(&output, tr!("agent-link-decline-all")).expect("the button");
+    assert_eq!(screen.click(&view, all), Some(Action::DeclineAll));
+    // alone, it has no such button
+    view.queued = 0;
+    let (_, output) = screen.frame(&view, 1.0, vec![]);
+    assert!(Screen::at(&output, tr!("agent-link-decline-all")).is_none());
+    // while a change runs, they are still told
+    let running = View {
+        prompt: None,
+        queued: 2,
+        ..accepted_view(&activity)
+    };
+    screen.frame(&running, 1.0, vec![]);
+    let (_, output) = screen.frame(&running, 1.0, vec![]);
+    assert!(words(&output).contains("2 more requests wait"));
+    let all = Screen::at(&output, tr!("agent-link-decline-all")).expect("the button");
+    assert_eq!(screen.click(&running, all), Some(Action::DeclineAll));
+}
+
+/// The next request stands where the last one stood: a second click on
+/// Decline is not for it.
+#[test]
+fn the_next_request_of_the_queue_takes_no_click_for_a_moment() {
+    let activity = VecDeque::new();
+    let prompt = gathered(3, 1);
+    let mut screen = Screen::new();
+    let first = with_queue(&activity, 1, &prompt);
+    screen.frame(&first, 0.0, vec![]);
+    let (_, output) = screen.frame(&first, 0.05, vec![]);
+    let decline = Screen::at(&output, tr!("agent-link-decline")).expect("the button");
+    let declined = |job, done| Some(Action::Answer(JobId(job), done));
+    assert_eq!(screen.click(&first, decline), declined(1, false), "the first one can go at once");
+    // whether the user answered it, or it was left without an answer
+    for (job, answered) in [(2, true), (3, false)] {
+        if answered {
+            screen.ui.answered(screen.start + Duration::from_secs_f64(screen.time));
+        } else {
+            screen.ui.answered = None;
+        }
+        let next = with_queue(&activity, job, &prompt);
+        let (_, output) = screen.frame(&next, 0.01, vec![]);
+        assert!(Screen::at(&output, tr!("agent-link-new-request")).is_some());
+        let (_, output) = screen.frame(&next, 0.01, vec![]);
+        for label in [tr!("agent-link-decline"), tr!("agent-link-decline-all"), tr!("agent-link-approve")] {
+            let at = Screen::at(&output, label).expect("the button");
+            assert_eq!(screen.click(&next, at), None, "{label}");
+        }
+        screen.frame(&next, 1.6, vec![]);
+        let at = Screen::at(&output, tr!("agent-link-decline")).expect("the button");
+        assert_eq!(screen.click(&next, at), declined(job, false));
+    }
+}
+
+#[test]
+fn undo_says_what_it_takes_back() {
+    let label = |tool, things, more| {
+        let undo = undoing(tool, things, more).expect("one");
+        plain(vec![undo_label(&undo)]).remove(0)
+    };
+    assert_eq!(label("inventory_move", 1, 0), "Undo: moved 1 thing");
+    assert_eq!(label("inventory_organize", 9, 1), "Undo: reorganized 9 things (1 more)");
+    assert_eq!(label("outfit_take_off", 2, 7), "Undo: took off 2 things (7 more)");
+    assert_eq!(label("tags_assign", 2, 0), "Undo: changed 2 things");
+    let several = NextUndo {
+        tool: None,
+        changes: 3,
+        things: 8,
+        more: 0,
+        failed: false,
+    };
+    assert_eq!(plain(vec![undo_label(&several)])[0], "Undo: changed 8 things");
+}
+
+/// Who said no, and why, in words: never the codes the assistant gets.
+#[test]
+fn the_activity_says_who_refused() {
+    let row = |event| plain(vec![Row::from(&Record { unix: 0, event }).text]).remove(0);
+    let answered = |answer| row(Event::Answered { job: job(), answer });
+    assert_eq!(answered(Answer::Declined), "You declined its request");
+    assert_eq!(answered(Answer::Expired), "A request expired without an answer");
+    let refused = row(Event::Refused {
+        tool: "inventory_items".into(),
+        why: Refusal::UnknownSet(MissingSet::Gone(3)),
+    });
+    assert_eq!(
+        refused,
+        "The viewer refused inventory_items: the search results it named are no longer kept"
+    );
+    let ended = |state, why| Event::JobEnded { job: job(), state, why };
+    assert_eq!(
+        row(ended("failed", Some(Refusal::NothingToChange))),
+        "The viewer refused: there was nothing to change"
+    );
+    assert_eq!(row(ended("done", None)), "Its work is done");
+    // the answer says already that those are over
+    assert!(!Row::is_shown(&ended("declined", None)) && !Row::is_shown(&ended("expired", None)));
+    assert!(Row::is_shown(&ended("cancelled", None)));
+}
+
 #[test]
 fn the_user_can_undo_without_a_connection() {
     let activity = VecDeque::new();
     let view = View {
         listening: false,
         session: None,
-        undo: Some(12),
+        undo: undoing("inventory_move", 12, 2),
         ..asking(&activity)
     };
     let mut screen = Screen::new();
     screen.frame(&view, 0.0, vec![]);
     let (_, output) = screen.frame(&view, 0.1, vec![]);
-    let undo = Screen::at(&output, tr!("agent-link-undo")).expect("the button is drawn");
+    let texts = plain(Screen::texts(&output));
+    let label = texts.iter().find(|text| text.starts_with("Undo: ")).expect("the button is drawn");
+    assert_eq!(label, "Undo: moved 12 things (2 more)");
+    let undo = undo_at(&output);
     assert_eq!(screen.click(&view, undo), Some(Action::Undo));
 }
 
@@ -1027,19 +1170,83 @@ fn a_name_in_the_title_is_marked_as_the_assistants() {
     assert_eq!(title(&prompt, &|_| "2023".into()).1, "");
 }
 
+/// A line of the search the things come from.
+fn under(depth: u8, label: &'static str, how: &'static str, value: Shown) -> Outline {
+    Outline {
+        depth,
+        how,
+        line: Line { label, value },
+    }
+}
+
+#[test]
+fn a_search_reads_as_an_outline() {
+    let quoted = |text: &str| Shown::FromAssistant {
+        quoted: text.into(),
+        characters: text.chars().count(),
+    };
+    let things = |count, some: u128| Shown::Things {
+        count,
+        some: (1..=some).map(Uuid::from_u128).collect(),
+    };
+    let drawn = |query: Vec<Outline>| {
+        let mut prompt = change("move_items", moves(1, &folder(900)));
+        prompt.query = query;
+        let activity = VecDeque::new();
+        let names = |id: Uuid| format!("Thing {}", id.as_u128());
+        let view = View {
+            prompt: Some((job(), &prompt)),
+            names: &names,
+            ..accepted_view(&activity)
+        };
+        let mut screen = Screen::new();
+        screen.frame(&view, 0.0, vec![]);
+        screen.frame(&view, 1.0, vec![]).1
+    };
+    let at =
+        |output: &egui::FullOutput, text: &str| Screen::at(output, text).unwrap_or_else(|| panic!("{text}: {:?}", Screen::texts(output)));
+
+    // each step further to the right; the words stand in the sentence
+    let output = drawn(vec![
+        under(0, "name", "word", quoted("demo")),
+        under(0, "not", "", Shown::Bare),
+        under(1, "beside", "", Shown::Bare),
+        under(2, "folder_name", "contains", quoted("Jake")),
+    ]);
+    at(&output, tr!("agent-link-line-search"));
+    at(&output, "demo");
+    let (field, op) = (tr!("agent-link-line-folder-name"), tr!("inventory-smart-op-contains"));
+    let folder_name = at(&output, &format!("{field} {op} \u{201c}"));
+    let [not, beside, jake] = [tr!("agent-link-line-not"), tr!("agent-link-line-beside"), "Jake"].map(|text| at(&output, text));
+    assert!(not.x < beside.x && beside.x < folder_name.x);
+    // (a wrapped line gives all its texts its own left edge)
+    assert!((jake.y - folder_name.y).abs() < 8.0);
+    assert!(not.y < beside.y && beside.y < folder_name.y);
+
+    // the values that are not the assistant's words
+    let output = drawn(vec![
+        under(0, "name", "ends_in_number", Shown::Bare),
+        under(0, "named_as_folder", "", Shown::Label("outside")),
+        under(0, "in_set", "", things(214, 3)),
+        under(0, "id", "", things(1, 1)),
+    ]);
+    let (field, op) = (tr!("inventory-smart-field-name"), tr!("inventory-smart-op-ends-in-number"));
+    at(&output, &tr!("inventory-smart-chip-bare", field = field, op = op));
+    at(&output, tr!("agent-link-value-outside"));
+    at(
+        &output,
+        &tr!("agent-link-things-among", count = 214, names = "Thing 1, Thing 2, Thing 3"),
+    );
+    at(&output, tr!("agent-link-line-id"));
+}
+
 #[test]
 fn an_age_reads_as_a_day() {
     // 2012-07-20, 13:00 UTC
     let mut prompt = change("move_items", moves(3, &folder(900)));
     prompt.query = vec![
-        Line {
-            label: "acquired_before",
-            value: Shown::Day(1_342_789_200),
-        },
-        Line {
-            label: "acquired_after",
-            value: Shown::Day(1_342_742_399),
-        },
+        under(0, "acquired_before", "", Shown::Day(1_342_789_200)),
+        under(0, "acquired_after", "", Shown::Day(1_342_742_399)),
     ];
     let texts = plain(read(&prompt));
     let after = |label: &str| {

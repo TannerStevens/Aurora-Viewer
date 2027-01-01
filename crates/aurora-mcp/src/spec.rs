@@ -158,6 +158,13 @@ pub struct ToolSpec {
     /// that does not do the same to all of them: the core then reads `ids`,
     /// `set` and `kind` in each entry. None: once, beside the arguments.
     pub each: Option<&'static str>,
+    /// It also takes `folders`, where it takes `ids` and `set`: the items
+    /// inside them, at any depth, which the core works out. Only for a tool
+    /// that accepts items.
+    pub folders: bool,
+    /// Its argument that may name result sets, in an `in_set` at any depth:
+    /// the core resolves them ([`crate::ApprovedCall::sets`]).
+    pub sets_in: Option<&'static str>,
     /// It may run without a request while the user lets small inventory
     /// changes run (`Choice::SmallChanges`).
     ///
@@ -179,7 +186,11 @@ const UNASKED: &str = " The user is asked to approve it, unless they let small i
 it runs at once, without a request, while it fits in the `small_changes_left` of viewer_status. Each thing it changes or \
 makes takes one, and a folder counts with all it holds.";
 
-/// The arguments the core reads and checks: a tool never declares them.
+/// What names a result set inside [`ToolSpec::sets_in`].
+pub const IN_SET: &str = "in_set";
+
+/// The arguments the core reads and checks: a tool never declares them, nor
+/// `folders` when it takes them from the core ([`ToolSpec::folders`]).
 pub const CORE_ARGUMENTS: [&str; 4] = ["target", "ids", "set", "kind"];
 
 /// Why a declaration is not accepted: a mistake in the viewer's code.
@@ -208,6 +219,8 @@ pub enum SpecError {
     /// May run without a request, yet it is not only a change of the
     /// inventory.
     NotASmallChange,
+    /// Takes the items inside folders, yet no items.
+    FoldersWithoutItems,
 }
 
 impl ToolSpec {
@@ -253,9 +266,17 @@ impl ToolSpec {
                     .ok_or(SpecError::Schema)?,
             );
         }
-        let core = |own: &serde_json::Map<String, Value>| CORE_ARGUMENTS.iter().any(|name| own.contains_key(*name));
+        let core = |own: &serde_json::Map<String, Value>| {
+            CORE_ARGUMENTS.iter().any(|name| own.contains_key(*name)) || self.folders && own.contains_key("folders")
+        };
         if own.into_iter().any(core) {
             return Err(SpecError::CoreArgument);
+        }
+        if self.folders && !self.accepts.contains(&EntityKind::Item) {
+            return Err(SpecError::FoldersWithoutItems);
+        }
+        if self.sets_in.is_some_and(|name| !properties.contains_key(name)) {
+            return Err(SpecError::Schema);
         }
         let has = |flag| self.flags.has(flag);
         if has(Flag::VisibleToOthers) && !has(Flag::ReachesGrid) {
@@ -313,6 +334,12 @@ impl ToolSpec {
                 "set".into(),
                 json!({ "type": "string", "description": "What to act on: the whole result set of an earlier search." }),
             );
+            if self.folders {
+                properties.insert(
+                    "folders".into(),
+                    json!({ "type": "array", "items": { "type": "string", "format": "uuid" }, "description": "What to act on: the items inside these folders, at any depth. Give this, `ids` or `set`. A folder that is not loaded is refused." }),
+                );
+            }
             if kinds.len() > 1 {
                 properties.insert(
                     "kind".into(),
@@ -380,6 +407,8 @@ mod tests {
             requires,
             accepts: &[],
             each: None,
+            folders: false,
+            sets_in: None,
             unasked: false,
         }
     }
@@ -528,6 +557,29 @@ mod tests {
             assert!(entry["properties"].get(name).is_some(), "{name}");
         }
         assert_eq!(entry["additionalProperties"], json!(false));
+    }
+
+    #[test]
+    fn folders_are_read_by_the_core_when_the_tool_says_so() {
+        let schema = || json!({ "type": "object", "properties": { "folders": { "type": "boolean" } } });
+        let own = ToolSpec { schema, ..tool(&[], &[]) };
+        assert_eq!(own.check(), Ok(()), "a word like another");
+        let takes = ToolSpec {
+            accepts: &[EntityKind::Item],
+            folders: true,
+            ..tool(&[], &[])
+        };
+        assert_eq!(takes.check(), Ok(()));
+        assert!(takes.check_arguments(&json!({ "folders": [] })).is_ok());
+        assert_eq!(ToolSpec { schema, ..takes }.check(), Err(SpecError::CoreArgument));
+        let accepts: &[EntityKind] = &[EntityKind::Folder];
+        assert_eq!(ToolSpec { accepts, ..takes }.check(), Err(SpecError::FoldersWithoutItems));
+        // and the argument that names sets is one of the tool's
+        let lost = ToolSpec {
+            sets_in: Some("where"),
+            ..tool(&[], &[])
+        };
+        assert_eq!(lost.check(), Err(SpecError::Schema));
     }
 
     #[test]

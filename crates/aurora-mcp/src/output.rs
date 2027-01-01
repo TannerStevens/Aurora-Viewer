@@ -141,6 +141,9 @@ pub enum Output {
     Asset(Uuid),
     Resident(Uuid),
     Picture(Picture),
+    /// Words of the call itself, given back: written only when the call holds
+    /// them, else null.
+    Asked(String),
     List(Vec<Output>),
     Map(Vec<(&'static str, Output)>),
 }
@@ -176,6 +179,12 @@ impl Output {
     /// The JSON the client gets. `share_others`: the texts of others are
     /// written ([`Output::others`]).
     pub fn render(&self, resolver: &dyn Resolver, share_others: bool) -> Value {
+        self.render_for(resolver, share_others, &Value::Null)
+    }
+
+    /// The same as the answer to a call, whose `arguments` may be given back
+    /// ([`Output::Asked`]).
+    pub(crate) fn render_for(&self, resolver: &dyn Resolver, share_others: bool, arguments: &Value) -> Value {
         match self {
             Output::None => Value::Null,
             Output::Bool(b) => json!(b),
@@ -199,9 +208,13 @@ impl Output {
                 ResidentClass::SomeoneElse => json!({ "resident": "someone_else" }),
             },
             Output::Picture(picture) => json!({ "picture": picture.name, "width": picture.width, "height": picture.height }),
-            Output::List(list) => Value::Array(list.iter().map(|o| o.render(resolver, share_others)).collect()),
+            Output::Asked(text) if said(arguments, text) => json!(text),
+            Output::Asked(_) => Value::Null,
+            Output::List(list) => Value::Array(list.iter().map(|o| o.render_for(resolver, share_others, arguments)).collect()),
             Output::Map(entries) => {
-                let entries = entries.iter().map(|(k, o)| ((*k).to_owned(), o.render(resolver, share_others)));
+                let entries = entries
+                    .iter()
+                    .map(|(k, o)| ((*k).to_owned(), o.render_for(resolver, share_others, arguments)));
                 Value::Object(entries.collect::<Map<_, _>>())
             }
         }
@@ -220,6 +233,16 @@ impl Output {
         let mut pictures = Vec::new();
         gather(self, &mut pictures);
         pictures
+    }
+}
+
+/// Whether `text` is one of the texts of the arguments.
+fn said(arguments: &Value, text: &str) -> bool {
+    match arguments {
+        Value::String(argument) => argument == text,
+        Value::Array(list) => list.iter().any(|v| said(v, text)),
+        Value::Object(map) => map.values().any(|v| said(v, text)),
+        _ => false,
     }
 }
 
@@ -263,6 +286,17 @@ pub(crate) mod tests {
             rgba: vec![0; 4].into(),
         };
         Picture::new(name, (1024, 1024), vec![7; bytes], thumbnail)
+    }
+
+    #[test]
+    fn a_word_is_given_back_only_to_who_said_it() {
+        let arguments = json!({ "where": { "any": [{ "name": { "word": "demo" } }] } });
+        let tree = Output::Map(vec![(
+            "ran",
+            Output::List(vec![Output::Asked("demo".into()), Output::Asked("hat".into())]),
+        )]);
+        assert_eq!(tree.render_for(&Rules, false, &arguments), json!({ "ran": ["demo", null] }));
+        assert_eq!(tree.render(&Rules, true), json!({ "ran": [null, null] }), "outside an answer");
     }
 
     #[test]

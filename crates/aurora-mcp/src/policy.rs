@@ -198,6 +198,8 @@ mod tests {
             requires: &[Requirement::BuildRightOnTarget(Coverage::All)],
             accepts: &[],
             each: None,
+            folders: false,
+            sets_in: None,
             unasked: false,
         }
     }

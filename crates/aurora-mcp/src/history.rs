@@ -66,7 +66,7 @@ impl Outcome {
     /// None: the job is not over.
     pub(crate) fn of(state: &State) -> Option<Outcome> {
         match state {
-            State::Asking | State::Running { .. } => None,
+            State::Queued | State::Asking | State::Running { .. } => None,
             State::Done(_) => Some(Outcome::Done),
             State::Failed(_) => Some(Outcome::Failed),
             State::Declined => Some(Outcome::Declined),

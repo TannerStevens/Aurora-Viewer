@@ -210,7 +210,7 @@ impl Core {
         let things = host.changes(job.id);
         // the change an undo stopped on; one it did nothing for is as it was
         let target = job.undoes.last().copied().filter(|_| undo);
-        let tool_of = |target| self.undos.iter().find(|step| step.job == target).map(|step| step.tool);
+        let tool_of = |target| self.undos.tool(target);
         if !things.is_empty() {
             job.parts.push(part(
                 target.and_then(tool_of).unwrap_or(job.ready.spec.name),

@@ -35,6 +35,10 @@ const MAX_PENDING: usize = 4;
 pub const MAX_CONNECTIONS: usize = 8;
 /// Calls of a client without their answer, at once.
 pub(crate) const MAX_IN_FLIGHT: usize = 16;
+/// What a call that waits gets beside its wait, for the viewer to answer.
+const WAIT_MARGIN: Duration = Duration::from_secs(5);
+/// The longest any call lasts: clients give up after a minute.
+const LONGEST: Duration = Duration::from_secs(55);
 /// Messages a client may send per second, and in a burst. The budget of the
 /// tool calls is the core's; this one is for the noise.
 const RATE: f64 = 50.0;
@@ -399,6 +403,14 @@ async fn handshake(shared: &Arc<Shared>, lines: &mut Lines, to: &mut OwnedWriteH
     seat
 }
 
+/// How long a call may take: the time of any call, or more when it asks the
+/// viewer to wait (`wait_seconds`).
+fn patience(arguments: &Value, answer: Duration) -> Duration {
+    let wait = arguments.get("wait_seconds").and_then(Value::as_f64).unwrap_or(0.0);
+    let wait = Duration::from_secs_f64(wait.clamp(0.0, LONGEST.as_secs_f64())) + WAIT_MARGIN;
+    answer.max(wait.min(LONGEST))
+}
+
 struct Waiting {
     id: Value,
     until: Instant,
@@ -464,7 +476,7 @@ impl Client {
             request,
             Waiting {
                 id,
-                until: now + self.shared.times.answer,
+                until: now + patience(&arguments, self.shared.times.answer),
                 cancelled: cancelled.clone(),
             },
         );

@@ -78,6 +78,11 @@ pub enum Event {
         /// them.
         names: Vec<String>,
     },
+    /// It waits behind the request shown, or the change that runs.
+    Queued {
+        job: JobId,
+        tool: &'static str,
+    },
     Answered {
         job: JobId,
         answer: Answer,
@@ -85,6 +90,8 @@ pub enum Event {
     JobEnded {
         job: JobId,
         state: &'static str,
+        /// Why it failed.
+        why: Option<Refusal>,
     },
     /// A change was put back, by the user or as they approved.
     Undone {

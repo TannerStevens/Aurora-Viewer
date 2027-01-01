@@ -2457,7 +2457,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_SCRIPTS=<mode>` | Editing and saving scripts offline |
 | `AURORA_DEMO_SCRIPT_RECOVERY=1\|recover\|edit` | Copies of unsaved scripts and their recovery at login |
 | `AURORA_DEMO_EDITOR_SYNC=1\|<port>` | External script editor sync with a local demo editor |
-| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|wear\|look\|log\|small\|organize\|bulk\|switch` | Agent Link: a local demo assistant connects, reads or tidies the demo inventory (`organize`, `bulk`: large moves), changes the outfit, asks to see the avatar, or reads back what it changed; `switch`: two assistants |
+| `AURORA_DEMO_AGENT_LINK=1\|accept\|listen\|disclose\|move\|wear\|look\|log\|small\|organize\|bulk\|switch\|queue\|query` | Agent Link: a local demo assistant connects, reads or tidies the demo inventory (`organize`, `bulk`: large moves), changes the outfit, asks to see the avatar, or reads back what it changed; `switch`: two assistants; `queue`: several requests at once, then Undo step by step; `query`: searches with conditions around the items |
 | `AURORA_DEMO_AGENT_PRESENT=1\|0` | Agent Link in the demo: somebody is (1) or is not (0) at the computer, whatever is true |
 | `AURORA_AGENT_LINK=1\|0` | Agent Link on or off for this launch, the setting untouched |
 | `AURORA_AGENT_LINK_PORT=<port>` | Agent Link on this port of 127.0.0.1 (1024 or above) instead of one the system picks |
@@ -3544,7 +3544,7 @@ line 6."; the demo compiler says `(5, 9)`, counted from 0). The log says `demo e
 the computer. A port already in use shows "Could not start external editor
 server on port …" instead.
 
-**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small|organize|bulk|switch`**: Agent Link
+**`AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small|organize|bulk|switch|queue|query`**: Agent Link
 ([AGENT_LINK.md](AGENT_LINK.md)) in the demo, which never follows the
 user's own setting: the scenario turns the switch of Preferences › Privacy
 on in the demo's own settings at frame 280, and the link follows that switch
@@ -3554,7 +3554,8 @@ listens). With `1`, a local demo assistant
 assistant window opens by itself with its request, and nothing is read until
 Allow is clicked (greyed for 0.7 s; no key presses it). Allowed, it reads the
 top folder, searches, reads details of what it found, then asks for a set
-that does not exist: the last line of the activity is a refusal. `accept`
+that does not exist: the last line of the activity says that the viewer refused
+it, and why, in words. `accept`
 clicks for you at frame 420, for a screenshot. `listen` opens the link
 without that assistant, to try a real one: start it with `AURORA_DEMO=1` in
 its environment (`AURORA_DEMO=1 aurora-viewer --mcp-stdio`), without which
@@ -3570,7 +3571,7 @@ folder. The request opens with "Move 9 items to a new folder “Tidied
 objects”", then shows the
 folders they leave (red minus) and the new one with all of them (green plus).
 Approve it, look at the inventory window (the folder "Tidied
-objects"), then press "Undo its changes": all goes back and the folder is in
+objects"), then press "Undo: …": all goes back and the folder is in
 the Trash.
 
 `small`: click Allow, then turn "Small inventory changes without asking" on
@@ -3580,7 +3581,7 @@ with two things each, in one plan (18 left), then moves 4 things at a time
 into the first one (14, 10, 6, 2). The line under the switch counts down, and
 the activity says "Changed without asking" with what each change took and the
 names it chose. The next 4 things are more than what is left: it asks, and
-approving starts the count again. "Undo its changes" before that puts
+approving starts the count again. "Undo: …" before that puts
 everything back at once, the three folders in the Trash. `small-auto` turns the
 switch on by itself, and approves what is asked (at frame 900, then every 600
 frames): with `AURORA_FPS_LIMIT=60`, the names show near frame 630, 6 things
@@ -3591,7 +3592,7 @@ The assistant reads the attachment points and the outfit, then asks to put the
 backpack where the mesh hair is, replacing it: the request ("Put on 1 item,
 replacing what is there") shows the backpack leaving the spine, then the skull
 with the hair, which "comes off too", and the backpack. Approve it: the backpack jumps to the
-head. It then asks to take the backpack off. "Undo its changes" puts back the
+head. It then asks to take the backpack off. "Undo: …" puts back the
 last approved change: before the second request is answered, the backpack goes
 to the spine again and the hair comes back (it is invisible in the demo: look
 for it in Appearance); after it, the backpack comes back on the head.
@@ -3622,8 +3623,8 @@ products of each year into them. The request opens with "Reorganize: 6 folders
 into 3 new folders", then shows "From Current products", which opens on the
 six, and the new folders as a tree, each with what arrives in it. Each folder
 that moves says what goes with it ("12 items"; "Willow Bench (2023)" has a
-folder inside too), and the line under the title adds them up. Approved, "Undo
-its changes" puts the six back and the three new folders in the Trash. Add
+folder inside too), and the line under the title adds them up. Approved,
+"Undo: …" puts the six back and the three new folders in the Trash. Add
 `AURORA_DEMO_INVENTORY=aurora-creator` to do it among 2,000 folders.
 Click Allow first, then answer.
 `organize-auto` allows it, approves it at frame 900 and undoes it at frame 2100.
@@ -3650,6 +3651,32 @@ the start. `switch-auto` accepts the first one and picks the second at frame
 900, or as soon as it is listed. These assistants do not go through the relay.
 To see a switch wait for the work to end, let a real assistant (above) call
 while the move of `bulk` runs, and pick it.
+
+`queue`: click Allow. The assistant asks for seven changes in a row, without
+waiting for any answer: a move of four objects, the same move again, a folder
+"Demos to try", a move of three objects into a new folder "Gifts", then the
+folders "Shoes", "Hats" and "Coats". The first is shown with "6 more requests
+wait" and "Decline all". Approve it: the second one comes to the front, has nothing left
+to move, and the activity says "The viewer refused: there was nothing to
+change"; the next one slides in, and its Approve and Decline buttons wake up
+after 1.5 s. Approve two more, then press "Undo" while the next one is shown:
+that request is gone, "Gifts" goes back, and the one behind comes. "Decline
+all" when two are there ends both. Then press Undo until it is gone: its text names each change
+in turn and how many are left ("Undo: made 1 folder (1 more)"). Its last
+call names a set that does not exist, for the text of a refusal. `queue-auto`
+allows it, approves at frames 1000, 1300 and 1600, presses Undo at 1900 (with
+"Shoes" on screen), declines all at 2200, then presses Undo at 2500 and 2800.
+
+`query`: click Allow. The assistant searches with a tree: the word "texture",
+in the same folder as something that ends with "(boxed)", and not inside a
+folder of 2023 or 2024. It asks to move what it found into a new folder "Spare
+textures". Under the diff, the request says "Found by the assistant's search:"
+and the conditions, each one under what it belongs to, the assistant's words in
+amber. Approve it: the assistant finds all the textures, then those of that set
+that are inside the "Harbour Lamp" folder, and its second request names the set
+by its count and three of its things. A last search finds folders only. The log
+of the demo has what `ran` each time. `query-auto` approves at frames 900 and
+1500, then presses Undo at 2100.
 
 `move-auto` clicks in the user's place, for captures: the connection accepted
 after frame 420, the first request approved at frame 900, and Undo at frame

@@ -1853,7 +1853,7 @@ impl ViewCache {
         // (LLInventoryFilter::setHoursAgo resets the date range).
         let recent = recent_cutoff(prefs, time);
         let recent_limit = tab == 2 && !smart.is_some_and(|q| q.uses(SmartField::Date));
-        let matcher = smart.map(|q| Matcher::new(q, &query.names, recent, time));
+        let matcher = smart.map(|q| Matcher::new(&q.trimmed(), &query.names, recent, time));
         // The rules replace the quick filters, but the Worn tab keeps its
         // links filter (by default leaving them out, `Filters::for_tab`), so
         // an empty query or a name rule does not list the links again; a
@@ -2441,9 +2441,10 @@ fn rights_rank(inv: &Inventory, id: Uuid) -> u32 {
 }
 
 /// Inventory text matching on a label and query already folded to the same case.
+/// `"word"` is a whole word as the rules of the advanced search have it.
 pub(crate) fn matches_text(value: &str, query: &str) -> bool {
     if let Some(exact) = query.strip_prefix('"').and_then(|q| q.strip_suffix('"')) {
-        return value.split_whitespace().any(|word| word == exact);
+        return super::smart::holds_word(value, exact.trim());
     }
     query.split('+').all(|token| value.contains(token.trim()))
 }
@@ -3858,6 +3859,15 @@ mod tests {
         assert!(search(&inv, &facts, &prefs, &filters, 4).contains(&id(2)));
         assert!(matches_text("a coat", "\"coat\""));
         assert!(!matches_text("a raincoat", "\"coat\""));
+        // punctuation ends a word, and a word may be several
+        assert!(matches_text("[demo] coat", "\"demo\""));
+        assert!(matches_text("a red_coat, long", "\"coat\""));
+        assert!(matches_text("a red coat", "\"red coat\""));
+        assert!(
+            matches_text("A COAT (DEMO)", "\" DEMO \""),
+            "upper case, as the contents of an object have it"
+        );
+        assert!(!matches_text("a coat", "\"\""));
     }
 
     #[test]

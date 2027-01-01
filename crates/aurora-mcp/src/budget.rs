@@ -36,10 +36,15 @@ impl Bucket {
         self.tokens = (self.tokens + elapsed * self.rate).min(self.burst);
     }
 
+    /// Whether there is one to take.
+    pub fn has(&mut self, now: Instant) -> bool {
+        self.refill(now);
+        self.tokens >= 1.0
+    }
+
     /// Takes one if there is one.
     pub fn take(&mut self, now: Instant) -> bool {
-        self.refill(now);
-        let there = self.tokens >= 1.0;
+        let there = self.has(now);
         if there {
             self.tokens -= 1.0;
         }

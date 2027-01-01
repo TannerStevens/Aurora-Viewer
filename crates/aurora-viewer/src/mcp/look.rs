@@ -165,6 +165,8 @@ most. The pictures come once, with the first job_status that finds the job done,
     requires: &[],
     accepts: &[],
     each: None,
+    folders: false,
+    sets_in: None,
     unasked: false,
 };
 

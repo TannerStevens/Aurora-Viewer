@@ -47,6 +47,14 @@ pub enum Shown {
         /// Their whole length.
         characters: usize,
     },
+    /// Things of the user's own, a few of them by id: the viewer looks up
+    /// their names.
+    Things {
+        count: usize,
+        some: Vec<Uuid>,
+    },
+    /// Nothing beside the label.
+    Bare,
 }
 
 fn from_assistant(words: &str) -> Shown {
@@ -60,6 +68,16 @@ fn from_assistant(words: &str) -> Shown {
 pub struct Line {
     pub label: &'static str,
     pub value: Shown,
+}
+
+/// A line of the search the things come from: an outline, where the lines
+/// that follow with a greater `depth` are what this one is about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outline {
+    pub depth: u8,
+    /// How the value is compared, in a word of the tool's; may be empty.
+    pub how: &'static str,
+    pub line: Line,
 }
 
 /// A way to show a request in place too, such as rows drawn in the inventory
@@ -149,7 +167,7 @@ pub struct Prompt {
     pub places: Vec<At>,
     pub lines: Vec<Line>,
     /// The search the things come from, if they come from one.
-    pub query: Vec<Line>,
+    pub query: Vec<Outline>,
     /// What will change, for a tool that gives no `diff`: the whole list, one
     /// click away.
     pub ids: Option<Arc<[Uuid]>>,
@@ -215,16 +233,25 @@ impl Prompt {
     }
 }
 
-fn condition(condition: &Condition) -> Line {
+fn condition(condition: &Condition) -> Outline {
     let value = match &condition.value {
         ConditionValue::Label(label) => Shown::Label(label),
         ConditionValue::Number(n) => Shown::Number(*n),
         ConditionValue::Day(time) => Shown::Day(*time),
         ConditionValue::Words(words) => from_assistant(words),
+        ConditionValue::Things { count, some } => Shown::Things {
+            count: *count,
+            some: some.clone(),
+        },
+        ConditionValue::Bare => Shown::Bare,
     };
-    Line {
-        label: condition.field,
-        value,
+    Outline {
+        depth: condition.depth,
+        how: condition.how,
+        line: Line {
+            label: condition.field,
+            value,
+        },
     }
 }
 
@@ -303,14 +330,8 @@ mod tests {
         };
         let ids: Arc<[Uuid]> = Arc::from([Uuid::from_u128(1), Uuid::from_u128(2)]);
         let query = [
-            Condition {
-                field: "text",
-                value: ConditionValue::Words(WORDS.into()),
-            },
-            Condition {
-                field: "type",
-                value: ConditionValue::Label("texture"),
-            },
+            Condition::new("text", ConditionValue::Words(WORDS.into())),
+            Condition::new("type", ConditionValue::Label("texture")),
         ];
         let arguments = json!({ "list": [{ "tag": WORDS }] });
         let prompt = Prompt::new("tag_add", Kind::Batch, false, proposal, Some((&ids, &query)), &arguments);
@@ -320,7 +341,7 @@ mod tests {
         };
         assert_eq!(prompt.lines[0].value, theirs);
         // nowhere as the viewer's own text: every line that holds them is marked
-        for line in prompt.lines.iter().chain(&prompt.query) {
+        for line in prompt.lines.iter().chain(prompt.query.iter().map(|outline| &outline.line)) {
             match &line.value {
                 Shown::FromAssistant { quoted, .. } => assert!(quoted.chars().count() <= QUOTE),
                 other => assert!(!format!("{other:?}").to_lowercase().contains("press allow"), "{other:?}"),
@@ -329,8 +350,8 @@ mod tests {
         assert!(matches!(prompt.lines[1].value, Shown::FromAssistant { .. }));
         assert!(matches!(prompt.lines[2].value, Shown::FromAssistant { .. }));
         assert_eq!(prompt.lines[3].value, Shown::Name("Hats".into()), "the user's own stay");
-        assert_eq!(prompt.query[0].value, theirs);
-        assert_eq!(prompt.query[1].value, Shown::Label("texture"));
+        assert_eq!(prompt.query[0].line.value, theirs);
+        assert_eq!(prompt.query[1].line.value, Shown::Label("texture"));
     }
 
     #[test]
