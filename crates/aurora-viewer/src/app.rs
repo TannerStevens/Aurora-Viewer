@@ -27980,6 +27980,7 @@ impl ApplicationHandler for App {
                         | "aurora-tags-takeback"
                         | "aurora-tags-contents"
                         | "aurora-tags-take"
+                        | "aurora-tags-note"
                 );
                 if configured_view {
                     // the demo's settings outlive a run: each scenario
@@ -28008,6 +28009,10 @@ impl ApplicationHandler for App {
                     ) {
                         crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
                         crate::world::inventory::demo::seed_lost_tag(&mut self.world.inventory);
+                        ui::inventory::tags_demo(&mut self.inventory_ui);
+                    }
+                    if view == "aurora-tags-note" {
+                        crate::world::inventory::demo::seed_tags(&mut self.world.inventory);
                         ui::inventory::tags_demo(&mut self.inventory_ui);
                     }
                     if view == "lost" {

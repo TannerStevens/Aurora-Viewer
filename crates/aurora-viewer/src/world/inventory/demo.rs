@@ -341,7 +341,8 @@ pub fn seed(inv: &mut Inventory, agent: Uuid) {
 }
 
 /// Tags on the items of `seed`, in memory: nested ones, several on an item,
-/// one shared by many, one without an item
+/// one shared by many, one without an item, three described and one of them
+/// linked to a notecard
 /// (`AURORA_DEMO_INVENTORY=tags|aurora-tags|tag-view|
 /// aurora-tag-view|aurora-tag-view-medium`).
 pub fn seed_tags(inv: &mut Inventory) {
@@ -367,6 +368,20 @@ pub fn seed_tags(inv: &mut Inventory) {
     }
     if let Ok(tag) = TagPath::parse("wishlist") {
         let _ = inv.tags.apply(Change::Create { tag });
+    }
+    let described = [
+        ("build.script", "Scripts for the things I build, tested before they go in one."),
+        ("clothing.shirt", "Worn on the upper body."),
+        ("demo", "What I show to visitors."),
+    ];
+    for (tag, text) in described {
+        let Ok(tag) = TagPath::parse(tag) else { continue };
+        let text = text.into();
+        let _ = inv.tags.apply(Change::Describe { tag, text });
+    }
+    if let Ok(tag) = TagPath::parse("build.script") {
+        let notecard = Some(Uuid::from_u128(8103));
+        let _ = inv.tags.apply(Change::Link { tag, notecard });
     }
 }
 

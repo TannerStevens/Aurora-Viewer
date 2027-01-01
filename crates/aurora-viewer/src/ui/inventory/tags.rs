@@ -1648,6 +1648,9 @@ pub fn demo(st: &mut InventoryUi) {
 /// `aurora-tags-take`: the no-copy object rezzed, renamed and taken instead
 /// (`demo::take_step`), done at 630. Capture 690.
 ///
+/// `aurora-tags-note`: at 600, the description and the notecard of
+/// `build.script` open under its row, that notecard selected. Capture 620.
+///
 /// `tag-view|aurora-tag-view|aurora-tag-view-medium`: at 600, `object` browsed, open in Aurora's
 /// column, and the item under two of its tags selected. Capture 620.
 pub fn demo_frame(ctx: &egui::Context, inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, frame: u64) {
@@ -1690,15 +1693,24 @@ pub fn demo_frame(ctx: &egui::Context, inv: &Inventory, st: &mut InventoryUi, pr
         mode.as_str(),
         "aurora-tags-lost" | "aurora-tags-takeback" | "aurora-tags-contents" | "aurora-tags-take"
     );
-    if lost && frame != 600 {
+    let noted = mode == "aurora-tags-note";
+    if (lost || noted) && frame != 600 {
         return;
     }
-    let first = if lost { 8111 } else { 8100 };
-    st.selection = if lost { &[8111][..] } else { selected }
-        .iter()
-        .map(|id| Uuid::from_u128(*id))
-        .collect();
+    let (first, selected) = match (lost, noted) {
+        (true, _) => (8111, &[8111][..]),
+        (_, true) => (8103, &[8103][..]),
+        _ => (8100, selected),
+    };
+    st.selection = selected.iter().map(|id| Uuid::from_u128(*id)).collect();
     st.selected = Some(Uuid::from_u128(first));
+    if noted && let Some(editor) = &mut st.tag_editor {
+        let tree = std::mem::take(&mut editor.tree);
+        if let Some(node) = tree.iter().find(|node| node.path.as_str() == "build.script") {
+            editor.annotate(node);
+        }
+        editor.tree = tree;
+    }
     if frame != 600 {
         return;
     }

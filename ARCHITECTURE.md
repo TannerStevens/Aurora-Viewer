@@ -3096,6 +3096,14 @@ default (off hides the menu entry and the tints); a folder's menu opens its pale
 Aurora's rows, sidebar and details card, Move to, the Share list and the
 thumbnail picker tint the folder's icon.
 
+A tag may have a description, one plain paragraph (`tags::described`,
+`MAX_DESCRIPTION`), and a link to a notecard of the inventory, by its item's
+id: both are in the tag's node, follow its renames, merges and undo, and are
+written in the `notes` section of the file, which is then of version 2
+(version 1 without, for the builds that know no notes). The notecard itself is
+opened in its own window and nothing is written to it. The editor says that a
+link is broken only once the whole inventory is read (`Card`).
+
 `ui/inventory/tags.rs` holds the windows of the user's own tags
 (`world/inventory/tags.rs`, a file of the account, never sent to the grid):
 the "Tags" editor, one per inventory window (`InventoryUi::tag_editor`), and

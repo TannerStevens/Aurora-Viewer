@@ -10041,6 +10041,17 @@ Viewer's upload window.
   back in its folder, still no copy. The log says `take-trace: offered …
   by=source`. By hand, in this mode: drop a no-copy object with tags on the
   ground, select it, wait a second, take it.
+- **`AURORA_DEMO_INVENTORY=aurora-tags-note`**: at frame 600 the demo notecard
+  is selected and the description of "build.script" is open under its row.
+  Capture 620: the field with its text and the characters left, Save and
+  Cancel, then the linked notecard's name with Open and Unlink; on the other
+  rows, a mark after the count of "demo" and of "clothing.shirt", and the
+  notecard's on "build.script". Check that the row's hover says the
+  description, in the pills, in the offers under the field and in Aurora's
+  column too; that a click on the notecard's mark opens it; that Unlink then
+  "Link the selected notecard" bring the link back, off while something else
+  is selected; that the mark is in the warning color once the notecard is in
+  the Trash; that each change is undone by Undo.
 - **Take trace** (the grid only, no variable): whether an item that arrives
   names the take it answers. The one take traced so far did not: its item came
   185 ms later, with a new id and another transaction. In `aurora.log`, search

@@ -164,6 +164,7 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-tags-takeback"
             | "aurora-tags-contents"
             | "aurora-tags-take"
+            | "aurora-tags-note"
             | "aurora-gallery-system-folders"
             | "aurora-filtered"
             | "aurora-recent-date-cleared"
