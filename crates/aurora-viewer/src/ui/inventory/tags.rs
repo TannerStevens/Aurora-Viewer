@@ -817,9 +817,9 @@ impl Editor {
     }
 
     /// The field that adds a tag, with Undo beside it and its list under it.
-    /// Enter gives the tag typed when it exists, or the row highlighted; one
-    /// that does not exist is only made by its "Create" row, which nothing
-    /// highlights but the arrows: a typing slip makes no tag.
+    /// Enter takes the row highlighted, or else the tag typed: given to the
+    /// items, and made when it does not exist, as its "Create" row does. A
+    /// typing slip is one Undo away.
     fn add_field(&mut self, ui: &mut egui::Ui, p: &Palette, tags: &Tags, editable: bool) -> Option<Ask> {
         let any = !self.summary.items.is_empty();
         let id = ui.make_persistent_id("inventory_tags_add");
@@ -909,8 +909,10 @@ impl Editor {
         let typed = TagPath::parse(&self.text);
         if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             match &typed {
-                Ok(tag) if any && tags.find(tag).is_some() => ask = Some(Ask::Give(tag.clone())),
-                // offered below, for the arrow and Enter to choose
+                // (giving it makes it)
+                Ok(tag) if any => ask = Some(Ask::Give(tag.clone())),
+                Ok(tag) if tags.find(tag).is_none() => ask = Some(Ask::Create(tag.clone())),
+                // there already, and no item to give it to
                 Ok(_) => self.listing = true,
                 Err(_) => {}
             }

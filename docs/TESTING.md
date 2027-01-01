@@ -9969,7 +9969,7 @@ Viewer's upload window.
   it takes it off those that have it, or does nothing when all are covered.
   The tooltip says which, and the text being typed stays. A tag typed is given
   to all, covered or not. Check that typing completes a tag, that Enter
-  never makes a new one unless its "Create" row was chosen with the arrow,
+  gives the tag typed and makes it when it is new (one Undo takes both back),
   that Escape closes the list and not the window, a rename and a delete under
   All tags with Undo, and that a click on a tag of the details shows its
   items.

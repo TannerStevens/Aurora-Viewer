@@ -225,7 +225,7 @@ fn the_pills_answer_the_pointer() {
 }
 
 #[test]
-fn enter_gives_a_tag_that_exists_and_never_makes_one_by_itself() {
+fn enter_gives_the_tag_typed_and_makes_it_when_it_is_new() {
     let mut window = Window::new(inventory(), &[8104]);
     window.focus_field();
     window.write("demo");
@@ -233,16 +233,24 @@ fn enter_gives_a_tag_that_exists_and_never_makes_one_by_itself() {
     assert_eq!(tags_of(&window.inv, 8104), ["build.texture", "demo"]);
     assert!(window.editor().text.is_empty());
 
-    // still in the field: a slip is offered as "Create", not made
+    // still in the field: a new one is made and given, in one step
     window.write("dmeo");
     window.key(Key::Enter);
-    window.key(Key::Enter);
-    assert_eq!(window.inv.tags.find(&path("dmeo")), None);
-    let create = aurora_i18n::tr!("inventory-tags-create", tag = "dmeo");
-    assert!(window.shows(&create));
-    window.key(Key::ArrowDown);
-    window.key(Key::Enter);
     assert_eq!(tags_of(&window.inv, 8104), ["build.texture", "demo", "dmeo"]);
+    assert!(window.editor().text.is_empty());
+    assert!(window.inv.tags.undo());
+    assert_eq!(window.inv.tags.find(&path("dmeo")), None);
+    assert_eq!(tags_of(&window.inv, 8104), ["build.texture", "demo"]);
+}
+
+#[test]
+fn without_an_item_enter_makes_the_tag_typed() {
+    let mut window = Window::new(inventory(), &[]);
+    window.focus_field();
+    window.write("later");
+    window.key(Key::Enter);
+    let tag = window.inv.tags.find(&path("later")).expect("made");
+    assert_eq!(window.inv.tags.branch_totals()[&tag], 0);
 }
 
 #[test]
