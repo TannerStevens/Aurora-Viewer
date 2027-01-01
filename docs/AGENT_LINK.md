@@ -80,7 +80,8 @@ is gone is refused, with the advice to restart the assistant.
   prove that they know the secret, without sending it, before anything else is
   said. A web page can do neither.
 - Messages are bounded in size and rate; one that waits for an answer more
-  than 20 seconds gets an error, and a late call is not run.
+  than 20 seconds gets an error, and a late call is not run. A `job_status`
+  that asks to wait has its own time, its wait and 5 seconds more, 55 at most.
 - Up to 8 assistants can be connected, and one of them is **active**: the only
   one that can read or ask for anything. Connecting claims nothing and shows
   nothing.
@@ -89,8 +90,10 @@ is gone is refused, with the advice to restart the assistant.
 
 - **The first call asks.** When nobody is active, the first tool call of an
   assistant raises its request to connect. The call answers at once
-  (`pending`): the assistant asks the user to accept it in the viewer, then
-  calls again. A request left for 2 minutes is declined.
+  (`pending`, with a `job` such as `c1`): the assistant asks the user to
+  accept it in the viewer, waits for that job with `job_status`, then calls
+  again. A request left for 2 minutes expires. `job_status` and `job_cancel`
+  never raise a request themselves.
 - **A second assistant raises no request.** While one is active, or is asked
   about, the call of another is refused at once, and tells it to ask the user
   to pick it in the AI assistant window. From then on the window lists it under
@@ -237,7 +240,9 @@ leaves are numbers, words of the viewer's own, and these:
 - an asset, by the rule the windows follow: its id, or `hidden-` and a tag;
 - a resident: `you`, `your_group` or `someone_else`. Only the user has a name;
 - an object, with an id only when the user owns it;
-- a picture the viewer drew, as a JPEG beside the text, never in it.
+- a picture the viewer drew, as a JPEG beside the text, never in it;
+- words of the call itself, given back (`ran`, below): the core writes them
+  only when the call holds them.
 
 The text of something the user does not own is `withheld`, unless the user
 chose to share such texts for this session and the tool declares
@@ -321,11 +326,13 @@ goes to its provider like the rest. The texts of the tags feature say it too.
   calling cards or landmarks is left out, and counted, unless the user shares
   them;
 - `inventory_search` takes `tag` (that tag and what is under it, or a pattern
-  with `*` and `?` on the whole path) and `tagged` (yes or no). Its rows, and
-  those of `inventory_items` and `inventory_folder`, give each item's `tags`;
+  with `*` and `?` on the whole path) and `tagged` (yes or no), and the same as
+  rules of `where` ("The query language", below). Its rows, and those of
+  `inventory_items` and `inventory_folder`, give each item's `tags`;
 - `tags_create` makes tags, those above them included, 100 a call;
 - `tags_assign` and `tags_unassign` take `changes`, each with its `tags` and
-  its things (`ids`, or the `set` of a search). Thousands of items in one
+  its things: `ids`, the `set` of a search, or `folders` for the items inside
+  them at any depth, each of these folders loaded. Thousands of items in one
   call is the normal case: 50,000 items at most, and 100,000 tags on them in
   all. Assigning a tag that does not exist makes it. Unassigning takes off the
   very tag named, not those under it;
@@ -392,9 +399,10 @@ draws nothing, nor more than three accents on one letter.
 
 **One call is one step of the tags' own undo** (the Tags window), and the link's
 Undo takes back that very step. It can only while no other change of the tags
-came after: the user's would be lost with it. The AI assistant window then says
-that it cannot be undone there any more, and the changes of the other tools can
-still be. `activity_log` says which thing got or lost which tag, and which tags
+came after: the user's would be lost with it. Undo then passes over it and takes
+the next change, and the AI assistant window says so: it can be undone again
+once the user has undone their own tag change, in the Tags window. The link's
+own later tag changes are no obstacle: they go first. `activity_log` says which thing got or lost which tag, and which tags
 were made, removed, renamed or merged (`tag_renamed` and `tag_merged` give the
 other tag as `to`), so that the
 assistant can put them back with another request. What a merge or a delete did
@@ -482,7 +490,7 @@ the user sees there is what the assistant saw.
 ### What it can read of its own changes
 
 `activity_log` tells what the changes made through the link did, the newest
-first, so that the assistant can put things back itself where the one Undo
+first, so that the assistant can put things back itself where Undo
 does not do ("put back all you moved in the last ten minutes, except the
 hats"). It changes nothing: putting back goes through the ordinary tools, with
 their requests.
@@ -519,11 +527,83 @@ their requests.
   seconds, or when a file cannot be read, the answer has what is known and
   says `incomplete`.
 
+### The query language
+
+`inventory_search` takes flat arguments (`text`, `types`, `rights`, `worn`…)
+for what is simple, and `where`, a tree in JSON, for the rest. The flat ones are
+a short form of the same tree: everything given must hold. The rules are those
+of the inventory window's advanced search and run through the same matcher
+(`ui/inventory/smart.rs`), so the user and the assistant mean the same thing by
+a search.
+
+A node of the tree has one key:
+
+| Node | True of an entry when |
+|---|---|
+| `{"all": [node…]}`, `{"any": [node…]}`, `{"not": node}` | all of them are, one of them is, it is not |
+| `{"name": {op: text}}`, also `description` and `folder_name` (the folder that holds it) | its text matches, upper and lower case being the same |
+| `{"type": [..]}`, `{"rights": [..]}` | it has one of these types; the user holds all of these rights |
+| `{"worn": true}`, `{"link": true}`, `{"coalesced": true}` | it is worn, a link, several objects in one (`false`: it is not) |
+| `{"tag": "object.prim"}` | it has this tag of the user's, or one under it (with `*` or `?`: the pattern below) |
+| `{"tag": {"own": "object"}}` | it has this very tag |
+| `{"tag": {"pattern": "fit.*.petite"}}` | the whole path of one of its tags matches (`*` and `?`) |
+| `{"tagged": true}` | it has a tag (`false`: none) |
+| `{"newer_than_days": n}`, `{"older_than_days": n}` | it was acquired since, or before |
+| `{"id": "…"}` | it is this one |
+| `{"beside": node}` | another item that matches is in the same folder |
+| `{"inside": node, "depth": "any"}` | a folder that matches holds it, at any depth (`"direct"`: the one it is in). The node is about folders: `name`, `folder_name`, `id` |
+| `{"named_as_folder": "outside"}` | it has the name of a folder, which does not hold it (`"inside"`: which does; `"either"`) |
+| `{"in_set": "s1"}` | it is in this result set |
+
+The operators of a text are `contains`, `word`, `starts_with`, `ends_with`,
+`pattern` (the whole text; `*` and `?`), `ends_in_number` and `has_version`
+(these two take `true`, or the text that comes before).
+
+- **A word** ends where letters and digits do: `demo` is in "[DEMO] Hat" and in
+  "hat_demo", not in "demolition". An end of the given text that is punctuation
+  asks for nothing: `[demo]` is in "[DEMO]Hat". It does nothing for a text
+  written without spaces, such as Japanese. The inventory window's `"word"` and
+  its "has the word" rule do the same.
+- **A text is never trimmed**: "demo " does not find "demolition". Spaces alone
+  are refused.
+- **A relation** (the last four) looks at what is around an entry. It looks only
+  where the search looks (`folder`, `links`, `trash`, `library`), and holds no
+  other relation. What is withheld (calling cards, landmarks) never makes one
+  true. `in_set` under `any`, `all` and `not` joins, crosses and subtracts sets.
+- **Nothing is dropped in silence**: an unknown key, an empty group, a blank or
+  impossible text, a rule that only items can meet in a search of folders, or a
+  set of the other kind is refused, with the number of its `node` (the outermost
+  is 1, the others follow as they are written). 64 nodes and 8 levels at most.
+- **A tag that does not exist**, or a pattern that no tag matches, is refused
+  too: it would find nothing, and everything under a `not`. So is any rule on
+  tags while they load, or while the user has them turned off.
+- `folders: true` looks for folders, not items; its set holds folders.
+- `links` is `exclude` unless said, and `include` when `where` has a `link` rule.
+
+Every answer says what `ran`, in the same language, and each row its
+`folder_name` and the text fields that `matched`. `offset` reads further.
+
+Three questions a real assistant could not ask before:
+
+    the word demo, outside the demo folders
+    { "all": [ { "name": { "word": "demo" } },
+               { "not": { "inside": { "name": { "contains": "demo" } } } } ] }
+
+    what stands beside a match for Jake
+    { "all": [ { "beside": { "name": { "word": "jake" } } },
+               { "not": { "name": { "word": "jake" } } } ] }
+
+    what is named as a folder, and is outside it
+    { "named_as_folder": "outside" }
+
 ### Result sets
 
 A search can give, with its first rows, a handle to everything it found. The
 list is frozen: what the user approves is what was found. It belongs to the
-session, lasts 30 minutes, and the 8 latest are kept.
+session and lasts as long as it does; the 64 latest are kept. When a search
+makes the oldest go, its answer lists those that are left (`sets_kept`: id,
+count, age). A call that names one that is gone is refused, and told which one
+it was.
 
 ## What the user decides
 
@@ -564,18 +644,54 @@ ones run.
   search text), the request says so and quotes its first 40 characters on
   one line, between quotation marks and set apart from the viewer's own
   text, with its whole length when it is longer.
-- One request waits at a time, for two minutes, and one change runs at a time.
-  No answer means no.
+- One request is shown at a time, for two minutes, and one change runs at a
+  time. No answer means no. Up to 8 more wait behind it ("The queue", below).
 - The link can be cut while a request waits: the request ends with it, as
   declined, and nothing of it is done.
 - Once approved, all the rules are checked again before anything happens, and
   at each step of the work. A job sends no more than what was approved.
-- The last change can be undone, by the user at any time (the button of the AI
-  assistant window, even once the assistant is gone or the link is off, until
-  they log out), or by the assistant with an approval. What the user moved
+- The last 8 approved changes can be undone, the newest first, one each time:
+  by the user at any time (the button of the AI assistant window, even once the
+  assistant is gone or the link is off, until they log out), or by the
+  assistant with an approval, and only those of its own session ("Undo",
+  below). What the user moved
   since stays where they put it. A folder the change made goes to the Trash,
   only if it is empty and still as it was made. It is not the inventory's own
   Undo (Ctrl+Z): that one undoes what the user did.
+
+**The queue.** A call that would change something while a request is shown, or
+while a change runs, waits for its turn: it is answered at once with its job
+(`queued`) and its `position`. Up to 8 wait; one more is refused.
+
+- It is worked out only when it comes to the front, from what is true then. One
+  that is wrong by then (the thing is gone, or is already there) fails as a
+  job, with its reason, and the next one comes.
+- The window says how many wait ("2 more requests wait"), and "Decline all"
+  declines them with the one shown. The next request slides in where the last
+  one was: neither Approve nor Decline takes a click for 1.5 seconds.
+- Disconnecting, or using another assistant, ends the whole queue: nothing of
+  it is done.
+
+**Undo.** The button says what a press takes back, and how many are left:
+"Undo: moved 9 things (2 more)". The small changes made without asking since
+the last approval are one, and go first. One that fails is passed over, and can
+be tried again once the others are done. So is a change of the tags while the
+user's own stands over it ("Tags", above); when only such ones are left,
+nothing is undone and the answer says why. An undo that changes nothing but
+this PC, such as one of the tags, needs no connection to the grid. While a request is shown, the user's
+Undo takes that request away too, and it is not asked again; while a change
+runs, it stops it and takes back what it did so far. Those in the queue stay. `undo_last_batch` is refused while
+anything waits or runs; its answer says what was undone and how many of the
+session's changes are left (`undos_left`).
+
+**Waiting.** `job_status` takes `wait_seconds`, 50 at most: it answers as soon
+as the job leaves the state it is in, or at the end of the wait. Eight such
+calls can wait at once; one more is answered at once.
+
+**Who said no.** The activity tells apart "You declined its request", "A request
+expired without an answer" and "The viewer refused …" with the reason in words.
+The assistant gets the same difference: `declined`, `expired`, or `failed` with
+its reason.
 
 **How a request reads.** Two requests in a row stand in the same place, so
 each opens with its own action and count, in the viewer's words: "Move 6 items
@@ -615,10 +731,15 @@ the call did not name says so ("comes off too", "moves too").
   in sight: the tag, an arrow and what it becomes (the new part of a name marked
   and quoted, as for a new tag), then how many tags under it go along or are
   removed, and how many items lose it or go to the other tag.
-- The conditions of the search the things came from are under the diff, in the
-  user's terms: an age in days is the day it goes back to ("Acquired before: 20
-  Jul 2012"). When a plan uses several searches, each says how many things it
-  found, which may be more than what moves.
+- The search the things came from is under the diff, as an outline in the
+  user's terms ("Name has the word “demo”", "Not:", and under it "In the same
+  folder as one where:"). The viewer makes it from what it understood; only the
+  quoted words are the assistant's. An age in days is the day it goes back to
+  ("Acquired before: 20 Jul 2012"). An earlier result set says how many things
+  it holds and names three of them. When a plan uses several searches, each says
+  how many things it found, which may be more than what moves.
+- "Items that end up with a tag and one under it: 68" stands above the diff, and
+  does not scroll with it.
 - What the request does, how many things and the buttons stay in the window.
   What is between them scrolls when it is long.
 - The names of the user's things and folders are looked up by their ids when
@@ -662,7 +783,7 @@ what the tool will change, make and take along (`Prompt::cost`).
 
 The count runs over all the changes, not for each one, because an assistant
 misled by a text of the inventory could make many small ones. Turning the
-choice off stops a change it let run. One Undo takes back all that ran
+choice off stops a change it let run. One press of Undo takes back all that ran
 unasked since the last approval.
 
 ## The build area
@@ -714,7 +835,10 @@ These numbers are ours. They do not come from a rule of Linden Lab.
 | Pictures of the avatar | one request every 10 seconds, five pictures each |
 | Parcels looked up | one a call at a time, 8 a second, 2,000 a day |
 | Objects made | 200 (a setting, 1,000 at most), a tenth of the parcel's free room always left |
-| Jobs | 4 active, an hour each at most |
+| Jobs | 4 active, an hour each at most; 8 more in the queue |
+| Undo | the last 8 approved changes |
+| Results of searches kept | 64 |
+| A search | 64 nodes, 8 deep, 200 characters a text |
 
 The limits of a day belong to the account: connecting again gives nothing
 back. When the region refuses an action, the queue stops until the user lets
@@ -764,13 +888,18 @@ rows again under the rules of the moment, and `kind` names them for
 
 A tool whose changes stay on this PC has the flag `ChangesLocal` alone; it can
 let small ones run unasked with `small_changes`. When the user can change the
-same data in between, `undoable` says `superseded`: the change waits aside, and
-never keeps the others from being undone.
+same data in between, `undoable` says `superseded`: Undo passes over the change
+for as long as it says so, and takes the next one.
 
 A tool that acts on things of the inventory says which kinds (`accepts`), and
 the core reads `ids`, `kind` and `set` for it. When the call does not do the
 same to all of them, `each` names its list argument, and the core reads them in
-every entry (`ApprovedCall::selections`). Folders it makes go in `makes` of its
+every entry (`ApprovedCall::selections`). With `folders: true`, it also takes
+`folders` there: the items inside them, at any depth, which the core works out,
+and again when a request that waited is shown. A folder that is not loaded is
+refused. The tool leaves out what it may not touch, as with `ids`. An argument
+that names sets inside (`in_set`) is declared in `sets_in`: the core resolves
+them (`ApprovedCall::sets`). Folders it makes go in `makes` of its
 proposal, for those nothing goes straight into.
 
 The `diff` (`aurora_mcp::diff`) says before what the rows of the log say

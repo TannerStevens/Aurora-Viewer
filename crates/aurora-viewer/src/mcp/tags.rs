@@ -7,7 +7,7 @@
 //! What can be tagged is the tags' own rule (`tags::taggable`), and calling
 //! cards and landmarks count only while the user shares them, as in the
 //! inventory's tools. A call is read and checked in [`plan`], then done at
-//! once, as one step of the tags' own journal: "Undo its changes" takes that
+//! once, as one step of the tags' own journal: the link's Undo takes that
 //! step back while it is the newest. Later, the step is the user's to reach in
 //! the Tags window, and the log says what it did ([`Did`]). What changes a tag
 //! itself, deleting, renaming or joining it with all under it, is in [`whole`].
@@ -57,6 +57,8 @@ those with that very tag. Read further with `offset`.",
         requires: &[],
         accepts: &[],
         each: None,
+        folders: false,
+        sets_in: None,
         unasked: false,
     },
     ToolSpec {
@@ -70,6 +72,8 @@ computer: nothing in Second Life changes. undo_last_batch removes them.",
         requires: &[],
         accepts: &[],
         each: None,
+        folders: false,
+        sets_in: None,
         unasked: true,
     },
     ToolSpec {
@@ -77,7 +81,7 @@ computer: nothing in Second Life changes. undo_last_batch removes them.",
         description: "Put tags on inventory items and take others off, in one request and one undo: the way to correct or refine \
 tags. Each of `changes` puts all of its `add` on all of its items and takes all of its `remove` off them; one of the two may \
 be left out. As in tags_assign, a tag to add that does not exist is made; as in tags_unassign, only the very tags to remove \
-come off. An item with a tag needs none of those above it: a search finds it under them too. undo_last_batch takes it all \
+come off. The items are `ids`, a `set`, or those inside `folders` at any depth. An item with a tag needs none of those above it: a search finds it under them too. undo_last_batch takes it all \
 back. Each tag put on or taken off each item is one change, and so is each tag made.",
         schema: change_schema,
         scope: Scope::INVENTORY,
@@ -85,12 +89,14 @@ back. Each tag put on or taken off each item is one change, and so is each tag m
         requires: &[],
         accepts: &[EntityKind::Item],
         each: Some("changes"),
+        folders: true,
+        sets_in: None,
         unasked: true,
     },
     ToolSpec {
         name: "tags_assign",
         description: "Put tags on inventory items, thousands at once if need be: give the `set` of an inventory_search rather \
-than its ids. Each of `changes` puts all of its `tags` on all of its items. A tag that does not exist is made, and shown as \
+than its ids, or `folders` for the items inside them at any depth. Each of `changes` puts all of its `tags` on all of its items. A tag that does not exist is made, and shown as \
 new. What has the tag already, or cannot have one (folders, what is in the Trash), is left out and counted. The items stay \
 where they are. undo_last_batch takes it back. Each tag on each item is one change, and so is each tag made.",
         schema: assign_schema,
@@ -99,11 +105,14 @@ where they are. undo_last_batch takes it back. Each tag on each item is one chan
         requires: &[],
         accepts: &[EntityKind::Item],
         each: Some("changes"),
+        folders: true,
+        sets_in: None,
         unasked: true,
     },
     ToolSpec {
         name: "tags_unassign",
-        description: "Take tags off inventory items, as many as tags_assign puts them on. Only the very tags given: to clear a \
+        description: "Take tags off inventory items, as many as tags_assign puts them on, by `ids`, by a `set`, or by the \
+`folders` they are in at any depth. Only the very tags given: to clear a \
 branch, name each of its tags. The tags themselves stay. undo_last_batch takes it back. Each tag taken off each \
 item is one change.",
         schema: unassign_schema,
@@ -112,6 +121,8 @@ item is one change.",
         requires: &[],
         accepts: &[EntityKind::Item],
         each: Some("changes"),
+        folders: true,
+        sets_in: None,
         unasked: true,
     },
     ToolSpec {
@@ -127,6 +138,8 @@ one change.",
         requires: &[],
         accepts: &[],
         each: None,
+        folders: false,
+        sets_in: None,
         unasked: true,
     },
     ToolSpec {
@@ -141,6 +154,8 @@ wholly undone: undo_last_batch brings `from` back on its items, but does not tur
         requires: &[],
         accepts: &[],
         each: None,
+        folders: false,
+        sets_in: None,
         unasked: false,
     },
     ToolSpec {
@@ -155,6 +170,8 @@ tag. Each tag that goes is one change, and so is each tag an item loses.",
         requires: &[],
         accepts: &[],
         each: None,
+        folders: false,
+        sets_in: None,
         unasked: true,
     },
 ];
@@ -274,7 +291,7 @@ pub struct TagsProvider {
 }
 
 /// The tags, when an assistant may use them now.
-fn open<'a>(cx: &'a Context<'_>) -> Result<&'a Tags, Refusal> {
+pub(super) fn open<'a>(cx: &'a Context<'_>) -> Result<&'a Tags, Refusal> {
     let tags = &cx.world.inventory.tags;
     match () {
         () if !cx.tags_on => Err(OFF),

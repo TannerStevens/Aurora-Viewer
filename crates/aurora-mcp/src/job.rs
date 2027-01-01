@@ -13,6 +13,8 @@ use std::time::Duration;
 pub const MAX_RUN: Duration = Duration::from_secs(60 * 60);
 /// The jobs running or waiting for the user, at once.
 pub const MAX_ACTIVE: usize = 4;
+/// The requests waiting behind the one shown, or behind the change that runs.
+pub const MAX_QUEUED: usize = 8;
 /// The finished jobs whose result can still be read.
 pub const MAX_KEPT: usize = 16;
 
@@ -125,6 +127,9 @@ pub enum Pause {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum State {
+    /// Waits for its turn, as its arguments only: what it would do is worked
+    /// out when its turn comes.
+    Queued,
     /// Waits for the user's answer.
     Asking,
     Running {
@@ -144,6 +149,7 @@ pub enum State {
 impl State {
     pub fn name(&self) -> &'static str {
         match self {
+            State::Queued => "queued",
             State::Asking => "waiting_for_the_user",
             State::Running { paused: None, .. } => "running",
             State::Running { paused: Some(_), .. } => "paused",
@@ -156,8 +162,14 @@ impl State {
         }
     }
 
+    /// Asked about, or running: its turn has come.
     pub fn active(&self) -> bool {
         matches!(self, State::Asking | State::Running { .. })
+    }
+
+    /// Nothing more will become of it.
+    pub fn over(&self) -> bool {
+        !self.active() && *self != State::Queued
     }
 
     /// What `job_status` answers.
@@ -176,10 +188,7 @@ impl State {
                 }
             }
             State::Done(result) => report["result"] = result.clone(),
-            State::Failed(why) => {
-                report["reason"] = json!(why.code());
-                report["message"] = json!(why.message());
-            }
+            State::Failed(why) => why.write("reason", &mut report),
             _ => {}
         }
         report

@@ -8,12 +8,9 @@ use crate::{MAX_REPLY, protocol};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::time::Duration;
 
-/// How long it waits before asking again for what is pending.
-const AGAIN: Duration = Duration::from_millis(1000);
-/// And for a job, which a user may read for a while.
-const JOB_AGAIN: Duration = Duration::from_millis(3000);
+/// How long it has the viewer wait, each time, for what is pending to change.
+const WAIT: u32 = 10;
 
 /// The next call, from the body of the last answer: a tool, its arguments.
 /// None: nothing more to ask.
@@ -37,11 +34,21 @@ pub enum Seen {
 /// Connects on a thread of its own, goes through `script` once accepted, and
 /// stays connected until the viewer closes. A call that answers with a job is
 /// followed to its end: the script gets what the job came to.
-pub fn spawn(folder: PathBuf, name: &'static str, mut script: Script) -> mpsc::Receiver<Seen> {
+pub fn spawn(folder: PathBuf, name: &'static str, script: Script) -> mpsc::Receiver<Seen> {
+    start(folder, name, true, script)
+}
+
+/// The same, without waiting for the jobs: the script gets their ids, and
+/// goes on with its next call.
+pub fn spawn_hurried(folder: PathBuf, name: &'static str, script: Script) -> mpsc::Receiver<Seen> {
+    start(folder, name, false, script)
+}
+
+fn start(folder: PathBuf, name: &'static str, follows: bool, mut script: Script) -> mpsc::Receiver<Seen> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         if let Ok(link) = client::find(&folder, None) {
-            let _ = follow(link, name, &mut script, &tx);
+            let _ = follow(link, name, follows, &mut script, &tx);
         }
         let _ = tx.send(Seen::Closed);
     });
@@ -63,7 +70,7 @@ fn ask(link: &mut Link, id: &mut u64, method: &str, params: Value) -> Option<Val
     }
 }
 
-fn follow(mut link: Link, name: &str, script: &mut Script, seen: &mpsc::Sender<Seen>) -> Option<()> {
+fn follow(mut link: Link, name: &str, follows: bool, script: &mut Script, seen: &mpsc::Sender<Seen>) -> Option<()> {
     let mut id = 0;
     let hello = json!({ "protocolVersion": protocol::VERSIONS[0], "capabilities": {}, "clientInfo": { "name": name, "version": "1" } });
     ask(&mut link, &mut id, "initialize", hello)?;
@@ -74,31 +81,32 @@ fn follow(mut link: Link, name: &str, script: &mut Script, seen: &mpsc::Sender<S
     seen.send(Seen::Connected(count)).ok()?;
     let mut last = Value::Null;
     while let Some((tool, arguments)) = script(&last) {
-        let (mut tool, mut arguments) = (tool, arguments);
-        let mut told = false;
         last = loop {
-            let result = ask(&mut link, &mut id, "tools/call", json!({ "name": tool, "arguments": arguments }))?;
-            let text = result.pointer("/content/0/text").and_then(Value::as_str).unwrap_or_default();
-            let body: Value = serde_json::from_str(text).unwrap_or_default();
-            // pending without a job: the connection itself waits for the user
-            if body.get("pending").is_some() && body.get("job").is_none() {
-                if !std::mem::replace(&mut told, true) {
-                    seen.send(Seen::Waiting).ok()?;
+            let (mut body, mut result) = call(&mut link, &mut id, tool, &arguments)?;
+            let Some(job) = body.get("job").filter(|_| still(&body)).cloned() else {
+                seen.send(answer(tool, &body, &result)).ok()?;
+                break body;
+            };
+            // the connection itself waits for the user
+            let connects = job.as_str().is_some_and(|job| job.starts_with('c'));
+            if connects {
+                seen.send(Seen::Waiting).ok()?;
+            } else {
+                seen.send(answer(tool, &body, &result)).ok()?;
+                if !follows {
+                    break body;
                 }
-                std::thread::sleep(AGAIN);
+            }
+            // a request the user reads, or work that goes on
+            while still(&body) {
+                (body, result) = call(&mut link, &mut id, "job_status", &json!({ "job": job, "wait_seconds": WAIT }))?;
+            }
+            if connects && body["state"] == "done" {
+                // accepted: the same call again
                 continue;
             }
-            if let Some(job) = body.get("job").filter(|_| still(&body)) {
-                // a request the user reads, or work that goes on
-                let follow = json!({ "job": job });
-                if tool != "job_status" {
-                    seen.send(answer(tool, &body, &result)).ok()?;
-                    (tool, arguments) = ("job_status", follow);
-                }
-                std::thread::sleep(JOB_AGAIN);
-                continue;
-            }
-            seen.send(answer(tool, &body, &result)).ok()?;
+            result["isError"] = json!(connects);
+            seen.send(answer("job_status", &body, &result)).ok()?;
             break body;
         };
     }
@@ -107,9 +115,15 @@ fn follow(mut link: Link, name: &str, script: &mut Script, seen: &mpsc::Sender<S
     Some(())
 }
 
+fn call(link: &mut Link, id: &mut u64, tool: &str, arguments: &Value) -> Option<(Value, Value)> {
+    let result = ask(link, id, "tools/call", json!({ "name": tool, "arguments": arguments }))?;
+    let text = result.pointer("/content/0/text").and_then(Value::as_str).unwrap_or_default();
+    Some((serde_json::from_str(text).unwrap_or_default(), result))
+}
+
 /// Whether the job of an answer is not over.
 fn still(body: &Value) -> bool {
-    let running = |state: &str| matches!(state, "waiting_for_the_user" | "running" | "paused");
+    let running = |state: &str| matches!(state, "queued" | "waiting_for_the_user" | "running" | "paused");
     body.get("pending").is_some() || body.get("state").and_then(Value::as_str).is_some_and(running)
 }
 

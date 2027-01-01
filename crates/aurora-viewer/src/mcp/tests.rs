@@ -70,7 +70,10 @@ fn connected(world: &mut World) -> (Core, Providers) {
     let mut providers = Providers::new(all_providers(), &mut core);
     core.opened(1, "Test");
     let waiting = ask(&mut core, &mut providers, world, "inventory_search", json!({}));
-    assert_eq!(waiting, Reply::AwaitingConnection, "nothing is read before the user accepts");
+    assert!(
+        matches!(waiting, Reply::AwaitingConnection(_)),
+        "nothing is read before the user accepts"
+    );
     let request = core.session().expect("the call asked for the connection").id();
     assert!(core.accept(request, now()));
     (core, providers)
@@ -81,7 +84,10 @@ fn connected(world: &mut World) -> (Core, Providers) {
 pub(super) fn connect(core: &mut Core, viewer: &mut Viewer<'_>, now: Now) {
     core.opened(1, "Test");
     let waiting = core.call(viewer, 1, 1, "inventory_search", json!({}), now);
-    assert_eq!(waiting, Some(Reply::AwaitingConnection), "nothing is read before the user accepts");
+    assert!(
+        matches!(waiting, Some(Reply::AwaitingConnection(_))),
+        "nothing is read before the user accepts"
+    );
     let request = core.session().expect("the call asked for the connection").id();
     assert!(core.accept(request, now));
 }

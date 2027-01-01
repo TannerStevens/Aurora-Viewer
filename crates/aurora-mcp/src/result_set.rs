@@ -1,29 +1,49 @@
 //! The whole result of a search, kept so that an action can take it: the
 //! assistant saw twenty rows, the user approves two hundred. The list is
 //! frozen: what the user approves is what was found, even if the inventory
-//! changes meanwhile. It belongs to one session and goes away with it.
+//! changes meanwhile. It belongs to one session and lasts as long.
 
 use crate::Refusal;
+use crate::refusal::MissingSet;
 use crate::spec::EntityKind;
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use uuid::Uuid;
 
 /// The sets kept: a new one takes the place of the oldest.
-pub const MAX_SETS: usize = 8;
+pub const MAX_SETS: usize = 64;
 /// The ids of one set.
 pub const MAX_IDS: usize = 50_000;
 /// The ids a call may list itself.
 pub const MAX_LISTED: usize = 1_000;
-/// How long a set can be used.
-pub const LIFETIME: Duration = Duration::from_secs(30 * 60);
 
-/// One condition of a search, as the tool understood it.
+/// One line of a search, as the tool understood it. The lines are an outline:
+/// those that follow with a greater `depth` are what this one is about.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Condition {
+    pub depth: u8,
     pub field: &'static str,
+    /// How `value` is compared ("contains"); empty: nothing to say.
+    pub how: &'static str,
     pub value: ConditionValue,
+}
+
+impl Condition {
+    /// A condition on its own.
+    pub fn new(field: &'static str, value: ConditionValue) -> Condition {
+        Condition {
+            depth: 0,
+            field,
+            how: "",
+            value,
+        }
+    }
+
+    pub fn at(mut self, depth: u8) -> Condition {
+        self.depth = depth;
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +55,26 @@ pub enum ConditionValue {
     /// Words the assistant chose. A request to the user says that there are
     /// some, never what they are (`approval`).
     Words(String),
+    /// Things of the user's own: how many, and a few of them by id. A request
+    /// shows their names of the moment.
+    Things {
+        count: usize,
+        some: Vec<Uuid>,
+    },
+    /// Nothing: the field says it all, or the lines under it do.
+    Bare,
+}
+
+/// The things named of a [`ConditionValue::Things`].
+pub const SAMPLE: usize = 3;
+
+/// A set that is kept, as an answer lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kept {
+    pub number: u64,
+    pub count: usize,
+    /// The seconds since it was made.
+    pub age: u64,
 }
 
 /// What a tool found, before the core freezes it.
@@ -71,13 +111,14 @@ pub struct ResultSets {
 }
 
 impl ResultSets {
-    /// Freezes what was found and gives its handle.
-    pub fn keep(&mut self, found: Found, now: Instant) -> Result<(String, usize), Refusal> {
+    /// Freezes what was found. Gives its handle, its count, and whether the
+    /// oldest set was dropped for it.
+    pub fn keep(&mut self, found: Found, now: Instant) -> Result<(String, usize, bool), Refusal> {
         if found.ids.len() > MAX_IDS {
             return Err(Refusal::TooManyIds);
         }
-        self.expire(now);
-        if self.kept.len() >= MAX_SETS {
+        let full = self.kept.len() >= MAX_SETS;
+        if full {
             self.kept.remove(0);
         }
         self.last += 1;
@@ -89,20 +130,34 @@ impl ResultSets {
             query: found.query.into(),
         };
         self.kept.push((self.last, now, set));
-        Ok((format!("s{}", self.last), count))
+        Ok((format!("s{}", self.last), count, full))
     }
 
-    pub fn get(&mut self, handle: &str, now: Instant) -> Result<ResultSet, Refusal> {
-        self.expire(now);
-        self.kept
-            .iter()
-            .find(|(n, ..)| handle.strip_prefix('s').is_some_and(|h| h == n.to_string()))
+    pub fn get(&self, handle: &str) -> Result<ResultSet, Refusal> {
+        let missing = |why| Refusal::UnknownSet(why);
+        let number = handle.strip_prefix('s').and_then(|number| {
+            let read: u64 = number.parse().ok()?;
+            // ("s01" and "s+1" are no handles)
+            (read.to_string() == number).then_some(read)
+        });
+        let number = number.ok_or(missing(MissingSet::NoHandle))?;
+        let found = self.kept.iter().find(|(n, ..)| *n == number);
+        found
             .map(|(_, _, set)| set.clone())
-            .ok_or(Refusal::UnknownSet)
+            .ok_or(missing(if (1..=self.last).contains(&number) {
+                MissingSet::Gone(number)
+            } else {
+                MissingSet::NeverMade(number)
+            }))
     }
 
-    fn expire(&mut self, now: Instant) {
-        self.kept.retain(|(_, made, _)| now.saturating_duration_since(*made) < LIFETIME);
+    /// The sets kept, the newest first.
+    pub fn list(&self, now: Instant) -> impl Iterator<Item = Kept> {
+        self.kept.iter().rev().map(move |(number, made, set)| Kept {
+            number: *number,
+            count: set.ids.len(),
+            age: now.saturating_duration_since(*made).as_secs(),
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -128,10 +183,7 @@ mod tests {
         Found {
             kind: EntityKind::Item,
             ids: ids.map(Uuid::from_u128).collect(),
-            query: vec![Condition {
-                field: "type",
-                value: ConditionValue::Label("texture"),
-            }],
+            query: vec![Condition::new("type", ConditionValue::Label("texture"))],
         }
     }
 
@@ -140,9 +192,9 @@ mod tests {
         let (now, mut sets) = (Instant::now(), ResultSets::default());
         let mut twice = found(0..3);
         twice.ids.push(Uuid::from_u128(1));
-        let (handle, count) = sets.keep(twice, now).expect("kept");
-        assert_eq!((handle.as_str(), count), ("s1", 3), "each id once");
-        let set = sets.get("s1", now).expect("there");
+        let (handle, count, dropped) = sets.keep(twice, now).expect("kept");
+        assert_eq!((handle.as_str(), count, dropped), ("s1", 3, false), "each id once");
+        let set = sets.get("s1").expect("there");
         assert_eq!(set.ids().len(), 3);
         assert_eq!(set.query()[0].field, "type");
         // one held outlives the store: an approval keeps its list
@@ -151,19 +203,26 @@ mod tests {
     }
 
     #[test]
-    fn a_set_expires_and_the_oldest_gives_its_place() {
+    fn the_oldest_set_gives_its_place_and_the_rest_last() {
         let (start, mut sets) = (Instant::now(), ResultSets::default());
-        for _ in 0..=MAX_SETS {
-            sets.keep(found(0..1), start).expect("kept");
+        for n in 0..MAX_SETS {
+            let (_, _, dropped) = sets.keep(found(0..n as u128 + 1), start).expect("kept");
+            assert!(!dropped);
         }
-        assert_eq!(sets.len(), MAX_SETS);
-        assert_eq!(sets.get("s1", start), Err(Refusal::UnknownSet));
-        assert!(sets.get("s2", start).is_ok());
-        assert!(sets.get("s2", start + LIFETIME - Duration::from_secs(1)).is_ok());
-        assert_eq!(sets.get("s2", start + LIFETIME), Err(Refusal::UnknownSet));
-        assert!(sets.is_empty());
+        let later = start + std::time::Duration::from_secs(5 * 60 * 60);
+        assert!(sets.get("s1").is_ok(), "no time makes one go");
         // a handle is never given twice
-        assert_eq!(sets.keep(found(0..1), start + LIFETIME).expect("kept").0, "s10");
+        let (handle, _, dropped) = sets.keep(found(0..1), later).expect("kept");
+        assert_eq!((handle, dropped), (format!("s{}", MAX_SETS + 1), true));
+        assert_eq!(sets.len(), MAX_SETS);
+        assert_eq!(sets.get("s1"), Err(Refusal::UnknownSet(MissingSet::Gone(1))));
+        assert!(sets.get("s2").is_ok());
+        let kept: Vec<Kept> = sets.list(later).collect();
+        assert_eq!(kept.len(), MAX_SETS);
+        let newest = MAX_SETS as u64 + 1;
+        assert_eq!((kept[0].number, kept[0].count, kept[0].age), (newest, 1, 0));
+        let oldest = kept[MAX_SETS - 1];
+        assert_eq!((oldest.number, oldest.count, oldest.age), (2, 2, 5 * 60 * 60));
     }
 
     #[test]
@@ -171,7 +230,12 @@ mod tests {
         let (now, mut sets) = (Instant::now(), ResultSets::default());
         sets.keep(found(0..1), now).expect("kept");
         for handle in ["", "1", "s", "s01", "s+1", "S1", "s1 "] {
-            assert_eq!(sets.get(handle, now), Err(Refusal::UnknownSet), "{handle:?}");
+            let missing = Err(Refusal::UnknownSet(MissingSet::NoHandle));
+            assert_eq!(sets.get(handle), missing, "{handle:?}");
+        }
+        for never in [0, 2, u64::MAX] {
+            let missing = Err(Refusal::UnknownSet(MissingSet::NeverMade(never)));
+            assert_eq!(sets.get(&format!("s{never}")), missing);
         }
         assert!(sets.keep(found(0..MAX_IDS as u128), now).is_ok());
         assert_eq!(sets.keep(found(0..MAX_IDS as u128 + 1), now), Err(Refusal::TooManyIds));

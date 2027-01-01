@@ -31,7 +31,7 @@ use crate::world::land::BuildRight;
 use aurora_mcp::approval::Proposal;
 use aurora_mcp::audit::{End, Event as Logged};
 use aurora_mcp::budget::{GridToken, Limits, LookupToken};
-use aurora_mcp::core::{ConnectionId, Waiting};
+use aurora_mcp::core::{ConnectionId, NextUndo, Waiting};
 use aurora_mcp::diff::{Place as Spot, Worn};
 use aurora_mcp::history::{Described, Earlier};
 use aurora_mcp::job::{JobId, State, Step, Tick, Undoable};
@@ -384,6 +384,10 @@ impl Host for Viewer<'_> {
 
     fn resolver(&mut self) -> Box<dyn Resolver> {
         Box::new(Rules::of(self.world))
+    }
+
+    fn items_inside(&mut self, folders: &[Uuid]) -> Result<Vec<Uuid>, Refusal> {
+        inventory::items_inside(&self.world.inventory, folders)
     }
 
     fn call(&mut self, job: JobId, call: &ApprovedCall) -> CallResult {
@@ -757,7 +761,7 @@ impl Mcp {
             // again: the log has them all, the window its connection
             let quiet = link.core.session().is_some_and(|s| !s.grants.accepted())
                 && matches!(record.event, Logged::Called { .. } | Logged::Sent { .. });
-            if !quiet {
+            if !quiet && Row::is_shown(&record.event) {
                 self.activity.push_front(Row::from(&record));
                 self.activity.truncate(MAX_ROWS);
             }
@@ -809,7 +813,7 @@ impl Mcp {
     }
 
     /// The things the user's Undo would put back.
-    pub fn can_undo(&self) -> Option<u32> {
+    pub fn can_undo(&self) -> Option<NextUndo> {
         self.link.as_ref()?.core.can_undo()
     }
 
@@ -855,6 +859,12 @@ impl Mcp {
         self.link.as_ref()?.core.prompts().next()
     }
 
+    /// The requests that wait behind the one shown, or behind the change that
+    /// runs.
+    pub fn queued(&self) -> usize {
+        self.link.as_ref().map_or(0, |link| link.core.queued())
+    }
+
     pub fn activity(&self) -> &VecDeque<Row> {
         &self.activity
     }
@@ -887,6 +897,12 @@ impl Mcp {
     pub fn answer(&mut self, world: &mut World, job: JobId, approved: bool, now: Now) {
         if let Some((core, mut viewer)) = self.open(world) {
             core.answer(&mut viewer, job, approved, now);
+        }
+    }
+
+    pub fn decline_all(&mut self, world: &mut World, now: Now) {
+        if let Some((core, mut viewer)) = self.open(world) {
+            core.decline_all(&mut viewer, now);
         }
     }
 

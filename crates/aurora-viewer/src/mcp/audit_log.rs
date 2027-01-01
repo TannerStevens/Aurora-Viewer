@@ -153,7 +153,8 @@ fn line(record: &Record) -> Value {
         Event::Choice { name, on } => json!({ "event": "choice", "name": name, "on": on }),
         Event::Called { tool, arguments } => json!({ "event": "called", "tool": tool, "arguments": tree(arguments) }),
         Event::Sent { tool, body, .. } => json!({ "event": "sent", "tool": tool, "body": tree(body) }),
-        Event::Refused { tool, why } => json!({ "event": "refused", "tool": tool, "why": why.code() }),
+        Event::Refused { tool, why } => json!({ "event": "refused", "tool": tool, "why": why.code(), "message": why.message() }),
+        Event::Queued { job, tool } => json!({ "event": "queued", "job": job.to_string(), "tool": tool }),
         Event::Asked { job, tool, count } => json!({ "event": "asked", "job": job.to_string(), "tool": tool, "count": count }),
         // (the names are in the arguments of the call, above)
         Event::Unasked { job, tool, cost, .. } => json!({ "event": "unasked", "job": job.to_string(), "tool": tool, "count": cost }),
@@ -165,7 +166,14 @@ fn line(record: &Record) -> Value {
             };
             json!({ "event": "answered", "job": job.to_string(), "answer": answer })
         }
-        Event::JobEnded { job, state } => json!({ "event": "job_ended", "job": job.to_string(), "state": state }),
+        Event::JobEnded { job, state, why } => {
+            let mut line = json!({ "event": "job_ended", "job": job.to_string(), "state": state });
+            if let Some(why) = why {
+                line["why"] = json!(why.code());
+                line["message"] = json!(why.message());
+            }
+            line
+        }
         Event::Undone { job, left } => json!({ "event": "undone", "job": job.to_string(), "left": left }),
         Event::Ended(why) => {
             let why = match why {

@@ -2,6 +2,10 @@
 
 mod activity;
 mod callers;
+mod queue;
+mod selecting;
+mod undo;
+mod waiting;
 
 use super::*;
 use crate::approval::{Line, Shown};
@@ -46,6 +50,8 @@ struct Viewer {
     did: BTreeMap<JobId, Vec<Value>>,
     /// The other end of the files of the log; None: there are none.
     files: Option<std::sync::mpsc::Receiver<Earlier>>,
+    /// The items inside whatever folders are asked about.
+    inside: Result<Vec<Uuid>, Refusal>,
 }
 
 impl Viewer {
@@ -89,6 +95,7 @@ impl Viewer {
             undos: VecDeque::new(),
             did: BTreeMap::new(),
             files: None,
+            inside: Ok(Vec::new()),
         }
     }
 
@@ -121,6 +128,10 @@ impl Host for Viewer {
     fn resolver(&mut self) -> Box<dyn Resolver> {
         Box::new(Rules)
     }
+    fn items_inside(&mut self, folders: &[Uuid]) -> Result<Vec<Uuid>, Refusal> {
+        self.told.push(format!("inside {}", folders.len()));
+        self.inside.clone()
+    }
     fn call(&mut self, job: JobId, call: &ApprovedCall) -> CallResult {
         self.told.push(format!("call {} {job}", call.tool()));
         self.seen = Some(call.clone());
@@ -133,10 +144,7 @@ impl Host for Viewer {
                 found: Some(Found {
                     kind: EntityKind::Item,
                     ids: (0..214).map(Uuid::from_u128).collect(),
-                    query: vec![Condition {
-                        field: "text",
-                        value: ConditionValue::Words(WORDS.into()),
-                    }],
+                    query: vec![Condition::new("text", ConditionValue::Words(WORDS.into()))],
                 }),
                 incomplete: true,
             }),
@@ -229,6 +237,8 @@ fn tool(name: &'static str, flags: &[Flag], requires: &'static [Requirement], ac
         requires,
         accepts,
         each: None,
+        folders: false,
+        sets_in: None,
         unasked: false,
     }
 }
@@ -269,6 +279,15 @@ impl Test {
             tool("slow", &[], &[], &[]),
             tool("look", &[Flag::ExposesThirdParty], CLIP, &[]),
             tool("tag", &[Flag::ChangesLocal], &[], &[EntityKind::Item]),
+            ToolSpec {
+                folders: true,
+                ..tool("gather", &[Flag::ChangesLocal], &[], &[EntityKind::Item])
+            },
+            ToolSpec {
+                schema: || json!({ "type": "object", "properties": { "where": { "type": "object" } } }),
+                sets_in: Some("where"),
+                ..tool("narrow", &[], &[], &[])
+            },
             tool("sort", &[Flag::ChangesLocal], &[], &[EntityKind::Folder]),
             tool("build", &[Flag::ReachesGrid, Flag::VisibleToOthers], AREA, &[]),
             ToolSpec {
@@ -368,6 +387,19 @@ impl Test {
         }
     }
 
+    /// A call that waits for its turn.
+    fn queued(&mut self, name: &str, arguments: Value) -> JobId {
+        match self.call(name, arguments) {
+            Reply::Queued(job, _) => job,
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    /// The things the user's Undo would put back.
+    fn undoable(&self) -> Option<u32> {
+        self.core.can_undo().map(|undo| undo.things)
+    }
+
     fn poll(&mut self, milliseconds: u64) -> Vec<(RequestId, Reply)> {
         self.time += milliseconds;
         let now = self.now();
@@ -402,10 +434,10 @@ impl Test {
 fn nothing_runs_before_the_user_accepts_the_connection() {
     let mut t = Test::connected();
     assert!(
-        t.core.tools().as_array().is_some_and(|tools| tools.len() == 19),
+        t.core.tools().as_array().is_some_and(|tools| tools.len() == 21),
         "the list is no secret"
     );
-    assert_eq!(t.call("plain", json!({})), Reply::AwaitingConnection);
+    assert!(matches!(t.call("plain", json!({})), Reply::AwaitingConnection(_)));
     assert!(t.viewer.told().is_empty());
     t.accept();
     t.done("plain", json!({}));
@@ -413,7 +445,7 @@ fn nothing_runs_before_the_user_accepts_the_connection() {
     assert_eq!(t.refused("plain", json!({})), Refusal::NoSession);
     // the next one starts from nothing
     t.connect("Another");
-    assert_eq!(t.call("plain", json!({})), Reply::AwaitingConnection);
+    assert!(matches!(t.call("plain", json!({})), Reply::AwaitingConnection(_)));
 }
 
 #[test]
@@ -600,7 +632,7 @@ fn a_change_waits_for_the_user_and_takes_the_frozen_list() {
     let (asked, prompt) = t.core.prompts().next().expect("a request");
     assert_eq!((asked, prompt.count, prompt.kind), (job, 214, Kind::Batch));
     // the assistant's words are there as a marked quotation only
-    for line in prompt.lines.iter().chain(&prompt.query) {
+    for line in prompt.lines.iter().chain(prompt.query.iter().map(|outline| &outline.line)) {
         assert!(matches!(line.value, Shown::FromAssistant { .. }), "{line:?}");
     }
     let status = t.done("job_status", json!({ "job": job.to_string() }));
@@ -634,9 +666,9 @@ fn each_entry_of_a_list_names_its_own_things() {
     // of all that was given, each once; a search says how many it found
     let prompt = t.core.prompts().next().expect("a request").1;
     assert_eq!((prompt.count, prompt.given), (2, Some(215)));
-    let query: Vec<_> = prompt.query.iter().map(|line| line.label).collect();
-    assert_eq!(query, ["search_found", "text"]);
-    assert_eq!(prompt.query[0].value, Shown::Number(214));
+    let query: Vec<_> = prompt.query.iter().map(|outline| (outline.depth, outline.line.label)).collect();
+    assert_eq!(query, [(0, "search_found"), (1, "text")]);
+    assert_eq!(prompt.query[0].line.value, Shown::Number(214));
     t.answer(job, false);
     // what changes is among what was given
     t.viewer.proposal.things = Some(vec![Uuid::from_u128(0xF1)].into());
@@ -667,7 +699,6 @@ fn each_entry_of_a_list_names_its_own_things() {
 fn a_request_declined_or_left_is_forgotten() {
     let mut t = Test::new();
     let job = t.pending("tag", Test::one_item());
-    assert_eq!(t.refused("tag", Test::one_item()), Refusal::ApprovalPending, "one at a time");
     t.viewer.told();
     t.answer(job, false);
     assert_eq!(*t.state(job), State::Declined);
@@ -719,10 +750,41 @@ fn ids_are_read_strictly_and_must_be_of_the_right_kind() {
     assert!(bad(t.refused("tag", json!({ "ids": [ME.to_string()], "set": "s1" }))));
     let many: Vec<String> = (0..1001).map(|n| Uuid::from_u128(n).to_string()).collect();
     assert_eq!(t.refused("tag", json!({ "ids": many })), Refusal::TooManyIds);
-    assert_eq!(t.refused("tag", json!({ "set": "s9" })), Refusal::UnknownSet);
+    let missing = Refusal::UnknownSet(MissingSet::NeverMade(9));
+    assert_eq!(t.refused("tag", json!({ "set": "s9" })), missing);
     assert_eq!(t.refused("sort", json!({ "set": "s1" })), Refusal::WrongKind);
-    t.time += 30 * 60 * 1000;
-    assert_eq!(t.refused("tag", json!({ "set": "s1" })), Refusal::UnknownSet, "expired");
+}
+
+#[test]
+fn a_set_lasts_as_long_as_the_session_and_one_dropped_is_said() {
+    let mut t = Test::new();
+    for _ in 0..crate::result_set::MAX_SETS {
+        t.time += 1000;
+        assert!(t.done("search", json!({})).get("sets_kept").is_none());
+    }
+    t.time += 3 * 60 * 60 * 1000;
+    let job = t.pending("tag", json!({ "set": "s1" }));
+    t.answer(job, false);
+    // one more: the oldest goes, and the answer says what is left
+    let body = t.done("search", json!({}));
+    assert_eq!(body["set"]["id"], "s65");
+    let kept = body["sets_kept"].as_array().expect("the sets");
+    assert_eq!(kept.len(), crate::result_set::MAX_SETS);
+    assert_eq!(kept[0], json!({ "id": "s65", "count": 214, "age_seconds": 0 }));
+    assert_eq!(kept[63]["id"], "s2");
+    let gone = t.refused("tag", json!({ "set": "s1" }));
+    assert_eq!(gone, Refusal::UnknownSet(MissingSet::Gone(1)));
+    let told = Reply::Refused(gone).body();
+    assert_eq!(
+        (&told["refused"], &told["set"], &told["sets_kept_at_most"]),
+        (&json!("unknown_set"), &json!("s1"), &json!(64))
+    );
+    // the session's own
+    t.leave();
+    t.connect("Again");
+    t.accept();
+    let other = t.refused("tag", json!({ "set": "s2" }));
+    assert_eq!(other, Refusal::UnknownSet(MissingSet::NeverMade(2)));
 }
 
 #[test]
@@ -953,7 +1015,7 @@ fn the_last_change_is_undone_with_an_approval_or_by_the_user() {
     assert_eq!(t.refused("undo_last_batch", json!({})), Refusal::NothingToUndo, "another session's");
     let now = t.now();
     t.leave();
-    assert_eq!(t.core.can_undo(), Some(3));
+    assert_eq!(t.undoable(), Some(3));
     t.viewer.told();
     t.core.take_records();
     assert!(t.core.undo_last(&mut t.viewer, now).is_ok());
@@ -1096,7 +1158,10 @@ fn a_change_that_must_be_read_always_asks() {
     assert_eq!(*t.state(job), State::Asking);
     // and one more small change does not slip past the request that waits
     let arguments = arranging(&mut t, 1);
-    assert_eq!(t.refused("arrange", arguments), Refusal::ApprovalPending);
+    let behind = t.queued("arrange", arguments);
+    assert_eq!(*t.state(behind), State::Queued);
+    let now = t.now();
+    t.core.cancel_job(&mut t.viewer, behind, now);
     // what goes along counts too
     t.answer(job, false);
     let arguments = arranging(&mut t, 1);
@@ -1306,7 +1371,6 @@ fn the_inventory_goes_in_groups_with_no_limit_of_the_day() {
     let mut t = Test::new();
     let job = moving(&mut t, 200);
     t.answer(job, true);
-    assert_eq!(t.refused("tag", Test::one_item()), Refusal::ChangeRunning, "one change at a time");
     t.poll(100);
     assert_eq!(t.viewer.tokens, 50);
     t.poll(100);
@@ -1324,7 +1388,7 @@ fn the_inventory_goes_in_groups_with_no_limit_of_the_day() {
         json!({ "job": "j1", "state": "cancelled", "done": 1, "total": 2 }),
         "how far it went"
     );
-    assert_eq!(t.core.can_undo(), Some(200), "stopped, it can still be undone");
+    assert_eq!(t.undoable(), Some(200), "stopped, it can still be undone");
 }
 
 #[test]
@@ -1340,7 +1404,7 @@ fn an_undo_that_lasts_takes_the_rate_and_waits_for_the_user() {
     let undo = t.core.undo_last(&mut t.viewer, now).expect("something to undo");
     assert_eq!(t.viewer.told(), [format!("cancel {job}"), format!("undo {job}")]);
     assert_eq!(t.core.can_undo(), None, "it runs");
-    assert_eq!(t.core.undo_last(&mut t.viewer, now), Err(Refusal::ChangeRunning));
+    assert_eq!(t.core.undo_last(&mut t.viewer, now), Err(Refusal::ChangeRunning(None)));
     let follow = json!({ "job": undo.to_string() });
     assert_eq!(t.refused("job_cancel", follow), Refusal::UnknownJob, "the user's own");
     t.leave();
@@ -1388,20 +1452,6 @@ fn one_undo_covers_every_change_that_ran_unasked() {
     let now = t.now();
     assert!(t.core.undo_last(&mut t.viewer, now).is_ok());
     assert_eq!(t.viewer.told(), [format!("undo {first}")]);
-
-    // an approved change ends what can be undone before it
-    let arguments = arranging(&mut t, 2);
-    let old = t.pending("arrange", arguments);
-    t.viewer.proposal = Proposal {
-        preview: true,
-        count: 3,
-        ..Proposal::default()
-    };
-    let next = t.pending("tag", Test::one_item());
-    t.viewer.told();
-    t.answer(next, true);
-    assert_eq!(t.viewer.told(), [format!("apply {next}"), format!("forget {old}")]);
-    assert_eq!(t.core.can_undo(), Some(3));
 }
 
 #[test]
@@ -1446,14 +1496,14 @@ fn a_change_someone_came_over_holds_no_other_back() {
     };
     let local = t.pending("mark", Test::one_item());
     assert!(matches!(t.state(local), State::Done(_)));
-    assert_eq!((t.core.can_undo(), t.core.undo_superseded()), (Some(3), false));
+    assert_eq!((t.undoable(), t.core.undo_superseded()), (Some(3), false));
     // the user changed the same since: it is passed over, and may come back
     t.viewer.superseded.push(local);
     t.poll(100);
-    assert_eq!((t.core.can_undo(), t.core.undo_superseded()), (Some(50), true));
+    assert_eq!((t.undoable(), t.core.undo_superseded()), (Some(50), true));
     t.viewer.superseded.clear();
     t.poll(100);
-    assert_eq!((t.core.can_undo(), t.core.undo_superseded()), (Some(3), false));
+    assert_eq!((t.undoable(), t.core.undo_superseded()), (Some(3), false));
     // alone, the refusal says why
     t.viewer.superseded.push(local);
     let now = t.now();
@@ -1497,12 +1547,21 @@ fn an_undo_that_stops_keeps_what_is_left() {
     let now = t.now();
     let undo = t.core.undo_last(&mut t.viewer, now).expect("something");
     assert_eq!(*t.state(undo), State::Failed(Refusal::Tool("no")));
-    assert_eq!(t.core.can_undo(), Some(6));
+    // the one that failed is passed over: the other one is next
+    let next = t.core.can_undo().expect("two left");
+    assert_eq!((next.things, next.more, next.failed), (3, 1, false));
+    t.viewer.told();
+    assert!(t.core.undo_last(&mut t.viewer, now).is_ok());
+    assert_eq!(t.viewer.told(), [format!("undo {}", small[0])]);
+    // and it is tried again once it is all there is
+    let last = t.core.can_undo().expect("the one that failed");
+    assert_eq!((last.things, last.more, last.failed), (3, 0, true));
     // one that has nothing left goes
     t.viewer.undos = [Applied::Refused(Refusal::Tool("no"))].into();
     t.viewer.undoable.remove(&small[1]);
     assert!(t.core.undo_last(&mut t.viewer, now).is_ok());
-    assert_eq!(t.core.can_undo(), Some(3));
+    assert_eq!(t.viewer.told(), [format!("undo {}", small[1]), format!("forget {}", small[1])]);
+    assert_eq!(t.core.can_undo(), None);
 }
 
 #[test]
@@ -1516,7 +1575,7 @@ fn the_choice_taken_back_stops_a_change_it_let_run() {
     t.core.choose(Choice::SmallChanges, false, t.now());
     t.poll(100);
     assert_eq!(*t.state(job), State::Failed(Refusal::ChoiceTakenBack));
-    assert_eq!(t.core.can_undo(), Some(5));
+    assert_eq!(t.undoable(), Some(5));
 }
 
 #[test]
@@ -1591,7 +1650,11 @@ fn the_log_holds_exactly_what_left() {
         job,
         answer: Answer::Approved
     }));
-    assert!(events.contains(&Event::JobEnded { job, state: "done" }));
+    assert!(events.contains(&Event::JobEnded {
+        job,
+        state: "done",
+        why: None
+    }));
     assert_eq!(events.last(), Some(&Event::Ended(End::Stopped)));
     assert!(t.core.take_records().is_empty());
 }
@@ -1674,7 +1737,6 @@ fn pictures_have_a_rate_of_their_own() {
 fn a_picture_changes_nothing() {
     let mut t = Test::new();
     let change = t.pending("tag", Test::one_item());
-    assert_eq!(t.refused("portrait", json!({})), Refusal::ApprovalPending, "one question at a time");
     t.answer(change, true);
     let before = t.core.can_undo();
     assert!(before.is_some());

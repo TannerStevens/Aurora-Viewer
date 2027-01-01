@@ -153,6 +153,35 @@ fn a_viewer_that_draws_no_frame_never_runs_a_call_late() {
 }
 
 #[test]
+fn a_call_that_waits_has_a_time_of_its_own() {
+    let usual = Duration::from_secs(20);
+    let of = |wait: Value| patience(&json!({ "job": "j1", "wait_seconds": wait }), usual).as_secs_f64();
+    assert_eq!(patience(&json!({}), usual), usual);
+    for short in [json!(0), json!(10), json!(-5), json!("50"), json!(null)] {
+        assert_eq!(of(short.clone()), 20.0, "{short}");
+    }
+    assert_eq!((of(json!(30)), of(json!(50))), (35.0, 55.0));
+    assert_eq!((of(json!(51)), of(json!(1e300))), (55.0, 55.0), "under the minute of the clients");
+
+    // one that waits outlives the others
+    let mut rig = rig(Times {
+        answer: Duration::from_millis(300),
+        ..Times::default()
+    });
+    let mut link = rig.open();
+    let waits =
+        r#"{"jsonrpc":"2.0","id":"w","method":"tools/call","params":{"name":"job_status","arguments":{"job":"j1","wait_seconds":50}}}"#;
+    write_line(&mut link.writer, waits).expect("sent");
+    let Event::Call { request, cancelled, .. } = rig.event() else {
+        panic!("not a call")
+    };
+    assert_eq!(ask(&mut link, CALL)["id"], "c", "the other one is over its time");
+    assert!(!cancelled.load(Ordering::Acquire));
+    rig.server.answer(request, json!({ "state": "done" }), Vec::new(), false);
+    assert_eq!(read(&mut link)["id"], "w");
+}
+
+#[test]
 fn a_client_that_gives_up_gets_no_answer() {
     let mut rig = rig(Times::default());
     let mut link = rig.open();
@@ -494,12 +523,15 @@ fn the_demo_assistant_waits_for_the_user_then_asks() {
         rig.server.answer(request, body, Vec::new(), false);
         arguments
     };
-    answer(json!({ "pending": true, "message": "wait" }));
-    assert_eq!(answer(json!({ "n": 2 })), json!({"n": 1}));
+    let waits = |job: &str| json!({ "job": job, "wait_seconds": 10 });
+    answer(json!({ "pending": true, "job": "c1", "message": "wait" }));
+    assert_eq!(answer(json!({ "job": "c1", "state": "waiting_for_the_user" })), waits("c1"));
+    assert_eq!(answer(json!({ "job": "c1", "state": "done" })), waits("c1"));
+    assert_eq!(answer(json!({ "n": 2 })), json!({"n": 1}), "its call again");
     // a job is followed to its end
     assert_eq!(answer(json!({ "pending": true, "job": "j1" })), json!(2));
-    assert_eq!(answer(json!({ "job": "j1", "state": "running" })), json!({ "job": "j1" }));
-    assert_eq!(answer(json!({ "n": 3 })), json!({ "job": "j1" }));
+    assert_eq!(answer(json!({ "job": "j1", "state": "running" })), waits("j1"));
+    assert_eq!(answer(json!({ "n": 3 })), waits("j1"));
     let next = || seen.recv_timeout(SOON).expect("seen");
     assert_eq!(next(), Seen::Connected(1));
     assert_eq!(next(), Seen::Waiting);
@@ -508,4 +540,39 @@ fn the_demo_assistant_waits_for_the_user_then_asks() {
     assert!(matches!(next(), Seen::Answer { tool: "job_status", body, .. } if body == json!({"n": 3})));
     drop(rig);
     assert_eq!(next(), Seen::Closed);
+}
+
+#[test]
+fn a_demo_assistant_in_a_hurry_does_not_follow_each_job() {
+    let mut rig = rig(Times::default());
+    let mut step = 0;
+    let seen = demo_client::spawn_hurried(
+        rig.folder.clone(),
+        "Demo",
+        Box::new(move |last| {
+            step += 1;
+            match step {
+                1 => Some(("echo", json!({}))),
+                2 => Some(("echo", last["job"].clone())),
+                _ => None,
+            }
+        }),
+    );
+    assert!(matches!(rig.event(), Event::Opened { .. }));
+    let mut answer = |body: Value| {
+        let Event::Call { request, arguments, .. } = rig.event() else {
+            panic!("not a call")
+        };
+        rig.server.answer(request, body, Vec::new(), false);
+        arguments
+    };
+    // but it waits for the connection, and knows when it is refused
+    answer(json!({ "pending": true, "job": "c1" }));
+    answer(json!({ "job": "c1", "state": "done" }));
+    answer(json!({ "pending": true, "job": "j1" }));
+    assert_eq!(answer(json!({ "pending": true, "job": "c2" })), json!("j1"));
+    answer(json!({ "job": "c2", "state": "declined" }));
+    // connected, waiting, the job, waiting again, and what that came to
+    let last = seen.iter().take(5).last();
+    assert!(matches!(last, Some(Seen::Answer { body, is_error: true, .. }) if body["state"] == "declined"));
 }

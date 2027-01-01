@@ -106,6 +106,12 @@ enum Demo {
     /// A second assistant asks while the first one is connected, and the user
     /// picks it in the window.
     Switches { auto: bool },
+    /// It asks for seven changes without waiting, one of them wrong by the time
+    /// its turn comes; then Undo walks back through them.
+    Queues { auto: bool },
+    /// It searches with a tree of conditions, moves what it found, then
+    /// searches again around that set: each request shows its search.
+    Queries { auto: bool },
 }
 
 impl Demo {
@@ -124,6 +130,8 @@ impl Demo {
                 | Demo::Tags { auto: true, .. }
                 | Demo::TagsEdit { auto: true }
                 | Demo::Switches { auto: true }
+                | Demo::Queues { auto: true }
+                | Demo::Queries { auto: true }
         )
     }
 }
@@ -154,6 +162,10 @@ fn demo_mode() -> Option<Demo> {
         "tags-edit-auto" => Some(Demo::TagsEdit { auto: true }),
         "switch" => Some(Demo::Switches { auto: false }),
         "switch-auto" => Some(Demo::Switches { auto: true }),
+        "queue" => Some(Demo::Queues { auto: false }),
+        "queue-auto" => Some(Demo::Queues { auto: true }),
+        "query" => Some(Demo::Queries { auto: false }),
+        "query-auto" => Some(Demo::Queries { auto: true }),
         "" | "0" => None,
         _ => Some(Demo::Asks),
     }
@@ -388,6 +400,7 @@ impl App {
             session,
             waiting: self.mcp.waiting().collect(),
             prompt: self.mcp.prompt(),
+            queued: self.mcp.queued(),
             running: self.mcp.running(),
             undo: self.mcp.can_undo(),
             undo_superseded: self.mcp.undo_superseded(),
@@ -421,7 +434,18 @@ impl App {
                 self.agent_link_ui.answered(now.instant);
                 self.mcp.answer(&mut self.world, job, approved, now);
             }
-            Action::Undo => self.mcp.undo(&mut self.world, now),
+            Action::DeclineAll => {
+                self.agent_link_ui.answered(now.instant);
+                self.mcp.decline_all(&mut self.world, now);
+            }
+            Action::Undo => {
+                if self.mcp.prompt().is_some() {
+                    // it takes the request back: the next one says that it is
+                    // another
+                    self.agent_link_ui.answered(now.instant);
+                }
+                self.mcp.undo(&mut self.world, now);
+            }
             Action::ClearLog => self.mcp.clear_log(),
             Action::OpenLog => {
                 if let Some(folder) = self.mcp.log_folder().filter(|folder| folder.is_dir())
@@ -448,11 +472,11 @@ impl App {
     }
 
     /// AURORA_DEMO_AGENT_LINK=1|accept|listen|disclose|move|wear|look|log|small|
-    /// organize|bulk|tags|tags-edit|switch: the link in the demo, with an assistant (`aurora_mcp_link::demo_client`) that
+    /// organize|bulk|tags|tags-edit|switch|queue|query: the link in the demo, with an assistant (`aurora_mcp_link::demo_client`) that
     /// connects and reads or tidies the demo's inventory, or two of them.
     /// Everything stays on 127.0.0.1.
     pub(super) fn demo_agent_link_steps(&mut self) {
-        use aurora_mcp_link::demo_client::{Seen, spawn};
+        use aurora_mcp_link::demo_client::{Seen, spawn, spawn_hurried};
         if !self.demo {
             return;
         }
@@ -470,7 +494,7 @@ impl App {
             if let Demo::Wears { .. } = mode {
                 crate::demo::worn::dress(&mut self.world);
             }
-            if let Demo::Organizes { .. } = mode {
+            if let Demo::Organizes { .. } | Demo::Queries { .. } = mode {
                 let now = crate::mcp::now().unix as i64;
                 crate::world::inventory::demo::seed_products(&mut self.world.inventory, self.world.agent_id, now);
             }
@@ -492,7 +516,12 @@ impl App {
             && self.mcp.listening()
             && let Some(folder) = crate::mcp::folder(true)
         {
-            self.agent_link_demo.push(spawn(folder, "Demo assistant", script(mode)));
+            let start = if matches!(mode, Demo::Queues { .. }) {
+                spawn_hurried
+            } else {
+                spawn
+            };
+            self.agent_link_demo.push(start(folder, "Demo assistant", script(mode)));
         }
         let asks = self.mcp.session().filter(|s| !s.grants.accepted()).map(|s| s.id());
         if let Demo::Switches { .. } = mode
@@ -524,18 +553,34 @@ impl App {
 
     /// The user's clicks, in the runs nobody looks at: the first request is
     /// approved after a while on screen; then, for `move-auto` and
-    /// `organize-auto`, Undo. For `wear-auto`, both requests are approved, then
+    /// `organize-auto`, Undo; for `query-auto`, both, then Undo. For `wear-auto`, both requests are approved, then
     /// the last one is undone; for `look-auto`, `log-auto`, `small-auto` and
     /// `bulk-auto`, all are approved; for `tags-auto` too, then the last is
     /// undone, with the tag in sight in the inventory; for `tags-undo`, the
     /// second is undone; for `tags-edit-auto`, all five are approved, then the
     /// last is undone. For `switch-auto`, the second assistant is picked once.
+    /// For `queue-auto`, three requests are approved, Undo takes the last one
+    /// back with the request on screen, the rest is declined at once, and Undo
+    /// takes the two others back.
     fn demo_agent_link_clicks(&mut self, mode: Demo) {
         if let Demo::Switches { auto: true } = mode {
             let first = self.mcp.session().is_some_and(|session| session.number() == 1);
             let second = self.mcp.waiting().next().map(|waiting| waiting.connection);
             if let Some(second) = second.filter(|_| first && self.frame_count >= 900) {
                 self.agent_link_action(Action::Use(second));
+            }
+            return;
+        }
+        if let Demo::Queues { auto: true } = mode {
+            match self.frame_count {
+                1000 | 1300 | 1600 => {
+                    if let Some((job, _)) = self.mcp.prompt() {
+                        self.agent_link_action(Action::Answer(job, true));
+                    }
+                }
+                2200 => self.agent_link_action(Action::DeclineAll),
+                1900 | 2500 | 2800 => self.agent_link_action(Action::Undo),
+                _ => {}
             }
             return;
         }
@@ -546,7 +591,8 @@ impl App {
         | Demo::Organizes { auto: true }
         | Demo::Gathers { auto: true }
         | Demo::Tags { auto: true, .. }
-        | Demo::TagsEdit { auto: true } = mode
+        | Demo::TagsEdit { auto: true }
+        | Demo::Queries { auto: true } = mode
         {
             if let Demo::Tags { .. } = mode
                 && self.frame_count == 1560
@@ -566,7 +612,9 @@ impl App {
                     self.agent_link_action(Action::Answer(job, true));
                 } else if matches!(
                     (mode, self.frame_count),
-                    (Demo::Wears { .. }, 3300) | (Demo::Organizes { .. }, 2100) | (Demo::Tags { .. }, 3300) | (Demo::TagsEdit { .. }, 3900)
+                    (Demo::Wears { .. } | Demo::Tags { .. }, 3300)
+                        | (Demo::Organizes { .. } | Demo::Queries { .. }, 2100)
+                        | (Demo::TagsEdit { .. }, 3900)
                 ) {
                     self.agent_link_action(Action::Undo);
                 }
@@ -821,6 +869,88 @@ fn script(mode: Demo) -> Script {
                 }
                 7 => ("activity_log", json!({ "kind": "tags", "minutes": 5 })),
                 8 => ("tags_list", json!({ "under": "style" })),
+                _ => return None,
+            })
+        }),
+        Demo::Queues { .. } => {
+            let mut objects_folder = Value::Null;
+            Box::new(move |last| {
+                step += 1;
+                let result = &last["result"];
+                let new = |name: &str| json!({ "in": folder, "name": name });
+                Some(match step {
+                    1 => ("inventory_folder", json!({ "limit": 50 })),
+                    2 => {
+                        folder = id(&result["id"], "folder");
+                        let mut folders = result["folders"].as_array().into_iter().flatten();
+                        let objects = folders.find(|row| row["purpose"] == "objects");
+                        objects_folder = objects.map_or_else(|| folder.clone(), |row| id(&row["id"], "folder"));
+                        ("inventory_search", json!({ "types": ["object"], "limit": 12 }))
+                    }
+                    // seven in a row, and no answer waited for: the second one
+                    // asks again for what the first one does
+                    3 | 4 => {
+                        if step == 3 {
+                            let rows = result["rows"].as_array().into_iter().flatten();
+                            ids = rows.map(|row| id(&row["id"], "item")).collect();
+                        }
+                        let some = ids.iter().take(4).collect::<Vec<_>>();
+                        ("inventory_move", json!({ "kind": "item", "ids": some, "to": objects_folder }))
+                    }
+                    5 => ("inventory_create_folder", new("Demos to try")),
+                    6 => {
+                        let some = ids.iter().skip(4).take(3).collect::<Vec<_>>();
+                        let to = json!({ "kind": "item", "ids": some, "new_folder_in": folder, "new_folder_name": "Gifts" });
+                        ("inventory_move", to)
+                    }
+                    7 => ("inventory_create_folder", new("Shoes")),
+                    8 => ("inventory_create_folder", new("Hats")),
+                    9 => ("inventory_create_folder", new("Coats")),
+                    // one of the link's refusals, for the activity
+                    10 => ("inventory_items", json!({ "set": "s99" })),
+                    _ => return None,
+                })
+            })
+        }
+        Demo::Queries { .. } => Box::new(move |last| {
+            step += 1;
+            let result = &last["result"];
+            let set = &last["set"]["id"];
+            Some(match step {
+                1 => ("inventory_folder", json!({ "limit": 1 })),
+                2 => {
+                    folder = id(&result["id"], "folder");
+                    let tree = json!({ "all": [
+                        { "name": { "word": "texture" } },
+                        { "beside": { "name": { "ends_with": "(boxed)" } } },
+                        { "not": { "inside": { "any": [
+                            { "name": { "contains": "2023" } },
+                            { "name": { "contains": "2024" } },
+                        ] } } },
+                    ] });
+                    ("inventory_search", json!({ "where": tree, "limit": 3 }))
+                }
+                3 => {
+                    let to = json!({ "set": set, "new_folder_in": folder, "new_folder_name": "Spare textures" });
+                    ("inventory_move", to)
+                }
+                4 => {
+                    folder = id(&result["result"]["folder"], "folder");
+                    if folder.is_null() {
+                        // declined
+                        return None;
+                    }
+                    ("inventory_search", json!({ "types": ["texture"], "limit": 1 }))
+                }
+                5 => {
+                    let tree = json!({ "all": [{ "in_set": set }, { "inside": { "name": { "word": "harbour" } } }] });
+                    ("inventory_search", json!({ "where": tree, "limit": 3 }))
+                }
+                6 => ("inventory_move", json!({ "set": set, "to": folder })),
+                7 => (
+                    "inventory_search",
+                    json!({ "folders": true, "where": { "name": { "contains": "2024" } } }),
+                ),
                 _ => return None,
             })
         }),

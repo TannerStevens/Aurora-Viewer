@@ -10,13 +10,15 @@
 use crate::theme::Palette;
 use crate::ui::widgets::{self, ActionKind, Floater};
 use aurora_i18n::tr;
-use aurora_mcp::approval::{Kind, Line, Prompt, Shown};
+use aurora_mcp::Refusal;
+use aurora_mcp::approval::{Kind, Line, Outline, Prompt, Shown};
 use aurora_mcp::audit::{Answer, End, Event, Record};
 use aurora_mcp::budget::SOFT_CAP;
-use aurora_mcp::core::{ConnectionId, Waiting};
+use aurora_mcp::core::{ConnectionId, NextUndo, Waiting};
 use aurora_mcp::diff::Place;
 use aurora_mcp::job::JobId;
 use aurora_mcp::output::{Picture, Thumbnail};
+use aurora_mcp::refusal::MissingSet;
 use aurora_mcp::session::Choice;
 use egui::{RichText, Vec2};
 use std::collections::VecDeque;
@@ -123,7 +125,12 @@ impl From<&Record> for Row {
                     false,
                 )
             }
-            Event::Refused { tool, why } => ("ban", tr!("agent-link-log-refused", tool = tool.clone(), reason = why.code()), true),
+            Event::Refused { tool, why } => (
+                "ban",
+                tr!("agent-link-log-viewer-refused", tool = tool.clone(), reason = reason_of(*why)),
+                true,
+            ),
+            Event::Queued { tool, .. } => ("hourglass-filled", tr!("agent-link-log-queued", tool = *tool), false),
             Event::Asked { tool, count, .. } => (
                 "help-circle-filled",
                 tr!("agent-link-log-request", tool = *tool, count = *count as i64),
@@ -148,9 +155,14 @@ impl From<&Record> for Row {
             Event::Answered { answer, .. } => match answer {
                 Answer::Approved => ("check", tr!("agent-link-log-request-approved").to_owned(), false),
                 Answer::Declined => ("x", tr!("agent-link-log-request-declined").to_owned(), true),
-                Answer::Expired => ("clock-filled", tr!("agent-link-log-request-expired").to_owned(), true),
+                Answer::Expired => ("clock-filled", tr!("agent-link-log-request-unanswered").to_owned(), true),
             },
-            Event::JobEnded { state, .. } => ("circle-check-filled", tr!("agent-link-log-request-ended", state = *state), false),
+            Event::JobEnded { why: Some(why), .. } => ("ban", tr!("agent-link-log-job-refused", reason = reason_of(*why)), true),
+            Event::JobEnded { state, .. } => match *state {
+                "cancelled" => ("x", tr!("agent-link-log-job-cancelled").to_owned(), false),
+                "timed_out" => ("clock-filled", tr!("agent-link-log-job-too-long").to_owned(), true),
+                _ => ("circle-check-filled", tr!("agent-link-log-job-done").to_owned(), false),
+            },
             Event::Undone { left: 0, .. } => ("arrow-back-up", tr!("agent-link-log-put-back").to_owned(), false),
             Event::Undone { left, .. } => (
                 "arrow-back-up",
@@ -180,6 +192,80 @@ impl From<&Record> for Row {
             refused,
             pictures,
         }
+    }
+}
+
+impl Row {
+    /// Whether the window tells it: the answer to a request is a line of its
+    /// own, and says already that the request is over.
+    pub fn is_shown(event: &Event) -> bool {
+        let answered = |state: &str| matches!(state, "declined" | "expired");
+        !matches!(event, Event::JobEnded { state, .. } if answered(state))
+    }
+}
+
+/// Why the viewer refused something, for the user. The log file has the
+/// sentence the assistant got.
+fn reason_of(why: Refusal) -> &'static str {
+    match why {
+        Refusal::NoSession
+        | Refusal::SessionBusy
+        | Refusal::UserSwitched
+        | Refusal::UserDisconnected
+        | Refusal::ConnectionRefused
+        | Refusal::ConnectionExpired => tr!("agent-link-why-not-connected"),
+        Refusal::UnknownTool | Refusal::BadArguments(_) | Refusal::BadNode(..) | Refusal::WrongKind | Refusal::UnknownJob => {
+            tr!("agent-link-why-bad-call")
+        }
+        Refusal::RateLimited | Refusal::LooksTooSoon => tr!("agent-link-why-too-often"),
+        Refusal::RlvaHeld => tr!("agent-link-why-rlva"),
+        Refusal::RunsScripts | Refusal::CostsMoney => tr!("agent-link-why-never"),
+        Refusal::ScopeNotGranted | Refusal::WorldReadOff | Refusal::ChoiceTakenBack => tr!("agent-link-why-not-allowed"),
+        Refusal::Away => tr!("agent-link-why-away"),
+        Refusal::NotInWorld => tr!("agent-link-why-not-in-world"),
+        Refusal::NoBuildArea | Refusal::BuildAreaInvalid | Refusal::OutsideBuildArea => tr!("agent-link-why-build-area"),
+        Refusal::NoBuildRight | Refusal::LandUnresolved => tr!("agent-link-why-land"),
+        Refusal::UnknownSet(MissingSet::Gone(_)) => tr!("agent-link-why-no-set"),
+        Refusal::UnknownSet(_) => tr!("agent-link-why-no-such-set"),
+        Refusal::TooManyIds | Refusal::TooManyObjects => tr!("agent-link-why-too-many"),
+        Refusal::DailyBudget => tr!("agent-link-why-daily"),
+        Refusal::GridPaused => tr!("agent-link-why-region"),
+        Refusal::NoPreview | Refusal::NoUndo => tr!("agent-link-why-no-undo"),
+        Refusal::ApprovalPending(_) => tr!("agent-link-why-queue-full"),
+        Refusal::TooManyJobs => tr!("agent-link-why-busy"),
+        Refusal::ChangeRunning(_) => tr!("agent-link-why-change-first"),
+        Refusal::NothingToUndo => tr!("agent-link-why-nothing-to-undo"),
+        Refusal::ChangedSince => tr!("agent-link-why-changed-since"),
+        Refusal::NothingToChange => tr!("agent-link-why-nothing-to-change"),
+        Refusal::Tool(_) => tr!("agent-link-why-tool"),
+    }
+}
+
+/// What a press of Undo takes back, in words.
+fn undo_label(undo: &NextUndo) -> String {
+    let count = i64::from(undo.things);
+    // (tags go on thousands of items at once)
+    let shown = aurora_i18n::integer(count);
+    let what = match undo.tool {
+        Some("inventory_move") => tr!("agent-link-undo-moved", count = count),
+        Some("inventory_organize") => tr!("agent-link-undo-organized", count = count),
+        Some("inventory_create_folder") => tr!("agent-link-undo-made", count = count),
+        Some("outfit_wear") => tr!("agent-link-undo-wore", count = count),
+        Some("outfit_take_off") => tr!("agent-link-undo-took-off", count = count),
+        Some("tags_create") => tr!("agent-link-undo-made-tags", count = count, shown = shown),
+        Some("tags_assign") => tr!("agent-link-undo-tagged", count = count, shown = shown),
+        Some("tags_unassign") => tr!("agent-link-undo-untagged", count = count, shown = shown),
+        Some("tags_change") => tr!("agent-link-undo-changed-tags", count = count, shown = shown),
+        Some("tags_rename") => tr!("agent-link-undo-renamed-tags", count = count, shown = shown),
+        Some("tags_merge") => tr!("agent-link-undo-merged-tags", count = count, shown = shown),
+        Some("tags_delete") => tr!("agent-link-undo-deleted-tags", count = count, shown = shown),
+        // several tools, or one of a group another part of the viewer added
+        _ => tr!("agent-link-undo-changed", count = count),
+    };
+    if undo.more > 0 {
+        tr!("agent-link-undo-what-more", what = what, more = i64::from(undo.more))
+    } else {
+        tr!("agent-link-undo-what", what = what)
     }
 }
 
@@ -227,11 +313,12 @@ pub struct View<'a> {
     /// The assistants the user can use instead.
     pub waiting: Vec<Waiting<'a>>,
     pub prompt: Option<(JobId, &'a Prompt)>,
+    /// The requests behind it, or behind the change that runs.
+    pub queued: usize,
     pub running: Option<Progress>,
-    /// The things Undo would put back, at most.
-    pub undo: Option<u32>,
-    /// Its last change can no longer be undone here: the user changed the same
-    /// since.
+    /// What Undo would put back.
+    pub undo: Option<NextUndo>,
+    /// Undo passes over a change of the user's tags: they changed them since.
     pub undo_superseded: bool,
     /// The name of one of the user's own things.
     pub names: &'a dyn Fn(Uuid) -> String,
@@ -250,6 +337,8 @@ pub enum Action {
     Disconnect,
     Choose(Choice, bool),
     Answer(JobId, bool),
+    /// Decline the request on screen and those that wait.
+    DeclineAll,
     /// Put back what the assistant changed last.
     Undo,
     OpenLog,
@@ -327,8 +416,9 @@ impl AgentLinkUi {
             Some(since) if since.asked == asked => since,
             before => {
                 let soon = |at| now.saturating_duration_since(at) <= ON_THE_HEELS;
-                let connects = |asked| matches!(asked, Asked::Connection(_));
-                let replaces = connects(asked) && before.is_some_and(|before| connects(before.asked));
+                // (the next one of the queue, after one that was cancelled or
+                // left without an answer, as much as a second connection)
+                let replaces = before.is_some_and(|before| std::mem::discriminant(&before.asked) == std::mem::discriminant(&asked));
                 *self.since.insert(Since {
                     asked,
                     at: now,
@@ -664,15 +754,21 @@ fn request(
             ui.label(RichText::new(diff::holds_text(holds)).strong().color(p.ink));
         });
     }
+    // what the list cannot show is said before it, and stays in sight
+    let (before, after): (Vec<&Line>, Vec<&Line>) = prompt.lines.iter().partition(|line| line.label == "tag_and_under");
+    for line in before {
+        shown(ui, p, line);
+    }
     crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("agent-link-request", job.0))
         .max_height((ui.available_height() - under).max(LIST))
         .auto_shrink([false, true])
         .show(ui, |ui| {
             diff::show(ui, p, job, prompt, layout, view);
-            for line in prompt.lines.iter().chain(&prompt.query) {
+            for line in after {
                 shown(ui, p, line);
             }
+            outline(ui, p, &prompt.query, view.names);
             if look {
                 note(ui, p, tr!("agent-link-look-shows"));
                 // the viewer cannot know those rules, and never takes them
@@ -689,14 +785,26 @@ fn request(
     if prompt.irreversible {
         ui.add(egui::Label::new(RichText::new(tr!("agent-link-change-irreversible")).color(p.danger)).wrap());
     }
+    if view.queued > 0 {
+        note(ui, p, &tr!("agent-link-more-requests", count = view.queued as i64));
+    }
     ui.horizontal_wrapped(|ui| {
         let settled = moment.settled;
         let approve = widgets::action_button_if(ui, p, "check", tr!("agent-link-approve"), ActionKind::Primary, BUTTON, settled);
         if accepted(&approve, settled) {
             *out = Some(Action::Answer(job, true));
         }
-        if widgets::action_button(ui, p, "x", tr!("agent-link-decline"), ActionKind::Flat, BUTTON).clicked() {
+        // one that slid in where the last one stood: a second click may still
+        // be meant for that one
+        let declines = settled || moment.again.is_none();
+        if widgets::action_button_if(ui, p, "x", tr!("agent-link-decline"), ActionKind::Flat, BUTTON, declines).clicked() {
             *out = Some(Action::Answer(job, false));
+        }
+        if view.queued > 0 {
+            let all = tr!("agent-link-decline-all");
+            if widgets::action_button_if(ui, p, "x", all, ActionKind::Flat, BUTTON, declines).clicked() {
+                *out = Some(Action::DeclineAll);
+            }
         }
         // a tool that can show its change in place gets its button here
         // ("Show me"), beside the text: the first entry of `InPlace` stops
@@ -816,7 +924,7 @@ fn tags_title(prompt: &Prompt) -> String {
 fn quoted(name: &Shown) -> String {
     match name {
         Shown::Name(name) | Shown::FromAssistant { quoted: name, .. } => tr!("agent-link-quoted", text = name.clone()),
-        Shown::Label(_) | Shown::Number(_) | Shown::Day(_) => String::new(),
+        Shown::Label(_) | Shown::Number(_) | Shown::Day(_) | Shown::Things { .. } | Shown::Bare => String::new(),
     }
 }
 
@@ -854,7 +962,6 @@ fn label_of(label: &'static str) -> &'static str {
         "left_unknown" => tr!("agent-link-line-left-unknown"),
         "left_wrong_kind" => tr!("agent-link-line-left-kind"),
         "left_inside" => tr!("agent-link-line-left-inside"),
-        "text" => tr!("agent-link-line-text"),
         "type" => tr!("agent-link-line-type"),
         "right" => tr!("agent-link-line-right"),
         "worn" => tr!("agent-link-line-worn"),
@@ -865,6 +972,18 @@ fn label_of(label: &'static str) -> &'static str {
         "trash" => tr!("agent-link-line-trash"),
         "library" => tr!("agent-link-line-library"),
         "folder" => tr!("agent-link-line-folder"),
+        "in_folders" => tr!("agent-link-line-in-folders"),
+        "all_of" => tr!("agent-link-line-all-of"),
+        "any_of" => tr!("agent-link-line-any-of"),
+        "not" => tr!("agent-link-line-not"),
+        "link" => tr!("agent-link-line-link"),
+        "coalesced" => tr!("agent-link-line-coalesced"),
+        "id" => tr!("agent-link-line-id"),
+        "beside" => tr!("agent-link-line-beside"),
+        "inside" => tr!("agent-link-line-inside"),
+        "inside_directly" => tr!("agent-link-line-inside-directly"),
+        "named_as_folder" => tr!("agent-link-line-named"),
+        "in_set" => tr!("agent-link-line-in-set"),
         "left_already_worn" => tr!("agent-link-line-left-worn"),
         "left_not_worn" => tr!("agent-link-line-left-not-worn"),
         "left_tag_there" => tr!("agent-link-line-left-there"),
@@ -889,6 +1008,9 @@ fn value_of(value: &'static str) -> &'static str {
         "right" => tr!("agent-link-value-right"),
         "face" => tr!("agent-link-value-face"),
         "temporary" => tr!("agent-link-value-temporary"),
+        "inside" => tr!("agent-link-value-inside"),
+        "outside" => tr!("agent-link-value-outside"),
+        "either" => tr!("agent-link-value-either"),
         "yes" => tr!("common-yes"),
         "no" => tr!("common-no"),
         "included" | "include" => tr!("agent-link-value-included"),
@@ -917,7 +1039,8 @@ fn value_of(value: &'static str) -> &'static str {
 /// The work that runs, and the user's Undo: there whatever became of the
 /// connection.
 fn changes(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, out: &mut Option<Action>) {
-    if view.running.is_none() && view.undo.is_none() && !view.undo_superseded {
+    let queue = view.queued > 0 && view.prompt.is_none();
+    if view.running.is_none() && view.undo.is_none() && !view.undo_superseded && !queue {
         return;
     }
     widgets::divider(ui, p);
@@ -933,13 +1056,23 @@ fn changes(ui: &mut egui::Ui, p: &Palette, view: &View<'_>, out: &mut Option<Act
         let width = ui.available_width();
         widgets::progress(ui, p, "agent_link_running", done as f32 / total as f32, width, &text, None);
     }
-    if let Some(things) = view.undo {
+    if view.prompt.is_none() && view.queued > 0 {
+        // behind the change that runs: nothing of them is shown yet
         ui.horizontal_wrapped(|ui| {
-            if widgets::action_button(ui, p, "arrow-back-up", tr!("agent-link-undo"), ActionKind::Flat, BUTTON).clicked() {
-                *out = Some(Action::Undo);
+            note(ui, p, &tr!("agent-link-more-requests", count = view.queued as i64));
+            if view.queued > 1 && widgets::action_button(ui, p, "x", tr!("agent-link-decline-all"), ActionKind::Flat, BUTTON).clicked() {
+                *out = Some(Action::DeclineAll);
             }
-            note(ui, p, &tr!("agent-link-undo-scope", count = i64::from(things)));
         });
+    }
+    if let Some(undo) = &view.undo {
+        if widgets::action_button(ui, p, "arrow-back-up", &undo_label(undo), ActionKind::Flat, BUTTON).clicked() {
+            *out = Some(Action::Undo);
+        }
+        note(ui, p, &tr!("agent-link-undo-scope", count = i64::from(undo.things)));
+        if undo.failed {
+            note(ui, p, tr!("agent-link-undo-failed-before"));
+        }
     }
     if view.undo_superseded {
         note(ui, p, tr!("agent-link-undo-superseded"));
@@ -952,6 +1085,119 @@ fn shown(ui: &mut egui::Ui, p: &Palette, line: &Line) {
         ui.label(RichText::new(label_of(line.label)).size(12.0).color(p.muted));
         value(ui, p, &line.value);
     });
+}
+
+/// The step of an outline, and the deepest one drawn: a tree is not deeper
+/// than that, and a narrow window keeps room for the words.
+const STEP: f32 = 14.0;
+const DEEPEST: u8 = 10;
+
+/// Where the things come from: the search as the viewer understood it. Its
+/// heading says whose words the quoted ones are, for all of them.
+fn outline(ui: &mut egui::Ui, p: &Palette, lines: &[Outline], names: &dyn Fn(Uuid) -> String) {
+    let Some(first) = lines.first() else {
+        return;
+    };
+    let heading = match first.line.label {
+        "search_found" | "in_folders" => tr!("agent-link-chosen-by-assistant"),
+        _ => tr!("agent-link-line-search"),
+    };
+    ui.label(RichText::new(heading).size(12.0).color(p.muted));
+    for outline in lines {
+        // a step in, and a long line goes on from there
+        ui.horizontal_top(|ui| {
+            // (rows of text, not of buttons: as close as the things above)
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.add_space(STEP * f32::from(outline.depth.saturating_add(1).min(DEEPEST)));
+            ui.horizontal_wrapped(|ui| outline_line(ui, p, outline, names));
+        });
+    }
+}
+
+fn outline_line(ui: &mut egui::Ui, p: &Palette, outline: &Outline, names: &dyn Fn(Uuid) -> String) {
+    let Outline { how, line, .. } = outline;
+    match &line.value {
+        Shown::FromAssistant { quoted, characters } => {
+            compared(ui, p, line.label, how, quoted);
+            longer(ui, p, quoted, *characters);
+        }
+        Shown::Bare if !how.is_empty() => {
+            let text = tr!("inventory-smart-chip-bare", field = field_of(line.label), op = how_of(how));
+            ui.label(RichText::new(text).size(12.0).color(p.muted));
+        }
+        Shown::Things { count, some } => {
+            ui.label(RichText::new(label_of(line.label)).size(12.0).color(p.muted));
+            ui.label(RichText::new(things(*count, some, names)).color(p.ink));
+        }
+        other => {
+            ui.label(RichText::new(label_of(line.label)).size(12.0).color(p.muted));
+            value(ui, p, other);
+        }
+    }
+}
+
+/// A field, how it is compared and the assistant's words, in the order of the
+/// language, as the window's own rules say it: the words in their colour.
+fn compared(ui: &mut egui::Ui, p: &Palette, field: &'static str, how: &'static str, words: &str) {
+    const WORDS: char = '\u{1}';
+    let text = tr!(
+        "inventory-smart-chip",
+        field = field_of(field),
+        op = how_of(how),
+        value = WORDS.to_string()
+    );
+    // (the marks around what was put in would be parted)
+    let text = text.replace(['\u{2068}', '\u{2069}'], "");
+    let (before, after) = text.split_once(WORDS).unwrap_or((&text, ""));
+    ui.spacing_mut().item_spacing.x = 0.0;
+    ui.label(RichText::new(before).size(12.0).color(p.muted));
+    ui.label(RichText::new(words).italics().color(p.amber));
+    ui.label(RichText::new(after).size(12.0).color(p.muted));
+}
+
+/// Things of the user's own: their name, or how many and a few of them.
+fn things(count: usize, some: &[Uuid], names: &dyn Fn(Uuid) -> String) -> String {
+    let few: Vec<String> = some.iter().map(|id| own_name(*id, names)).collect();
+    let few = few.join(", ");
+    if count <= some.len() {
+        few
+    } else {
+        tr!("agent-link-things-among", count = count as i64, names = few)
+    }
+}
+
+/// A text field of a search, as the window's own rules name it.
+fn field_of(field: &'static str) -> &'static str {
+    match field {
+        "name" => tr!("inventory-smart-field-name"),
+        "description" => tr!("inventory-smart-field-description"),
+        "folder_name" => tr!("agent-link-line-folder-name"),
+        "tag" => tr!("inventory-smart-field-tag"),
+        other => other,
+    }
+}
+
+fn how_of(how: &'static str) -> &'static str {
+    match how {
+        "contains" => tr!("inventory-smart-op-contains"),
+        "word" => tr!("inventory-smart-op-is"),
+        "starts_with" => tr!("inventory-smart-op-starts-with"),
+        "ends_with" => tr!("inventory-smart-op-ends-with"),
+        "pattern" => tr!("inventory-smart-op-pattern"),
+        "ends_in_number" => tr!("inventory-smart-op-ends-in-number"),
+        "has_version" => tr!("inventory-smart-op-has-version"),
+        "branch" => tr!("inventory-smart-op-tag-under"),
+        "own" => tr!("agent-link-op-tag-own"),
+        other => other,
+    }
+}
+
+/// Says that the assistant's words were cut.
+fn longer(ui: &mut egui::Ui, p: &Palette, quoted: &str, characters: usize) {
+    if characters > quoted.chars().count() {
+        let text = tr!("agent-link-quoted-longer", count = characters as i64);
+        ui.label(RichText::new(text).size(12.0).color(p.amber));
+    }
 }
 
 /// A value of a request. The assistant's words are quoted, in another
@@ -977,14 +1223,13 @@ fn value(ui: &mut egui::Ui, p: &Palette, value: &Shown) {
                     .italics()
                     .color(p.amber),
             );
-            if *characters > quoted.chars().count() {
-                ui.label(
-                    RichText::new(tr!("agent-link-quoted-longer", count = *characters as i64))
-                        .size(12.0)
-                        .color(p.amber),
-                );
-            }
+            longer(ui, p, quoted, *characters);
         }
+        // only a search has them, which looks up the names itself (`outline`)
+        Shown::Things { count, .. } => {
+            ui.label(RichText::new(count.to_string()).color(p.ink));
+        }
+        Shown::Bare => {}
     }
 }
 

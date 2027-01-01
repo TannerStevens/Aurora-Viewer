@@ -533,7 +533,7 @@ fn a_new_folder_is_made_first_and_all_go_back() {
     assert_eq!(t.sent.iter().map(Change::things).collect::<Vec<_>>(), [1, 50, 50, 20]);
     assert!(!t.world.inventory.undo.busy(), "not in the user's own history");
 
-    assert_eq!(t.core.can_undo(), Some(121));
+    assert_eq!(t.core.can_undo().map(|undo| undo.things), Some(121));
     let undo = t.undo();
     t.wait(10);
     assert_eq!(t.result(undo)[0], json!({ "put_back": 121, "left_as_they_are": 0 }));
@@ -676,7 +676,7 @@ fn small_moves_run_up_to_the_cap_and_one_undo_takes_all_back() {
     let job = t.asked("inventory_move", items([0x3000 + 30], HATS));
     assert_eq!(*t.state(job), State::Asking, "the 26th");
     t.answer(job, false);
-    assert_eq!(t.core.can_undo(), Some(25));
+    assert_eq!(t.core.can_undo().map(|undo| undo.things), Some(25));
     t.undo();
     t.wait(20);
     assert!((0..40).all(|n| t.at(0x3000 + n) == ROOT));
@@ -737,7 +737,7 @@ fn folders_and_plans_run_unasked_and_go_back_as_approved_ones_do() {
     t.answer(job, false);
     assert_eq!((t.sent.len(), t.core.small_changes_left()), (sent, 14));
 
-    assert_eq!(t.core.can_undo(), Some(11), "all of them");
+    assert_eq!(t.core.can_undo().map(|undo| undo.things), Some(11), "all of them");
     t.undo();
     t.wait(20);
     let after = t.arrangement();
@@ -1093,7 +1093,7 @@ fn a_whole_plan_is_one_request_one_job_and_one_undo() {
     assert_eq!(rows[3]["to"], told_folder(made[1], "2023"));
     assert_eq!(rows[4]["to"], told_folder(made[0], "2024"));
 
-    assert_eq!(t.core.can_undo(), Some(7));
+    assert_eq!(t.core.can_undo().map(|undo| undo.things), Some(7));
     let undo = t.undo();
     t.wait(10);
     assert_eq!(t.result(undo)[0], json!({ "put_back": 7, "left_as_they_are": 0 }));
@@ -1308,7 +1308,7 @@ fn a_plan_stopped_midway_goes_back_whole() {
         t.wait(6);
         assert_eq!(*t.state(job), State::Failed(REFUSED), "{accepted}");
         assert_eq!(
-            t.core.can_undo(),
+            t.core.can_undo().map(|undo| undo.things),
             (done > 0).then_some(if accepted == 3 { 93 } else { done }),
             "{accepted}"
         );
@@ -1350,7 +1350,7 @@ fn a_plan_moves_a_thousand_things_and_takes_the_set_of_a_search() {
         t.prompt()
             .query
             .iter()
-            .any(|line| line.label == "search_found" && line.value == Shown::Number(501))
+            .any(|outline| outline.line.label == "search_found" && outline.line.value == Shown::Number(501))
     );
     t.answer(job, true);
     t.wait(40);

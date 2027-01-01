@@ -18611,6 +18611,11 @@ agent-link-quoted = “{ $text }”
 agent-link-quoted-longer = (only the start: { $count } characters in all)
 agent-link-approve = Approve
 agent-link-decline = Decline
+agent-link-decline-all = Decline all
+agent-link-more-requests = { $count ->
+    [one] { $count } more request waits
+   *[other] { $count } more requests wait
+    }
 agent-link-activity = Activity
 agent-link-activity-none = Nothing yet.
 agent-link-open-log = Open the log
@@ -18623,12 +18628,39 @@ agent-link-log-choice-on = You turned on: { $choice }
 agent-link-log-choice-off = You turned off: { $choice }
 agent-link-log-called = It asks: { $tool }
 agent-link-log-sent = Sent to it: { $tool }, { $size } KB
-agent-link-log-refused = Refused: { $tool } ({ $reason })
 agent-link-log-request = It asks for your approval: { $tool }, { $count }
 agent-link-log-request-approved = You approved its request
 agent-link-log-request-declined = You declined its request
-agent-link-log-request-expired = A request was left without an answer: declined
-agent-link-log-request-ended = A request ended: { $state }
+agent-link-log-request-unanswered = A request expired without an answer
+agent-link-log-viewer-refused = The viewer refused { $tool }: { $reason }
+agent-link-log-job-refused = The viewer refused: { $reason }
+agent-link-log-job-done = Its work is done
+agent-link-log-job-cancelled = Its work was cancelled
+agent-link-log-job-too-long = Its work took too long and was stopped
+agent-link-log-queued = Another request waits for its turn: { $tool }
+agent-link-why-not-connected = it was not connected
+agent-link-why-bad-call = what it asked was not valid
+agent-link-why-too-often = it asked too often
+agent-link-why-rlva = an RLVa restriction holds
+agent-link-why-never = no assistant may do that
+agent-link-why-not-allowed = you do not allow it
+agent-link-why-away = nobody was at the computer
+agent-link-why-not-in-world = you are not in the world
+agent-link-why-build-area = it was outside the build area, or there is none
+agent-link-why-land = you may not build there, or the land is not known
+agent-link-why-no-set = the search results it named are no longer kept
+agent-link-why-no-such-set = it named search results that do not exist
+agent-link-why-too-many = that was too many things at once
+agent-link-why-daily = the limit of the day is reached
+agent-link-why-region = the region refused an action
+agent-link-why-no-undo = it could not be shown first, or undone
+agent-link-why-queue-full = too many requests wait already
+agent-link-why-busy = too much work is under way
+agent-link-why-change-first = another change runs or waits
+agent-link-why-nothing-to-undo = there was nothing to undo
+agent-link-why-changed-since = you changed the same tags since
+agent-link-why-nothing-to-change = there was nothing to change
+agent-link-why-tool = it could not be done (the log says why)
 agent-link-log-put-back = A change was put back
 agent-link-log-disconnected = It disconnected
 agent-link-log-stopped = You disconnected it
@@ -18655,7 +18687,24 @@ agent-link-line-left-protected = Left out, protected:
 agent-link-line-left-unknown = Left out, not found:
 agent-link-line-left-kind = Left out, of another kind:
 agent-link-line-left-inside = Left out, inside another one:
-agent-link-line-text = From a search for:
+agent-link-line-search = Found by the assistant’s search:
+agent-link-line-in-folders = All the items inside:
+agent-link-line-folder-name = Its folder’s name
+agent-link-line-all-of = All of:
+agent-link-line-any-of = Any of:
+agent-link-line-not = Not:
+agent-link-line-link = A link:
+agent-link-line-coalesced = Several objects in one:
+agent-link-line-id = Exactly:
+agent-link-line-beside = In the same folder as one where:
+agent-link-line-inside = Inside a folder, at any depth, where:
+agent-link-line-inside-directly = Directly inside a folder where:
+agent-link-line-named = Has the name of:
+agent-link-line-in-set = In an earlier result:
+agent-link-value-inside = A folder it is inside
+agent-link-value-outside = A folder it is not inside
+agent-link-value-either = A folder, wherever it is
+agent-link-things-among = { $count }: { $names }…
 agent-link-line-type = Type:
 agent-link-line-right = You can:
 agent-link-line-worn = Worn:
@@ -18671,7 +18720,6 @@ agent-link-value-included = Included
 agent-link-value-only = Only these
 agent-link-changing = Making the change: { $done } of { $total }
 agent-link-running-waits = Waiting: { $done } of { $total } done
-agent-link-undo = Undo its changes
 agent-link-do-tag = { $count ->
     [one] Tag { $shown } item
    *[other] Tag { $shown } items
@@ -18745,11 +18793,67 @@ agent-link-line-tag-and-under = Items that end up with a tag and one under it:
 agent-link-line-left-not-taggable = Left out, in the Trash or a folder:
 agent-link-line-tag = With the tag:
 agent-link-line-tagged = Tagged:
-agent-link-undo-superseded = Its last change to your tags can no longer be undone here, because your tags changed since. The Undo of the Tags window goes back step by step.
+agent-link-undo-superseded = Undo passes over a change it made to your tags, because you changed them since. To undo that one, undo your own tag change first, with the Undo of the Tags window.
+agent-link-op-tag-own = is exactly
+agent-link-undo-made-tags = { $count ->
+    [one] made { $shown } tag
+   *[other] made { $shown } tags
+    }
+agent-link-undo-tagged = { $count ->
+    [one] tagged { $shown } item
+   *[other] tagged { $shown } items
+    }
+agent-link-undo-untagged = { $count ->
+    [one] took tags off { $shown } item
+   *[other] took tags off { $shown } items
+    }
+agent-link-undo-changed-tags = { $count ->
+    [one] changed the tags of { $shown } item
+   *[other] changed the tags of { $shown } items
+    }
+agent-link-undo-renamed-tags = { $count ->
+    [one] renamed { $shown } tag
+   *[other] renamed { $shown } tags
+    }
+agent-link-undo-merged-tags = { $count ->
+    [one] merged { $shown } tag into another one
+   *[other] merged { $shown } tags into others
+    }
+agent-link-undo-deleted-tags = { $count ->
+    [one] deleted { $shown } tag
+   *[other] deleted { $shown } tags
+    }
 agent-link-undo-scope = { $count ->
     [one] Puts back { $count } thing, if you have not changed it since.
    *[other] Puts back up to { $count } things: those you have not changed since.
     }
+agent-link-undo-what = Undo: { $what }
+agent-link-undo-what-more = Undo: { $what } ({ $more } more)
+agent-link-undo-moved = { $count ->
+    [one] moved { $count } thing
+   *[other] moved { $count } things
+    }
+agent-link-undo-organized = { $count ->
+    [one] reorganized { $count } thing
+   *[other] reorganized { $count } things
+    }
+agent-link-undo-made = { $count ->
+    [one] made { $count } folder
+   *[other] made { $count } folders
+    }
+agent-link-undo-wore = { $count ->
+    [one] outfit change, { $count } thing
+   *[other] outfit change, { $count } things
+    }
+agent-link-undo-took-off = { $count ->
+    [one] took off { $count } thing
+   *[other] took off { $count } things
+    }
+agent-link-undo-changed = { $count ->
+    [one] changed { $count } thing
+   *[other] changed { $count } things
+    }
+agent-link-undo-failed-before = Undoing this did not work before. You can try again.
 agent-link-log-unasked = Changed without asking: { $tool }, { $count }
 agent-link-log-unasked-names = Changed without asking: { $tool }, { $count }. Names it chose: { $names }
 agent-link-log-put-back-except = A change was put back, except { $count } left as they are

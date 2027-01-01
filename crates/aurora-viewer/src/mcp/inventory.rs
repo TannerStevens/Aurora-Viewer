@@ -10,29 +10,30 @@
 //! thing, which an answer never does.
 
 pub(super) mod edit;
+mod query;
+mod relations;
 
 use super::{Context, Provider};
-use crate::ui::inventory::smart::{self, Field, Group, Matcher, Node, Op, Rule, SmartQuery, Subject, Texts};
-use crate::ui::inventory::view::Age;
+use crate::ui::inventory::smart::{Field, Op, Subject, Texts};
 use crate::world::inventory::actions::{self, COPY, MODIFY, TRANSFER};
-use crate::world::inventory::tags::{self, TagPath};
-use crate::world::inventory::{FetchState, Inventory};
+use crate::world::inventory::tags;
+use crate::world::inventory::{FetchState, Folder, Inventory};
 use aurora_mcp::approval::Proposal;
 use aurora_mcp::core::Answered;
 use aurora_mcp::history::Described;
 use aurora_mcp::job::{JobId, Step, Tick, Undoable};
 use aurora_mcp::output::Output;
-use aurora_mcp::result_set::{Condition, ConditionValue, Found, MAX_IDS};
+use aurora_mcp::result_set::{Condition, ConditionValue, Found, MAX_IDS, ResultSet};
 use aurora_mcp::spec::{EntityKind, Flags, Scope};
 use aurora_mcp::{Applied, ApprovedCall, CallResult, Refusal, ToolSpec};
 use aurora_net::inventory::InvItem;
+use query::{MAX_DAYS, MAX_TEXT, Node, Over, TagsNow};
 use rayon::prelude::*;
+use relations::Space;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use uuid::Uuid;
 
-/// The longest text searched for, in characters.
-const MAX_TEXT: usize = 200;
 const MAX_ROWS: i64 = 200;
 const MAX_DETAILS: i64 = 50;
 /// The folders of a path, for a hierarchy that never ends.
@@ -92,16 +93,20 @@ fn names<T>(table: &[(&'static str, T)]) -> Vec<&'static str> {
 const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "inventory_search",
-        description: "Search the user's own inventory. Gives the first rows, the total, and `set`: a handle to \
-everything found, to give to another tool. Every condition given must hold. Items in the Trash and the Library are \
-left out unless asked for. A row has the item's `tags`, the user's own, when it has some. `incomplete` means some folders \
-are not loaded yet.",
+        description: "Search the user's own inventory. Gives rows, the `total`, `ran` (the query as it was understood: \
+check it) and `set`: a handle to everything found, to give to another tool. Every condition given must hold; `where` joins \
+conditions in other ways and looks at what is around an item. Items in the Trash and the Library are left out unless asked \
+for. A text is never trimmed: spaces count. In a row, `tags` are the user's own, when it has some, and `matched` names the fields where a text was found. `incomplete` means \
+some folders are not loaded yet. A `set` lasts as long as the session, and the 64 latest are kept: when one goes, \
+`sets_kept` lists those that are left.",
         schema: search_schema,
         scope: Scope::INVENTORY,
         flags: Flags::NONE,
         requires: &[],
         accepts: &[],
         each: None,
+        folders: false,
+        sets_in: Some("where"),
         unasked: false,
     },
     ToolSpec {
@@ -114,6 +119,8 @@ rights of the user, owner, asset, tags. Use `offset` to read further.",
         requires: &[],
         accepts: &[EntityKind::Item],
         each: None,
+        folders: false,
+        sets_in: None,
         unasked: false,
     },
     ToolSpec {
@@ -126,30 +133,53 @@ user's inventory.",
         requires: &[],
         accepts: &[],
         each: None,
+        folders: false,
+        sets_in: None,
         unasked: false,
     },
 ];
+
+/// The query language, for the assistant (docs/AGENT_LINK.md tells it in full).
+const WHERE: &str = "A tree of conditions. A node is one of: \
+{\"all\":[node,...]}, {\"any\":[node,...]}, {\"not\":node}; \
+a text rule {\"name\":{\"contains\":\"hat\"}} on `name`, `description` or `folder_name` (the folder that holds it), with \
+`contains`, `word` (no letter or digit touches it: \"demo\" is in \"[DEMO] hat\", not in \"demolition\"; no use for text \
+written without spaces, such as Japanese), `starts_with`, `ends_with`, `pattern` (the whole value; * and ?), \
+`ends_in_number` or `has_version` (true, or the text before it); \
+a fact {\"type\":[...]}, {\"rights\":[...]}, {\"worn\":true}, {\"link\":true}, {\"coalesced\":true} (several objects in one), \
+{\"newer_than_days\":7}, {\"older_than_days\":7}, {\"id\":\"<uuid>\"}; \
+a tag of the user's: {\"tag\":\"object.prim\"} that tag or one under it, {\"tag\":{\"own\":\"object\"}} that very tag, \
+{\"tag\":{\"pattern\":\"fit.*.petite\"}} the whole path (* and ?), {\"tagged\":false} no tag at all; a tag that does not exist is refused; \
+or a relation: {\"beside\":node} an item that matches is in the same folder (never itself); \
+{\"inside\":node,\"depth\":\"any\"|\"direct\"} a folder that matches holds it (by `name`, `folder_name`, `id`); \
+{\"named_as_folder\":\"inside\"|\"outside\"|\"either\"} it has the name of a folder that holds it, or of one that does not; \
+{\"in_set\":\"s1\"} it is in that set. A relation holds no other relation, and looks only where the search looks (`folder`, \
+`links`, `trash`, `library`). At most 64 nodes, 8 deep. Example, the word demo but not in a demo folder: \
+{\"all\":[{\"name\":{\"word\":\"demo\"}},{\"not\":{\"inside\":{\"name\":{\"contains\":\"demo\"}}}}]}";
 
 fn search_schema() -> Value {
     let one_of =
         |names: Vec<&str>, what: &str| json!({ "type": "array", "items": { "type": "string", "enum": names }, "description": what });
     json!({ "type": "object", "properties": {
-        "text": { "type": "string", "maxLength": MAX_TEXT, "description": "Text to find; upper and lower case are the same." },
-        "match": { "type": "string", "enum": names(&MATCHES), "description": "How `text` matches; `pattern` takes * and ? and the whole value. Default: contains." },
-        "in": one_of(names(&FIELDS), "Where to look for `text`: any of these. Default: name."),
+        "text": { "type": "string", "maxLength": MAX_TEXT, "description": "Text to find; upper and lower case are the same. Not trimmed." },
+        "match": { "type": "string", "enum": names(&MATCHES), "description": "How `text` matches; `word` and `pattern` as in `where`. Default: contains." },
+        "in": one_of(names(&FIELDS), "Where to look for `text`: any of these. `folder` is the name of the folder it is in. Default: name."),
+        "where": { "type": "object", "description": WHERE },
         "types": one_of(names(&TYPES), "Any of these types."),
         "rights": one_of(names(&RIGHTS), "The user holds all of these rights."),
         "worn": { "type": "boolean", "description": "Worn now, or not worn." },
-        "links": { "type": "string", "enum": names(&LINKS), "description": "Inventory links. Default: exclude." },
-        "newer_than_days": { "type": "integer", "minimum": 1, "maximum": 36500 },
-        "older_than_days": { "type": "integer", "minimum": 1, "maximum": 36500 },
-        "tag": { "type": "string", "maxLength": MAX_TEXT, "description": "With this tag of the user's, or one under it: object.prim. With * or ?, a pattern the whole path must match." },
+        "links": { "type": "string", "enum": names(&LINKS), "description": "Inventory links. Default: exclude; include when `where` has a `link` rule." },
+        "newer_than_days": { "type": "integer", "minimum": 1, "maximum": MAX_DAYS },
+        "older_than_days": { "type": "integer", "minimum": 1, "maximum": MAX_DAYS },
+        "tag": { "type": "string", "maxLength": MAX_TEXT, "description": "With this tag of the user's, or one under it: object.prim. With * or ?, a pattern the whole path must match. One that does not exist is refused." },
         "tagged": { "type": "boolean", "description": "With any tag, or without one." },
         "folder": { "type": "string", "format": "uuid", "description": "Only in this folder and those it holds." },
         "trash": { "type": "boolean", "description": "Look in the Trash too. Default: false." },
         "library": { "type": "boolean", "description": "Look in the Library too. Default: false." },
+        "folders": { "type": "boolean", "description": "Look for folders, not items. Default: false." },
         "sort": { "type": "string", "enum": names(&SORTS), "description": "Default: name." },
         "limit": { "type": "integer", "minimum": 1, "maximum": MAX_ROWS, "description": "Rows in the answer. Default: 50." },
+        "offset": { "type": "integer", "minimum": 0, "description": "Rows to skip: `next_offset` of the last answer." },
     } })
 }
 
@@ -228,7 +258,10 @@ impl Provider for InventoryProvider {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         let answer = match call.tool() {
-            "inventory_search" => Search::read(call.arguments(), time).and_then(|search| look.search(&search, time)),
+            "inventory_search" => {
+                let tags = super::tags::open(cx);
+                Search::read(call.arguments(), time, call.sets(), tags).and_then(|search| look.search(&search, time))
+            }
             "inventory_items" => {
                 let ids = call.selection().map(|s| &s.ids[..]).unwrap_or_default();
                 look.items(ids, call.arguments())
@@ -306,127 +339,157 @@ fn id(args: &Value, name: &str) -> Read<Option<Uuid>> {
 /// A search as it was understood.
 #[derive(Debug)]
 struct Search {
-    query: SmartQuery,
-    links: Links,
+    /// None: everything.
+    tree: Option<Node>,
+    over: Over,
+    links: (&'static str, Links),
     folder: Option<Uuid>,
     trash: bool,
     library: bool,
     sort: Sort,
     limit: usize,
+    offset: usize,
     /// The same, for the request an action on the result would show.
     conditions: Vec<Condition>,
 }
 
 impl Search {
-    /// `time`: now, in seconds since 1970.
-    fn read(args: &Value, time: i64) -> Read<Search> {
-        let mut nodes = Vec::new();
-        let mut conditions = Vec::new();
-        let mut note = |field, value| conditions.push(Condition { field, value });
-        let text = match args.get("text") {
-            None | Some(Value::Null) => "",
-            Some(value) => match value.as_str() {
-                Some(text) if text.chars().count() <= MAX_TEXT => text.trim(),
-                _ => return bad("`text` is not a text, or is too long."),
-            },
+    /// `time`: now, in seconds since 1970. `sets`: those `where` names.
+    fn read(args: &Value, time: i64, sets: &[(String, ResultSet)], tags: TagsNow<'_>) -> Read<Search> {
+        let over = if flag(args, "folders")?.unwrap_or(false) {
+            Over::Folders
+        } else {
+            Over::Items
         };
-        let (_, op) = word(args, "match", &MATCHES)?.unwrap_or(MATCHES[0]);
+        let mut nodes = Vec::new();
+        let op = word(args, "match", &MATCHES)?.unwrap_or(MATCHES[0]);
         let mut fields = words(args, "in", &FIELDS)?;
         if fields.is_empty() {
             fields.push(FIELDS[0]);
         }
-        if !text.is_empty() {
-            // a rule that does not compile is skipped by the matcher, which
-            // would find more than what was asked
-            if smart::pattern(op, &text.to_lowercase()).is_err() {
-                return bad("`text` is too complex a pattern.");
+        match args.get("text") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(text)) if text.is_empty() => {}
+            Some(Value::String(text)) => {
+                let text = query::text(text).and_then(|text| query::compiles(op.1, text).map(|()| text));
+                nodes.push(query::in_fields(&fields, op, text.map_err(Refusal::BadArguments)?));
             }
-            nodes.push(Node::Group(Group {
-                any: true,
-                not: false,
-                nodes: fields.iter().map(|(_, field)| Node::Rule(Rule::text(*field, op, text))).collect(),
-            }));
-            note("text", ConditionValue::Words(text.to_owned()));
+            Some(_) => return bad("`text` is not a text."),
         }
+        let of_items = nodes.len();
         let types = words(args, "types", &TYPES)?;
         if !types.is_empty() {
-            nodes.push(Node::Rule(Rule {
-                bits: types.iter().fold(0, |bits, (_, kind)| bits | 1 << kind),
-                ..Rule::of(Field::Type)
-            }));
-            types.iter().for_each(|(name, _)| note("type", ConditionValue::Label(name)));
+            nodes.push(Node::Types(types));
         }
         let rights = words(args, "rights", &RIGHTS)?;
         if !rights.is_empty() {
-            nodes.push(Node::Rule(Rule {
-                bits: rights.iter().fold(0, |bits, (_, right)| bits | right),
-                ..Rule::of(Field::Permissions)
-            }));
-            rights.iter().for_each(|(name, _)| note("right", ConditionValue::Label(name)));
+            nodes.push(Node::Rights(rights));
         }
-        if let Some(worn) = flag(args, "worn")? {
-            nodes.push(Node::Rule(Rule {
-                not: !worn,
-                ..Rule::of(Field::Worn)
-            }));
-            note("worn", ConditionValue::Label(if worn { "yes" } else { "no" }));
-        }
-        for (name, field, age) in [
-            ("newer_than_days", "acquired_after", Age::Newer),
-            ("older_than_days", "acquired_before", Age::Older),
-        ] {
-            if let Some(days) = number(args, name, 1..=36_500)? {
-                nodes.push(Node::Rule(Rule {
-                    age,
-                    hours: days as u32 * 24,
-                    ..Rule::of(Field::Date)
-                }));
-                note(field, ConditionValue::Day(acquired(time, days)));
-            }
-        }
+        nodes.extend(flag(args, "worn")?.map(Node::Worn));
+        nodes.extend(number(args, "newer_than_days", 1..=MAX_DAYS)?.map(Node::NewerThan));
+        nodes.extend(number(args, "older_than_days", 1..=MAX_DAYS)?.map(Node::OlderThan));
         match args.get("tag") {
             None | Some(Value::Null) => {}
-            Some(value) => {
-                let tag = value.as_str().filter(|tag| tag.chars().count() <= MAX_TEXT).map_or("", str::trim);
-                let op = match TagPath::parse(tag) {
-                    Ok(_) => Op::Is,
-                    Err(_) if tag.contains(['*', '?']) => Op::Pattern,
-                    Err(_) => return bad("`tag` is not the path of a tag, nor a pattern of one."),
-                };
-                nodes.push(Node::Rule(Rule::text(Field::Tag, op, tag)));
-                note("tag", ConditionValue::Words(tag.to_owned()));
-            }
+            Some(Value::String(text)) => nodes.push(query::tag(text, tags?).map_err(Refusal::BadArguments)?),
+            Some(_) => return bad("`tag` is not a text."),
         }
         if let Some(tagged) = flag(args, "tagged")? {
-            nodes.push(Node::Rule(Rule {
-                not: !tagged,
-                ..Rule::of(Field::Tagged)
-            }));
-            note("tagged", ConditionValue::Label(if tagged { "yes" } else { "no" }));
+            tags?;
+            nodes.push(Node::Tagged(tagged));
         }
-        let (links_name, links) = word(args, "links", &LINKS)?.unwrap_or(LINKS[0]);
-        if links != Links::Exclude {
-            note("links", ConditionValue::Label(links_name));
+        let described = of_items > 0 && fields.iter().any(|(_, field)| *field == Field::Description);
+        if over == Over::Folders && (nodes.len() > of_items || described) {
+            return bad("`folders` looks for folders, which have a name and a place only: no type, right, date, tag or description.");
+        }
+        if let Some(tree) = args.get("where").filter(|tree| !tree.is_null()) {
+            nodes.push(query::read(tree, over, sets, tags)?);
+        }
+        let tree = query::join(nodes);
+        let by_default = if tree.as_ref().is_some_and(Node::asks_for_links) {
+            LINKS[2]
+        } else {
+            LINKS[0]
+        };
+        let links = word(args, "links", &LINKS)?.unwrap_or(by_default);
+        let sort = word(args, "sort", &SORTS)?.map_or(Sort::Name, |(_, sort)| sort);
+        if over == Over::Folders && sort == Sort::Newest {
+            return bad("Folders have no date to sort by.");
         }
         let (trash, library) = (flag(args, "trash")?.unwrap_or(false), flag(args, "library")?.unwrap_or(false));
+        let mut conditions = Vec::new();
+        match &tree {
+            // every condition holds: said without a heading
+            Some(Node::All(nodes)) => nodes.iter().for_each(|node| node.outline(0, time, &mut conditions)),
+            Some(node) => node.outline(0, time, &mut conditions),
+            None => {}
+        }
+        let mut note = |field, value| conditions.push(Condition::new(field, value));
+        if links.1 != Links::Exclude {
+            note("links", ConditionValue::Label(links.0));
+        }
         for (name, on) in [("trash", trash), ("library", library)] {
             if on {
                 note(name, ConditionValue::Label("included"));
             }
         }
         Ok(Search {
-            query: SmartQuery {
-                root: Group { nodes, ..Group::default() },
-            },
+            tree,
+            over,
             links,
             folder: id(args, "folder")?,
             trash,
             library,
-            sort: word(args, "sort", &SORTS)?.map_or(Sort::Name, |(_, sort)| sort),
+            sort,
             limit: number(args, "limit", 1..=MAX_ROWS)?.unwrap_or(50) as usize,
+            offset: number(args, "offset", 0..=i64::from(u32::MAX))?.unwrap_or(0) as usize,
             conditions,
         })
     }
+
+    /// What was understood, for the answer.
+    fn ran(&self) -> Output {
+        let mut ran = Vec::new();
+        if let Some(tree) = &self.tree {
+            ran.push(("where", tree.ran()));
+        }
+        if self.over == Over::Folders {
+            ran.push(("folders", Output::Bool(true)));
+        }
+        if let Some(folder) = self.folder {
+            ran.push(("folder", Output::Folder(folder)));
+        }
+        ran.push(("links", Output::Label(self.links.0)));
+        ran.push(("trash", Output::Bool(self.trash)));
+        ran.push(("library", Output::Bool(self.library)));
+        Output::Map(ran)
+    }
+}
+
+/// The items inside these folders, at any depth, links included.
+pub(super) fn items_inside(inv: &Inventory, folders: &[Uuid]) -> Read<Vec<Uuid>> {
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    let mut todo = folders.to_vec();
+    if folders.iter().any(|id| !inv.folders.contains_key(id)) {
+        return bad("There is no such folder.");
+    }
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        match inv.folders.get(&id) {
+            Some(folder) if folder.state == FetchState::Fetched => {
+                items.extend(&folder.items);
+                todo.extend(&folder.children);
+            }
+            _ => {
+                return Err(Refusal::Tool(
+                    "A folder, or one inside it, is not loaded yet: what it holds is not known.",
+                ));
+            }
+        }
+    }
+    Ok(items)
 }
 
 /// The moment an age in days goes back to, to the hour as the search takes it.
@@ -527,83 +590,72 @@ impl<'a> Look<'a> {
 
     fn search(&self, search: &Search, time: i64) -> Read<Answered> {
         let (scope, incomplete) = self.scope(search)?;
-        let by_tag = search.query.uses_tags();
-        if by_tag && !self.tags_on {
-            return Err(Refusal::Tool("The user has turned off inventory tags in the viewer's Preferences."));
-        }
-        if by_tag && !self.inv.tags.ready() {
-            return Err(Refusal::Tool("The tags are not loaded yet: try again in a moment."));
-        }
-        // no rule on creators, nor on the last logout
-        let matcher = Matcher::new(&search.query, &HashMap::new(), 0, time, &self.inv.tags);
-        let folder_names: HashMap<Uuid, String> = if search.query.uses(Field::Folder) {
-            let named = |id: &Uuid| self.inv.folders.get(id).map(|f| (*id, f.info.name.to_lowercase()));
-            scope.iter().filter_map(named).collect()
-        } else {
-            HashMap::new()
-        };
-        let described = search.query.uses(Field::Description);
-        let items: Vec<&InvItem> = self.inv.items.values().filter(|it| scope.contains(&it.parent)).collect();
-        let mut found: Vec<&InvItem> = items
-            .into_par_iter()
-            .filter(|it| match search.links {
-                Links::Exclude => !is_link(it),
-                Links::Only => is_link(it),
-                Links::Include => true,
-            })
-            .filter(|it| {
-                let name = it.name.to_lowercase();
-                let desc = if described { it.desc.to_lowercase() } else { String::new() };
-                let texts = Texts {
-                    name: &name,
-                    desc: &desc,
-                    parent_name: folder_names.get(&it.parent).map_or("", String::as_str),
-                };
-                let mut subject = Subject::item(self.inv, it, texts, self.worn, it.created_at);
-                if by_tag {
-                    subject.tag_subject = tags::subject(self.inv, it.id);
+        let space = Space::new(self, &scope, search.links.1, time);
+        let matcher = space.matcher(search.tree.as_ref(), search.over)?;
+        let (ids, left_out, rows) = match search.over {
+            Over::Items => {
+                let mut found = space.matching(&matcher, search.tree.as_ref());
+                let all = found.len();
+                if !self.friends_and_places {
+                    found.retain(|it| !self.personal(it));
                 }
-                matcher.matches(&subject)
-            })
-            .collect();
-        let all = found.len();
-        if !self.friends_and_places {
-            found.retain(|it| !self.personal(it));
-        }
-        let left_out = all - found.len();
-        match search.sort {
-            Sort::Name => found.par_sort_by_cached_key(|it| (it.name.to_lowercase(), it.id)),
-            Sort::Newest => found.par_sort_by_key(|it| (std::cmp::Reverse(it.created_at), it.id)),
-        }
+                match search.sort {
+                    Sort::Name => found.par_sort_by_cached_key(|it| (it.name.to_lowercase(), it.id)),
+                    Sort::Newest => found.par_sort_by_key(|it| (std::cmp::Reverse(it.created_at), it.id)),
+                }
+                let rows: Vec<Output> = found
+                    .iter()
+                    .skip(search.offset)
+                    .take(search.limit)
+                    .map(|it| self.found_row(it, &space.matched(&matcher, it)))
+                    .collect();
+                (found.iter().map(|it| it.id).collect::<Vec<_>>(), all - found.len(), rows)
+            }
+            Over::Folders => {
+                let mut found = space.matching_folders(&matcher);
+                found.retain(|folder| scope.contains(&folder.info.parent));
+                found.sort_by_cached_key(|f| (f.info.name.to_lowercase(), f.info.id));
+                let rows = found
+                    .iter()
+                    .skip(search.offset)
+                    .take(search.limit)
+                    .map(|folder| {
+                        let mut row = folder_row(folder);
+                        row.push(("folder", Output::Folder(folder.info.parent)));
+                        self.note_match(&mut row, folder.info.parent, &space.matched_folder(&matcher, folder));
+                        Output::Map(row)
+                    })
+                    .collect();
+                (found.iter().map(|folder| folder.info.id).collect(), 0, rows)
+            }
+        };
+        let total = ids.len();
         let mut output = vec![
-            ("total", Output::Int(found.len() as i64)),
-            (
-                "rows",
-                Output::List(found.iter().take(search.limit).map(|it| self.row(it)).collect()),
-            ),
+            ("ran", search.ran()),
+            ("total", Output::Int(total as i64)),
+            ("rows", Output::List(rows)),
         ];
         note_left_out(&mut output, left_out);
         if self.tags_on && !self.inv.tags.ready() {
+            // (those of the rows)
             output.push(("tags_not_loaded", Output::Bool(true)));
         }
-        let unknown = |node: &Node| matches!(node, Node::Rule(rule) if smart::tag_unknown(rule, &self.inv.tags));
-        if search.query.root.nodes.iter().any(unknown) {
-            output.push(("no_such_tag", Output::Bool(true)));
-        }
+        note_next(&mut output, search.offset + search.limit, total);
         let mut conditions = search.conditions.clone();
-        if let Some(folder) = search.folder.and_then(|id| self.inv.folders.get(&id)) {
-            conditions.push(Condition {
-                field: "folder",
-                value: ConditionValue::Words(folder.info.name.clone()),
-            });
+        if let Some(folder) = search.folder {
+            let some = vec![folder];
+            conditions.push(Condition::new("folder", ConditionValue::Things { count: 1, some }));
         }
-        let found = if found.len() > MAX_IDS {
-            output.push(("no_set", Output::Label("Too many items for a set: narrow the search.")));
+        let found = if total > MAX_IDS {
+            output.push(("no_set", Output::Label("Too many for a set: narrow the search.")));
             None
         } else {
             Some(Found {
-                kind: EntityKind::Item,
-                ids: found.iter().map(|it| it.id).collect(),
+                kind: match search.over {
+                    Over::Items => EntityKind::Item,
+                    Over::Folders => EntityKind::Folder,
+                },
+                ids,
                 query: conditions,
             })
         };
@@ -612,6 +664,25 @@ impl<'a> Look<'a> {
             found,
             incomplete,
         })
+    }
+
+    /// Where a row found stands, and the fields that matched.
+    fn note_match(&self, row: &mut Vec<(&'static str, Output)>, parent: Uuid, matched: &[Field]) {
+        if let Some(folder) = self.inv.folders.get(&parent) {
+            row.push(("folder_name", Output::yours(&folder.info.name)));
+        }
+        let matched: Vec<Output> = query::names_of(matched).into_iter().map(Output::Label).collect();
+        if !matched.is_empty() {
+            row.push(("matched", Output::List(matched)));
+        }
+    }
+
+    fn found_row(&self, it: &'a InvItem, matched: &[Field]) -> Output {
+        let Output::Map(mut row) = self.row(it) else {
+            return Output::None;
+        };
+        self.note_match(&mut row, it.parent, matched);
+        Output::Map(row)
     }
 
     fn rights(&self, original: &InvItem) -> Output {
@@ -735,22 +806,7 @@ impl<'a> Look<'a> {
             .collect();
         items.sort_by_cached_key(|it| (it.name.to_lowercase(), it.id));
         let total = folders.len() + items.len();
-        let folder_rows = folders.iter().skip(offset).take(limit).map(|f| {
-            Output::Map(vec![
-                ("id", Output::Folder(f.info.id)),
-                ("name", Output::yours(&f.info.name)),
-                ("purpose", system_name(f.info.type_default)),
-                ("folders", Output::Int(f.children.len() as i64)),
-                (
-                    "items",
-                    if f.state == FetchState::Fetched {
-                        Output::Int(f.items.len() as i64)
-                    } else {
-                        Output::None
-                    },
-                ),
-            ])
-        });
+        let folder_rows = folders.iter().skip(offset).take(limit).map(|f| Output::Map(folder_row(f)));
         let folder_rows: Vec<Output> = folder_rows.collect();
         let item_rows = items
             .iter()
@@ -769,6 +825,23 @@ impl<'a> Look<'a> {
         note_next(&mut output, offset + limit, total);
         Ok(answered(output, folder.state != FetchState::Fetched))
     }
+}
+
+fn folder_row(folder: &Folder) -> Vec<(&'static str, Output)> {
+    vec![
+        ("id", Output::Folder(folder.info.id)),
+        ("name", Output::yours(&folder.info.name)),
+        ("purpose", system_name(folder.info.type_default)),
+        ("folders", Output::Int(folder.children.len() as i64)),
+        (
+            "items",
+            if folder.state == FetchState::Fetched {
+                Output::Int(folder.items.len() as i64)
+            } else {
+                Output::None
+            },
+        ),
+    ]
 }
 
 fn answered(output: Vec<(&'static str, Output)>, incomplete: bool) -> Answered {

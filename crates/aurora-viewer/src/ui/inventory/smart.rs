@@ -98,7 +98,8 @@ impl Field {
 pub enum Op {
     #[default]
     Contains,
-    /// A whole word, like quick search's `"word"`.
+    /// A whole word, like quick search's `"word"`: no letter and no digit
+    /// touches it ([`holds_word`]).
     Is,
     StartsWith,
     EndsWith,
@@ -338,6 +339,23 @@ impl SmartQuery {
         query
     }
 
+    /// The same without the spaces around its texts, which are typed by hand:
+    /// what the inventory window searches with. The rules themselves take a
+    /// text as it is.
+    pub fn trimmed(&self) -> Self {
+        fn trim(group: &mut Group) {
+            for node in &mut group.nodes {
+                match node {
+                    Node::Rule(rule) => rule.text = rule.text.trim().to_owned(),
+                    Node::Group(group) => trim(group),
+                }
+            }
+        }
+        let mut query = self.clone();
+        trim(&mut query.root);
+        query
+    }
+
     /// Exactly these items, by their inventory ids: "Show in inventory" of
     /// a rezzed object when several items share its name.
     pub fn items(ids: &[Uuid]) -> Self {
@@ -476,8 +494,23 @@ impl<'a> Subject<'a> {
     }
 }
 
+/// The rules of a search written by something else than the builder, which
+/// can also ask for the entries of a list: Agent Link's query, whose relations
+/// are worked out beforehand. Never saved, unlike [`Node`].
+pub enum Input {
+    Rule(Rule),
+    /// One of these entries, items or folders.
+    Ids(HashSet<Uuid>),
+    Group {
+        any: bool,
+        not: bool,
+        nodes: Vec<Input>,
+    },
+}
+
 enum Test {
     Text(Field, Regex),
+    Ids(HashSet<Uuid>),
     /// Creators whose name matched, resolved once per query.
     Creators(HashSet<Uuid>),
     Types(u32),
@@ -494,7 +527,11 @@ enum Test {
 
 impl Test {
     fn applies_to_folders(&self) -> bool {
-        matches!(self, Test::Text(field, _) if field.applies_to_folders())
+        match self {
+            Test::Text(field, _) => field.applies_to_folders(),
+            Test::Ids(_) => true,
+            _ => false,
+        }
     }
 }
 
@@ -528,6 +565,34 @@ impl<'a> Matcher<'a> {
         }
     }
 
+    /// The same of rules that were checked as they were read: None when one
+    /// does not compile, rather than a search without it. Folders can match:
+    /// whoever asks for them leaves out the rules on items.
+    pub fn from_input(input: &Input, time: i64, tags: &'a Tags) -> Option<Self> {
+        Some(Self {
+            root: compile_input(input, time / 60 * 60, tags)?,
+            folders: true,
+            tags,
+        })
+    }
+
+    /// The text fields that make `subject` match, each once: nothing of what
+    /// stands under a Not, which matches by what is not there.
+    pub fn matched(&self, subject: &Subject) -> Vec<Field> {
+        fn gather(node: &Compiled, s: &Subject, tags: &Tags, into: &mut Vec<Field>) {
+            match node {
+                Compiled::Test(Test::Text(field, _), false) if !into.contains(field) && eval(node, s, tags) => into.push(*field),
+                Compiled::Group { not: false, nodes, .. } if eval(node, s, tags) => {
+                    nodes.iter().for_each(|node| gather(node, s, tags, into))
+                }
+                _ => {}
+            }
+        }
+        let mut fields = Vec::new();
+        gather(&self.root, subject, self.tags, &mut fields);
+        fields
+    }
+
     pub fn matches(&self, subject: &Subject) -> bool {
         // A folder is a result only when every rule could speak about it;
         // otherwise "not a texture" would list every folder.
@@ -556,6 +621,19 @@ fn compile_group(group: &Group, names: &[(Uuid, String)], recent: i64, time: i64
     }
 }
 
+fn compile_input(input: &Input, time: i64, tags: &Tags) -> Option<Compiled> {
+    Some(match input {
+        // no creator and no "since logout": it has neither
+        Input::Rule(rule) => Compiled::Test(compile_rule(rule, &[], 0, time, tags)?, rule.not),
+        Input::Ids(ids) => Compiled::Test(Test::Ids(ids.clone()), false),
+        Input::Group { any, not, nodes } => Compiled::Group {
+            any: *any,
+            not: *not,
+            nodes: nodes.iter().map(|node| compile_input(node, time, tags)).collect::<Option<_>>()?,
+        },
+    })
+}
+
 fn compile_rule(rule: &Rule, names: &[(Uuid, String)], recent: i64, time: i64, tags: &Tags) -> Option<Test> {
     Some(match rule.field {
         Field::Type => Test::Types(rule.bits),
@@ -579,11 +657,11 @@ fn compile_rule(rule: &Rule, names: &[(Uuid, String)], recent: i64, time: i64, t
             Age::Older => Test::Older(time - i64::from(rule.hours.min(876_000)) * 3600),
         },
         // a creator given by key (Find similar) needs no known name
-        Field::Creator if rule.op == Op::Is && Uuid::parse_str(rule.text.trim()).is_ok() => {
-            Test::Creators(Uuid::parse_str(rule.text.trim()).into_iter().collect())
+        Field::Creator if rule.op == Op::Is && Uuid::parse_str(&rule.text).is_ok() => {
+            Test::Creators(Uuid::parse_str(&rule.text).into_iter().collect())
         }
         field => {
-            let pattern = match pattern(rule.op, &rule.text.trim().to_lowercase()) {
+            let pattern = match pattern(rule.op, &rule.text.to_lowercase()) {
                 Ok(pattern) => pattern,
                 Err(err) => {
                     // Escaped values cannot fail; only the size limit can.
@@ -600,13 +678,52 @@ fn compile_rule(rule: &Rule, names: &[(Uuid, String)], recent: i64, time: i64, t
     })
 }
 
+/// What a word is made of: a letter, a digit, or a mark that belongs to the
+/// letter before it. An underscore is not: `red_hat` is two words.
+const IN_WORD: &str = r"\p{L}\p{N}\p{M}";
+
+fn in_word(c: char) -> bool {
+    static WORD: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(&format!("^[{IN_WORD}]$")).expect("static pattern"));
+    c.is_ascii_alphanumeric() || !c.is_ascii() && WORD.is_match(c.encode_utf8(&mut [0; 4]))
+}
+
+/// Whether `value` holds `word` as a whole word: no letter and no digit
+/// touches it. An end of `word` that is neither takes anything beside it:
+/// `[demo]` is in `[demo]shirt`. What [`Op::Is`] says, without a pattern.
+pub fn holds_word(value: &str, word: &str) -> bool {
+    let (Some(first), Some(last)) = (word.chars().next(), word.chars().next_back()) else {
+        return false;
+    };
+    let ends = |beside: Option<char>, edge: char| !in_word(edge) || beside.is_none_or(|c| !in_word(c));
+    let mut from = 0;
+    while let Some(at) = value[from..].find(word).map(|at| from + at) {
+        let (before, after) = (&value[..at], &value[at + word.len()..]);
+        if ends(before.chars().next_back(), first) && ends(after.chars().next(), last) {
+            return true;
+        }
+        // the next one may begin inside this one
+        from = at + first.len_utf8();
+    }
+    false
+}
+
 /// The pattern of a text rule. The value is escaped: only the fragments
 /// added here are pattern syntax.
 pub fn pattern(op: Op, value: &str) -> Result<Regex, regex::Error> {
     let v = regex::escape(value);
     let source = match op {
         Op::Contains => v,
-        Op::Is => format!(r"(?:^|\s){v}(?:\s|$)"),
+        Op::Is => {
+            let end = |edge: Option<char>, limit: &str| {
+                let bound = edge.is_some_and(in_word);
+                if bound {
+                    format!("(?:{limit}|[^{IN_WORD}])")
+                } else {
+                    String::new()
+                }
+            };
+            format!("{}{v}{}", end(value.chars().next(), "^"), end(value.chars().next_back(), "$"))
+        }
         Op::StartsWith => format!("^{v}"),
         Op::EndsWith => format!("{v}$"),
         Op::Pattern => format!("^{}$", v.replace(r"\*", ".*").replace(r"\?", ".")),
@@ -645,6 +762,7 @@ fn run(test: &Test, s: &Subject, tags: &Tags) -> bool {
             Field::Folder => pattern.is_match(s.parent_name),
             _ => false,
         },
+        Test::Ids(ids) => ids.contains(&s.id),
         Test::Creators(ids) => !s.folder && ids.contains(&s.creator),
         Test::Types(bits) => !s.folder && (0..32).contains(&s.kind) && bits & (1_u32 << s.kind) != 0,
         Test::Rights(bits) => !s.folder && s.owner_mask & bits == *bits,
@@ -725,6 +843,98 @@ mod tests {
         assert!(!hit(Rule::text(Field::Name, Op::Contains, "a.b*"), "axbbb"));
         assert!(!hit(Rule::text(Field::Name, Op::Pattern, "a.c"), "abc"));
         assert!(hit(Rule::text(Field::Name, Op::Contains, "(1)"), "copy (1)"));
+    }
+
+    #[test]
+    fn a_word_ends_where_letters_and_digits_do() {
+        for (word, name, found) in [
+            ("demo", "[DEMO] Shirt", true),
+            ("demo", "shirt (demo)", true),
+            ("demo", "shirt_demo_v2", true),
+            ("demo", "shirt-demo", true),
+            ("demo", "demo", true),
+            ("demo", "demolition", false),
+            ("demo", "demo2", false),
+            ("demo", "a democrat's demo", true),
+            // the value's own ends ask for nothing when they are punctuation
+            ("[demo]", "[DEMO]Shirt", true),
+            ("v2.", "hud v2.1", true),
+            ("red hat", "a red hat!", true),
+            ("red hat", "red hats", false),
+            // accents, in one character or two
+            ("caf\u{e9}", "le caf\u{e9}.", true),
+            ("caf", "caf\u{e9}", false),
+            ("cafe", "cafe\u{301}", false),
+            ("cafe\u{301}", "cafe\u{301}s", false),
+            ("cafe\u{301}", "cafe\u{301}!", true),
+            // no spaces between the words: not found, as before
+            ("\u{5e3d}\u{5b50}", "\u{8d64}\u{3044}\u{5e3d}\u{5b50}", false),
+            ("\u{5e3d}\u{5b50}", "\u{300c}\u{5e3d}\u{5b50}\u{300d}", true),
+            // one that begins inside another
+            ("a.a", "xa.a.a", true),
+        ] {
+            let name = name.to_lowercase();
+            assert_eq!(hit(Rule::text(Field::Name, Op::Is, word), &name), found, "{word} in {name}");
+            assert_eq!(holds_word(&name, word), found, "{word} in {name}, quick");
+        }
+        assert!(!holds_word("anything", ""));
+    }
+
+    #[test]
+    fn spaces_are_part_of_a_text_until_the_window_trims_them() {
+        let spaced = Rule::text(Field::Name, Op::Contains, " hat ");
+        assert!(hit(spaced.clone(), "a hat box"));
+        assert!(!hit(spaced.clone(), "hatbox"));
+        let window = SmartQuery {
+            root: Group {
+                nodes: vec![Node::Group(one(spaced).root)],
+                ..Group::default()
+            },
+        };
+        let m = matcher(&window.trimmed(), &HashMap::new(), 0, 0);
+        assert!(m.matches(&subject("hatbox")));
+    }
+
+    #[test]
+    fn rules_of_another_hand_take_lists_and_say_what_matched() {
+        let text = |field, text: &str| Input::Rule(Rule::text(field, Op::Contains, text));
+        let group = |any, not, nodes| Input::Group { any, not, nodes };
+        let input = group(
+            false,
+            false,
+            vec![
+                Input::Ids(HashSet::from([Uuid::from_u128(7)])),
+                group(true, false, vec![text(Field::Name, "hat"), text(Field::Folder, "demo")]),
+                group(false, true, vec![text(Field::Name, "blue")]),
+                group(true, false, vec![text(Field::Description, "x"), text(Field::Name, "red")]),
+            ],
+        );
+        let tags = tagged();
+        let m = Matcher::from_input(&input, 0, &tags).expect("sound rules");
+        let mut s = subject("red hat");
+        assert!(m.matches(&s));
+        assert_eq!(m.matched(&s), [Field::Name], "once, and not what is not there");
+        s.parent_name = "demos";
+        assert_eq!(m.matched(&s), [Field::Name, Field::Folder]);
+        s.folder = true;
+        assert!(m.matches(&s), "a list may hold folders");
+        s.id = Uuid::from_u128(8);
+        assert!(!m.matches(&s));
+        // nothing is found for more than what was asked
+        let huge = text(Field::Name, &"\u{1F600}".repeat(400_000));
+        assert!(Matcher::from_input(&group(true, false, vec![huge, text(Field::Name, "a")]), 0, &tags).is_none());
+        // rules on tags, as the window reads them
+        let input = group(
+            false,
+            false,
+            vec![Input::Rule(tag_rule(Op::Is, "clothing")), text(Field::Name, "hat")],
+        );
+        let m = Matcher::from_input(&input, 0, &tags).expect("sound rules");
+        let mut s = subject("red hat");
+        assert!(!m.matches(&s));
+        s.tag_subject = Some(Uuid::from_u128(2));
+        assert!(m.matches(&s));
+        assert_eq!(m.matched(&s), [Field::Name], "a tag is not a text");
     }
 
     #[test]

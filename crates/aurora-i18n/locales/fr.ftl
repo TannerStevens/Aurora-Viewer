@@ -18626,6 +18626,11 @@ agent-link-quoted = « { $text } »
 agent-link-quoted-longer = (le début seulement : { $count } caractères en tout)
 agent-link-approve = Approuver
 agent-link-decline = Refuser
+agent-link-decline-all = Tout refuser
+agent-link-more-requests = { $count ->
+    [one] { $count } autre demande attend
+   *[other] { $count } autres demandes attendent
+    }
 agent-link-activity = Activité
 agent-link-activity-none = Rien pour l’instant.
 agent-link-open-log = Ouvrir le journal
@@ -18638,12 +18643,39 @@ agent-link-log-choice-on = Vous avez activé : { $choice }
 agent-link-log-choice-off = Vous avez désactivé : { $choice }
 agent-link-log-called = Il demande : { $tool }
 agent-link-log-sent = Envoyé : { $tool }, { $size } Ko
-agent-link-log-refused = Refusé : { $tool } ({ $reason })
 agent-link-log-request = Il demande votre accord : { $tool }, { $count }
 agent-link-log-request-approved = Vous avez approuvé sa demande
 agent-link-log-request-declined = Vous avez refusé sa demande
-agent-link-log-request-expired = Une demande est restée sans réponse : refusée
-agent-link-log-request-ended = Une demande est terminée : { $state }
+agent-link-log-request-unanswered = Une demande a expiré sans réponse
+agent-link-log-viewer-refused = Le viewer a refusé { $tool } : { $reason }
+agent-link-log-job-refused = Le viewer a refusé : { $reason }
+agent-link-log-job-done = Son travail est terminé
+agent-link-log-job-cancelled = Son travail a été annulé
+agent-link-log-job-too-long = Son travail a duré trop longtemps et a été arrêté
+agent-link-log-queued = Une autre demande attend son tour : { $tool }
+agent-link-why-not-connected = il n’était pas connecté
+agent-link-why-bad-call = ce qu’il demandait n’était pas valide
+agent-link-why-too-often = il a demandé trop souvent
+agent-link-why-rlva = une restriction RLVa est active
+agent-link-why-never = aucun assistant n’a le droit de faire cela
+agent-link-why-not-allowed = vous ne l’autorisez pas
+agent-link-why-away = personne n’était devant l’ordinateur
+agent-link-why-not-in-world = vous n’êtes pas dans le monde
+agent-link-why-build-area = c’était hors de la zone de construction, ou il n’y en a pas
+agent-link-why-land = vous ne pouvez pas y construire, ou le terrain n’est pas connu
+agent-link-why-no-set = les résultats de recherche qu’il a cités ne sont plus gardés
+agent-link-why-no-such-set = il a cité des résultats de recherche qui n’existent pas
+agent-link-why-too-many = cela faisait trop d’éléments à la fois
+agent-link-why-daily = la limite du jour est atteinte
+agent-link-why-region = la région a refusé une action
+agent-link-why-no-undo = cela ne pouvait pas être montré d’abord, ou annulé
+agent-link-why-queue-full = trop de demandes attendent déjà
+agent-link-why-busy = trop de travail est en cours
+agent-link-why-change-first = une autre modification est en cours ou attend
+agent-link-why-nothing-to-undo = il n’y avait rien à annuler
+agent-link-why-changed-since = vous avez changé les mêmes étiquettes depuis
+agent-link-why-nothing-to-change = il n’y avait rien à modifier
+agent-link-why-tool = cela n’a pas pu être fait (le journal dit pourquoi)
 agent-link-log-put-back = Une modification a été annulée
 agent-link-log-disconnected = Il s’est déconnecté
 agent-link-log-stopped = Vous l’avez déconnecté
@@ -18670,7 +18702,24 @@ agent-link-line-left-protected = Laissés, protégés :
 agent-link-line-left-unknown = Laissés, introuvables :
 agent-link-line-left-kind = Laissés, d’une autre sorte :
 agent-link-line-left-inside = Laissés, dans un autre :
-agent-link-line-text = D’une recherche de :
+agent-link-line-search = Trouvés par la recherche de l’assistant :
+agent-link-line-in-folders = Tous les éléments de :
+agent-link-line-folder-name = Le nom de son dossier
+agent-link-line-all-of = Tout ceci :
+agent-link-line-any-of = L’un de ceux-ci :
+agent-link-line-not = Sauf :
+agent-link-line-link = Un lien :
+agent-link-line-coalesced = Plusieurs objets en un :
+agent-link-line-id = Exactement :
+agent-link-line-beside = Dans le même dossier qu’un élément où :
+agent-link-line-inside = Dans un dossier, à toute profondeur, où :
+agent-link-line-inside-directly = Directement dans un dossier où :
+agent-link-line-named = Porte le nom :
+agent-link-line-in-set = Dans un résultat précédent :
+agent-link-value-inside = D’un dossier qui le contient
+agent-link-value-outside = D’un dossier qui ne le contient pas
+agent-link-value-either = D’un dossier, où qu’il soit
+agent-link-things-among = { $count } : { $names }…
 agent-link-line-type = Type :
 agent-link-line-right = Vous pouvez :
 agent-link-line-worn = Porté :
@@ -18686,7 +18735,6 @@ agent-link-value-included = Inclus
 agent-link-value-only = Seulement ceux-ci
 agent-link-changing = Modification en cours : { $done } sur { $total }
 agent-link-running-waits = En attente : { $done } sur { $total }
-agent-link-undo = Annuler ses modifications
 agent-link-do-tag = { $count ->
     [one] Étiqueter { $shown } objet
    *[other] Étiqueter { $shown } objets
@@ -18760,11 +18808,67 @@ agent-link-line-tag-and-under = Objets qui auront une étiquette et une autre so
 agent-link-line-left-not-taggable = Laissés, dans la Corbeille ou dossiers :
 agent-link-line-tag = Avec l’étiquette :
 agent-link-line-tagged = Étiquetés :
-agent-link-undo-superseded = Sa dernière modification de vos étiquettes ne peut plus être annulée ici, car vos étiquettes ont changé depuis. L’annulation de la fenêtre Étiquettes revient en arrière pas à pas.
+agent-link-undo-superseded = L’annulation passe une modification qu’il a faite à vos étiquettes, car vous les avez changées depuis. Pour l’annuler, annulez d’abord votre propre changement, avec l’annulation de la fenêtre Étiquettes.
+agent-link-op-tag-own = est exactement
+agent-link-undo-made-tags = { $count ->
+    [one] création de { $shown } étiquette
+   *[other] création de { $shown } étiquettes
+    }
+agent-link-undo-tagged = { $count ->
+    [one] étiquetage de { $shown } objet
+   *[other] étiquetage de { $shown } objets
+    }
+agent-link-undo-untagged = { $count ->
+    [one] retrait d’étiquettes sur { $shown } objet
+   *[other] retrait d’étiquettes sur { $shown } objets
+    }
+agent-link-undo-changed-tags = { $count ->
+    [one] changement des étiquettes de { $shown } objet
+   *[other] changement des étiquettes de { $shown } objets
+    }
+agent-link-undo-renamed-tags = { $count ->
+    [one] renommage de { $shown } étiquette
+   *[other] renommage de { $shown } étiquettes
+    }
+agent-link-undo-merged-tags = { $count ->
+    [one] fusion de { $shown } étiquette avec une autre
+   *[other] fusion de { $shown } étiquettes avec d’autres
+    }
+agent-link-undo-deleted-tags = { $count ->
+    [one] suppression de { $shown } étiquette
+   *[other] suppression de { $shown } étiquettes
+    }
 agent-link-undo-scope = { $count ->
     [one] Remet { $count } élément comme avant, si vous ne l’avez pas changé depuis.
    *[other] Remet jusqu’à { $count } éléments comme avant : ceux que vous n’avez pas changés depuis.
     }
+agent-link-undo-what = Annuler : { $what }
+agent-link-undo-what-more = Annuler : { $what } (encore { $more })
+agent-link-undo-moved = { $count ->
+    [one] { $count } élément déplacé
+   *[other] { $count } éléments déplacés
+    }
+agent-link-undo-organized = { $count ->
+    [one] { $count } élément réorganisé
+   *[other] { $count } éléments réorganisés
+    }
+agent-link-undo-made = { $count ->
+    [one] { $count } dossier créé
+   *[other] { $count } dossiers créés
+    }
+agent-link-undo-wore = { $count ->
+    [one] changement de tenue, { $count } élément
+   *[other] changement de tenue, { $count } éléments
+    }
+agent-link-undo-took-off = { $count ->
+    [one] { $count } élément enlevé
+   *[other] { $count } éléments enlevés
+    }
+agent-link-undo-changed = { $count ->
+    [one] { $count } élément modifié
+   *[other] { $count } éléments modifiés
+    }
+agent-link-undo-failed-before = L’annulation de cette modification a déjà échoué. Vous pouvez réessayer.
 agent-link-log-unasked = Modifié sans demander : { $tool }, { $count }
 agent-link-log-unasked-names = Modifié sans demander : { $tool }, { $count }. Noms qu’il a choisis : { $names }
 agent-link-log-put-back-except = Une modification a été annulée, sauf { $count } laissés tels quels

@@ -307,7 +307,7 @@ fn a_search_is_tagged_whole_in_one_request_and_one_undo() {
     assert_eq!((&result["done"], &result["left_as_they_are"]), (&json!(5000), &json!(0)));
     assert_eq!(result["new_tags"].as_array().map(Vec::len), Some(4));
     assert_eq!(t.tags_of(12_345), ["object.old", "style.wood"]);
-    assert_eq!(t.core.can_undo(), Some(5000));
+    assert_eq!(t.core.can_undo().map(|undo| undo.things), Some(5000));
     // the log goes through them, a page at a time
     let change = t.last_change();
     assert_eq!((&change["kind"], &change["outcome"]), (&json!("tags"), &json!("done")));
@@ -766,7 +766,11 @@ fn a_change_of_the_users_since_is_never_taken_back() {
     t.core.choose(Choice::SmallChanges, true, Now { instant: t.start, unix: 0 });
     for (args, things) in [(on(&["mine"], [100, 101]), 2), (on(&["mine"], [102]), 3)] {
         t.unasked("tags_assign", args);
-        assert_eq!(t.core.can_undo(), Some(things), "its own later change is no obstacle");
+        assert_eq!(
+            t.core.can_undo().map(|undo| undo.things),
+            Some(things),
+            "its own later change is no obstacle"
+        );
     }
     t.user(&[103], "mine");
     t.with(|core, viewer, now| core.poll(viewer, now));
@@ -779,6 +783,96 @@ fn a_change_of_the_users_since_is_never_taken_back() {
     assert!(!t.core.undo_superseded());
     t.undo().expect("undone");
     assert!(t.tags_of(100).is_empty() && t.tags_of(102).is_empty());
+}
+
+/// The user's change stands between two of the assistant's: the newer one goes
+/// back, the older one waits for the user to take back their own.
+#[test]
+fn undo_passes_over_a_tag_change_the_user_came_over() {
+    let mut t = Test::new();
+    t.approved("tags_assign", on(&["old"], [100]));
+    t.approved("tags_create", json!({ "tags": ["empty"] }));
+    t.user(&[101], "mine");
+    t.approved("tags_assign", on(&["new"], [102]));
+    let next = t.core.can_undo().expect("the last one");
+    assert_eq!((next.tool, next.more), (Some("tags_assign"), 0));
+    assert!(!t.core.undo_superseded(), "it is not its turn yet");
+    t.undo().expect("undone");
+    assert!(t.tags_of(102).is_empty());
+    assert!(t.core.can_undo().is_none() && t.core.undo_superseded());
+    assert_eq!(t.undo(), Err(Refusal::ChangedSince));
+    assert!(t.world.inventory.tags.undo(), "the user's own");
+    t.undo().expect("undone");
+    t.undo().expect("undone");
+    assert!(t.names().is_empty());
+}
+
+#[test]
+fn the_items_inside_folders_are_tagged_and_untagged() {
+    const DEEP: Uuid = Uuid::from_u128(5);
+    let mut t = Test::new();
+    let info = InvFolder {
+        id: DEEP,
+        parent: BOXES,
+        name: "Deep".into(),
+        type_default: -1,
+        ..InvFolder::default()
+    };
+    let deep = Folder {
+        info,
+        children: Vec::new(),
+        items: Vec::new(),
+        state: FetchState::Fetched,
+        library: false,
+    };
+    let inv = &mut t.world.inventory;
+    inv.folders.insert(DEEP, deep);
+    inv.folders.get_mut(&BOXES).expect("there").children.push(DEEP);
+    t.add(300, BOXES, |_| {});
+    t.add(301, DEEP, |_| {});
+    // one that is not shared
+    t.add(302, DEEP, |it| (it.asset_type, it.inv_type) = (3, 3));
+    let boxes = json!([BOXES]);
+    let job = t.asked("tags_assign", json!({ "changes": [{ "tags": ["box"], "folders": boxes }] }));
+    let prompt = t.prompt();
+    assert_eq!((prompt.count, line(prompt, "left_protected")), (2, 1));
+    let from = &prompt.query[0].line;
+    assert_eq!(
+        (from.label, &from.value),
+        (
+            "in_folders",
+            &Shown::Things {
+                count: 1,
+                some: vec![BOXES]
+            }
+        )
+    );
+    t.answer(job).expect("done");
+    assert_eq!((t.tags_of(300), t.tags_of(301)), (vec!["box".to_owned()], vec!["box".to_owned()]));
+    assert!(t.tags_of(302).is_empty());
+
+    // each entry its own folders, or its own ids
+    let changes = json!({ "changes": [
+        { "add": ["box.deep"], "remove": ["box"], "folders": [DEEP] },
+        { "add": ["top"], "ids": ids([100]) },
+    ] });
+    t.approved("tags_change", changes);
+    assert_eq!(
+        (t.tags_of(300), t.tags_of(301)),
+        (vec!["box".to_owned()], vec!["box.deep".to_owned()])
+    );
+    assert_eq!(t.tags_of(100), ["top"]);
+    t.undo().expect("undone");
+    assert!(t.tags_of(100).is_empty());
+    t.approved("tags_unassign", json!({ "changes": [{ "tags": ["box"], "folders": boxes }] }));
+    assert!(t.tags_of(300).is_empty() && t.tags_of(301).is_empty());
+
+    // one way to say the items, and a folder that is known whole
+    let two = json!({ "changes": [{ "tags": ["box"], "folders": boxes, "ids": ids([100]) }] });
+    assert!(matches!(t.refused("tags_assign", two), Refusal::BadArguments(_)));
+    t.world.inventory.folders.get_mut(&DEEP).expect("there").state = FetchState::Unknown;
+    let args = json!({ "changes": [{ "tags": ["box"], "folders": boxes }] });
+    assert!(matches!(t.refused("tags_assign", args), Refusal::Tool(_)));
 }
 
 #[test]
@@ -821,15 +915,21 @@ fn a_search_finds_by_tag_and_tells_the_tags() {
     assert_eq!(total(&mut t, json!({ "tag": "*.prim" })), 2);
     assert_eq!(total(&mut t, json!({ "tagged": false })), 7);
     assert_eq!(total(&mut t, json!({ "tagged": true })), 3);
-    let none = t.done("inventory_search", json!({ "tag": "objects" }));
+    for tag in ["objects", "*.ring", ""] {
+        let why = t.refused("inventory_search", json!({ "tag": tag }));
+        assert!(matches!(why, Refusal::BadArguments(_)), "{tag}: {why:?}");
+    }
+    let tree = json!({ "all": [{ "tagged": true }, { "not": { "tag": "objects" } }] });
+    let why = t.refused("inventory_search", json!({ "where": tree }));
+    assert!(matches!(why, Refusal::BadNode(4, _)), "{why:?}");
+    // what is beside an item goes by the same tags
+    t.add(300, BOXES, |_| {});
+    t.add(301, BOXES, |_| {});
+    t.user(&[300], "object.box");
     assert_eq!(
-        (&none["result"]["total"], &none["result"]["no_such_tag"]),
-        (&json!(0), &json!(true))
+        total(&mut t, json!({ "where": { "beside": { "tag": { "own": "object.box" } } } })),
+        1
     );
-    assert!(matches!(
-        t.refused("inventory_search", json!({ "tag": "" })),
-        Refusal::BadArguments(_)
-    ));
     let found = t.done("inventory_search", json!({ "tag": "object.prim", "limit": 1 }));
     assert_eq!(found["result"]["rows"][0]["tags"][0]["untrusted"], "object.prim");
 }
@@ -876,10 +976,10 @@ fn turned_off_or_not_loaded_the_tools_say_so() {
     for (tool, args) in calls.clone() {
         assert_eq!(t.refused(tool, args), OFF, "{tool}");
     }
-    assert!(matches!(
-        t.refused("inventory_search", json!({ "tag": "object" })),
-        Refusal::Tool(_)
-    ));
+    let searches = [json!({ "tag": "object" }), json!({ "where": { "not": { "tagged": true } } })];
+    for args in searches.clone() {
+        assert_eq!(t.refused("inventory_search", args), OFF);
+    }
     let found = t.done("inventory_search", json!({ "text": "item 100" }));
     assert!(found["result"]["rows"][0].get("tags").is_none());
     t.around.tags_on = true;
@@ -887,6 +987,11 @@ fn turned_off_or_not_loaded_the_tools_say_so() {
     for (tool, args) in calls {
         assert_eq!(t.refused(tool, args), LOADING, "{tool}");
     }
+    for args in searches {
+        assert_eq!(t.refused("inventory_search", args), LOADING);
+    }
+    let found = t.done("inventory_search", json!({ "text": "item 100" }));
+    assert_eq!(found["result"]["tags_not_loaded"], true);
 }
 
 #[test]

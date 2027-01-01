@@ -18302,6 +18302,8 @@ agent-link-quoted = 「{ $text }」
 agent-link-quoted-longer = （先頭のみ。全体は{ $count }文字）
 agent-link-approve = 承認
 agent-link-decline = 却下
+agent-link-decline-all = すべて却下
+agent-link-more-requests = ほかに{ $count }件の要求が待っています
 agent-link-activity = アクティビティ
 agent-link-activity-none = まだ何もありません。
 agent-link-open-log = ログを開く
@@ -18314,12 +18316,39 @@ agent-link-log-choice-on = オンにしました：{ $choice }
 agent-link-log-choice-off = オフにしました：{ $choice }
 agent-link-log-called = 要求：{ $tool }
 agent-link-log-sent = 送信：{ $tool }、{ $size } KB
-agent-link-log-refused = 拒否：{ $tool }（{ $reason }）
 agent-link-log-request = 承認の要求：{ $tool }、{ $count }
 agent-link-log-request-approved = 要求を承認しました
 agent-link-log-request-declined = 要求を却下しました
-agent-link-log-request-expired = 応答がなかったため要求を却下しました
-agent-link-log-request-ended = 要求の終了：{ $state }
+agent-link-log-request-unanswered = 応答がないまま要求の期限が切れました
+agent-link-log-viewer-refused = ビューアーが{ $tool }を拒否しました：{ $reason }
+agent-link-log-job-refused = ビューアーが拒否しました：{ $reason }
+agent-link-log-job-done = 作業が完了しました
+agent-link-log-job-cancelled = 作業がキャンセルされました
+agent-link-log-job-too-long = 作業に時間がかかりすぎたため停止しました
+agent-link-log-queued = 次の要求が順番を待っています：{ $tool }
+agent-link-why-not-connected = 接続されていませんでした
+agent-link-why-bad-call = 要求の内容が正しくありませんでした
+agent-link-why-too-often = 要求の間隔が短すぎました
+agent-link-why-rlva = RLVa の制限が有効です
+agent-link-why-never = アシスタントには許可されない操作です
+agent-link-why-not-allowed = 許可されていません
+agent-link-why-away = コンピュータの前に誰もいませんでした
+agent-link-why-not-in-world = ワールドに入っていません
+agent-link-why-build-area = 建築エリアの外か、建築エリアがありません
+agent-link-why-land = そこでは建築できないか、土地の情報がありません
+agent-link-why-no-set = 指定された検索結果はもう残っていません
+agent-link-why-no-such-set = 指定された検索結果は存在しません
+agent-link-why-too-many = 一度に扱う数が多すぎました
+agent-link-why-daily = １日の上限に達しました
+agent-link-why-region = リージョンが操作を拒否しました
+agent-link-why-no-undo = 事前に表示できないか、元に戻せない変更でした
+agent-link-why-queue-full = 待っている要求が多すぎます
+agent-link-why-busy = 実行中の作業が多すぎます
+agent-link-why-change-first = 別の変更が実行中か、順番を待っています
+agent-link-why-nothing-to-undo = 元に戻すものがありませんでした
+agent-link-why-changed-since = その後、同じタグが変更されていました
+agent-link-why-nothing-to-change = 変更するものがありませんでした
+agent-link-why-tool = 実行できませんでした（理由はログにあります）
 agent-link-log-put-back = 変更を元に戻しました
 agent-link-log-disconnected = 切断されました
 agent-link-log-stopped = 切断しました
@@ -18343,7 +18372,24 @@ agent-link-line-left-protected = 対象外（保護されている）：
 agent-link-line-left-unknown = 対象外（見つからない）：
 agent-link-line-left-kind = 対象外（種類が違う）：
 agent-link-line-left-inside = 対象外（他の対象の中にある）：
-agent-link-line-text = 検索した語句：
+agent-link-line-search = アシスタントの検索で見つかったもの：
+agent-link-line-in-folders = 次のフォルダ内のすべてのアイテム：
+agent-link-line-folder-name = 入っているフォルダの名前
+agent-link-line-all-of = 次のすべて：
+agent-link-line-any-of = 次のいずれか：
+agent-link-line-not = 次を除く：
+agent-link-line-link = リンクである：
+agent-link-line-coalesced = 複合オブジェクト：
+agent-link-line-id = 次のもののみ：
+agent-link-line-beside = 次に当てはまるアイテムと同じフォルダにある：
+agent-link-line-inside = 次に当てはまるフォルダの中にある（階層は問わない）：
+agent-link-line-inside-directly = 次に当てはまるフォルダの直下にある：
+agent-link-line-named = 次と同じ名前：
+agent-link-line-in-set = 以前の検索結果に含まれる：
+agent-link-value-inside = 自身が入っているフォルダ
+agent-link-value-outside = 自身が入っていないフォルダ
+agent-link-value-either = いずれかのフォルダ
+agent-link-things-among = { $count }件：{ $names }…
 agent-link-line-type = 種類：
 agent-link-line-right = できること：
 agent-link-line-worn = 着用中：
@@ -18359,7 +18405,6 @@ agent-link-value-included = 含む
 agent-link-value-only = これのみ
 agent-link-changing = 変更中：{ $total }件中{ $done }件
 agent-link-running-waits = 待機中：{ $total }件中{ $done }件完了
-agent-link-undo = 変更を元に戻す
 agent-link-do-tag = { $count ->
    *[other] { $shown }件のアイテムにタグを付ける
     }
@@ -18418,8 +18463,39 @@ agent-link-line-tag-and-under = タグとその下のタグの両方が付くア
 agent-link-line-left-not-taggable = 対象外（ごみ箱の中、またはフォルダ）：
 agent-link-line-tag = タグ：
 agent-link-line-tagged = タグ付き：
-agent-link-undo-superseded = その後タグが変更されたため、アシスタントによるタグの最後の変更はここでは元に戻せません。タグウィンドウの「元に戻す」で一つずつ戻せます。
+agent-link-undo-superseded = その後にタグを変更されたため、アシスタントによるタグの変更の一つを飛ばします。それを元に戻すには、先にタグウィンドウの「元に戻す」でご自身のタグの変更を元に戻してください。
+agent-link-op-tag-own = と完全に一致
+agent-link-undo-made-tags = { $count ->
+   *[other] タグ{ $shown }個の作成
+    }
+agent-link-undo-tagged = { $count ->
+   *[other] { $shown }件のアイテムへのタグ付け
+    }
+agent-link-undo-untagged = { $count ->
+   *[other] { $shown }件のアイテムからのタグの取り外し
+    }
+agent-link-undo-changed-tags = { $count ->
+   *[other] { $shown }件のアイテムのタグの変更
+    }
+agent-link-undo-renamed-tags = { $count ->
+   *[other] タグ{ $shown }個の名前の変更
+    }
+agent-link-undo-merged-tags = { $count ->
+   *[other] タグ{ $shown }個の統合
+    }
+agent-link-undo-deleted-tags = { $count ->
+   *[other] タグ{ $shown }個の削除
+    }
 agent-link-undo-scope = 最大{ $count }件を元に戻します。その後に変更したものはそのままです。
+agent-link-undo-what = 元に戻す：{ $what }
+agent-link-undo-what-more = 元に戻す：{ $what }（残り{ $more }回）
+agent-link-undo-moved = { $count }件の移動
+agent-link-undo-organized = { $count }件の整理
+agent-link-undo-made = フォルダ{ $count }件の作成
+agent-link-undo-wore = アウトフィットの変更、{ $count }件
+agent-link-undo-took-off = { $count }件の取り外し
+agent-link-undo-changed = { $count }件の変更
+agent-link-undo-failed-before = 前回は元に戻せませんでした。もう一度試せます。
 agent-link-log-unasked = 確認なしで変更：{ $tool }、{ $count }
 agent-link-log-unasked-names = 確認なしで変更：{ $tool }、{ $count }（アシスタントが付けた名前：{ $names }）
 agent-link-log-put-back-except = 変更を元に戻しました（そのまま残した{ $count }件を除く）
