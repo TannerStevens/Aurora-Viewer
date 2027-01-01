@@ -34,6 +34,8 @@ mod tests;
 pub use path::{MAX_PATH, MAX_SEGMENT, MAX_SEGMENTS, PathError, TagPath};
 
 pub const FILE: &str = "inventory-tags.json";
+/// The longest description of a tag, in characters.
+pub const MAX_DESCRIPTION: usize = 300;
 /// The steps [`Tags::undo`] keeps.
 const UNDO: usize = 32;
 
@@ -89,6 +91,25 @@ pub enum Change {
     Delete {
         tag: TagPath,
     },
+    /// Says what the tag is for, as [`described`] makes it; empty for
+    /// nothing. The tags under it have their own.
+    Describe {
+        tag: TagPath,
+        text: String,
+    },
+    /// Links the tag to a notecard of the inventory, by its item's id, or to
+    /// none. Nothing is written to the notecard.
+    Link {
+        tag: TagPath,
+        notecard: Option<Uuid>,
+    },
+}
+
+/// `text` as the description of a tag: one paragraph, its line breaks, runs
+/// of spaces and control characters each one space.
+pub fn described(text: &str) -> String {
+    let words = text.split(|c: char| c.is_whitespace() || c.is_control());
+    words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// Why a change was not made; nothing of it was.
@@ -103,6 +124,8 @@ pub enum Refused {
     IntoItself,
     TooDeep,
     TooLong,
+    /// Over [`MAX_DESCRIPTION`].
+    DescriptionTooLong,
 }
 
 /// A step of the undo ([`Tags::step`]), for who made it to take back that one
@@ -267,6 +290,16 @@ impl Tags {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn items(&self, tag: TagId) -> &HashSet<Uuid> {
         self.index.items(tag)
+    }
+
+    /// What the user says the tag is for; empty for nothing.
+    pub fn description(&self, tag: TagId) -> &str {
+        self.index.description(tag)
+    }
+
+    /// The item of the notecard linked to the tag, in the inventory or not.
+    pub fn notecard(&self, tag: TagId) -> Option<Uuid> {
+        self.index.notecard(tag)
     }
 
     /// For every tag, how many items hold it or a tag under it, each item

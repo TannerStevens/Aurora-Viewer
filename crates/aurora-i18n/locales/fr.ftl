@@ -16656,6 +16656,7 @@ inventory-tags-error-character = Une étiquette ne peut pas contenir « { $chara
 inventory-tags-error-long = Chaque partie d’une étiquette a { $max } caractères au maximum.
 inventory-tags-error-path-long = Une étiquette a { $max } caractères au maximum, points compris.
 inventory-tags-error-deep = Une étiquette a { $max } niveaux au maximum.
+inventory-tags-error-description-long = Une description compte { $max } caractères au maximum.
 inventory-tags-error-taken = L’étiquette « { $tag } » existe déjà.
 inventory-tags-error-inside = Une étiquette ne peut pas être déplacée sous elle-même.
 inventory-tags-error-gone = Cette étiquette n’existe plus.

@@ -16639,6 +16639,7 @@ inventory-tags-error-character = A tag cannot contain “{ $character }”.
 inventory-tags-error-long = Each part of a tag has { $max } characters at most.
 inventory-tags-error-path-long = A tag has { $max } characters at most, its dots included.
 inventory-tags-error-deep = A tag has { $max } levels at most.
+inventory-tags-error-description-long = A description has { $max } characters at most.
 inventory-tags-error-taken = The tag “{ $tag }” already exists.
 inventory-tags-error-inside = A tag cannot move under itself.
 inventory-tags-error-gone = This tag no longer exists.

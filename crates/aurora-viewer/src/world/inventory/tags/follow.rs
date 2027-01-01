@@ -111,9 +111,15 @@ pub fn apply(inv: &mut Inventory) {
 }
 
 /// The server put `item` in the place of `old`, as it can when a notecard is
-/// saved: the same item for the user, with its tags.
+/// saved: the same item for the user, with its tags and the tags linked to
+/// it.
 pub fn replaced(inv: &mut Inventory, old: Uuid, item: &InvItem) {
     let tags: Vec<TagPath> = inv.tags.of(old).iter().map(|tag| inv.tags.path(*tag).clone()).collect();
+    let linked = inv.tags.index.all().into_iter().filter(|tag| inv.tags.notecard(*tag) == Some(old));
+    let links = linked.map(|tag| Change::Link {
+        tag: inv.tags.path(tag).clone(),
+        notecard: Some(item.id),
+    });
     let changes = tags
         .into_iter()
         .flat_map(|tag| {
@@ -125,8 +131,9 @@ pub fn replaced(inv: &mut Inventory, old: Uuid, item: &InvItem) {
                 Change::Unassign { items: vec![old], tag },
             ]
         })
+        .chain(links)
         .collect();
     if let Err(refused) = inv.tags.step(changes, false) {
-        log::warn!("inventory tags: an item replaced by the server lost its tags ({refused:?})");
+        log::warn!("inventory tags: an item replaced by the server lost its tags or its links ({refused:?})");
     }
 }

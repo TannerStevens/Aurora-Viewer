@@ -47,13 +47,17 @@ impl Copy {
             version: u64,
             tags: BTreeMap<&'a str, Vec<Uuid>>,
             items: BTreeMap<Uuid, Named<'a>>,
+            #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+            notes: BTreeMap<&'a str, store::Note<'a>>,
         }
+        let (version, notes) = store::notes(&self.0);
         let items = self.0.snapshots().iter();
         serde_json::to_vec_pretty(&Document {
             format: FORMAT,
-            version: store::VERSION,
+            version,
             tags: store::by_path(&self.0),
             items: items.map(|(id, snapshot)| (*id, Named { name: &snapshot.name })).collect(),
+            notes,
         })
     }
 
@@ -76,9 +80,12 @@ impl Copy {
 
     /// Adds these tags to those of `inv`: nothing there is taken off. The
     /// items are known by their ids, so only those in this inventory are
-    /// tagged; a tag without any is made all the same.
+    /// tagged; a tag without any is made all the same. A tag there keeps its
+    /// description and its notecard, and gets the file's when it has none,
+    /// the notecard only if this inventory has it.
     pub fn import(&self, inv: &Inventory) -> Import {
         let mut changes = Vec::new();
+        let mut unlinked = 0;
         // (every ancestor is in the list, before what is under it)
         for tag in self.0.all() {
             let path = self.0.path(tag);
@@ -94,6 +101,26 @@ impl Copy {
             } else if inv.tags.find(path).is_none() {
                 changes.push(Change::Create { tag: path.clone() });
             }
+            let here = inv.tags.find(path);
+            let text = self.0.description(tag);
+            if !text.is_empty() && here.is_none_or(|here| inv.tags.description(here).is_empty()) {
+                changes.push(Change::Describe {
+                    tag: path.clone(),
+                    text: text.to_owned(),
+                });
+            }
+            let Some(notecard) = self.0.notecard(tag) else { continue };
+            if inv.items.get(&notecard).is_none_or(|item| item.asset_type != 7) {
+                unlinked += 1;
+            } else if here.is_none_or(|here| inv.tags.notecard(here).is_none()) {
+                changes.push(Change::Link {
+                    tag: path.clone(),
+                    notecard: Some(notecard),
+                });
+            }
+        }
+        if unlinked > 0 {
+            log::info!("inventory tags: {unlinked} imported tags are linked to a notecard this inventory does not have: left without");
         }
         let all: HashSet<&Uuid> = self.0.all().into_iter().flat_map(|tag| self.0.items(tag)).collect();
         let tagged = all.iter().filter(|id| held(inv, id).is_some()).count();

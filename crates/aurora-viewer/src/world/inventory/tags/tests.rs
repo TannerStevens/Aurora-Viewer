@@ -1,4 +1,4 @@
-use super::store::{Store, Timing, encode, parse};
+use super::store::{Read, Store, Timing, encode, parse};
 use super::*;
 use crate::atomic_file::Published;
 use crate::save_retry::Backoff;
@@ -414,6 +414,158 @@ fn tags_are_found_by_glob_and_by_what_is_typed() {
     assert_eq!(tags.complete("", 2).len(), 2);
 }
 
+fn describe(tags: &mut Tags, tag: &str, text: &str) {
+    tags.apply(Change::Describe {
+        tag: path(tag),
+        text: text.into(),
+    })
+    .expect("described");
+}
+
+fn link_to(tags: &mut Tags, tag: &str, notecard: Option<u128>) {
+    tags.apply(Change::Link {
+        tag: path(tag),
+        notecard: notecard.map(id),
+    })
+    .expect("linked");
+}
+
+fn note((tag, text, notecard): (&str, &str, u128)) -> (String, String, u128) {
+    (tag.into(), text.into(), notecard)
+}
+
+/// The tags that have a description or a notecard (0 for none), with both.
+fn notes(tags: &Tags) -> Vec<(String, String, u128)> {
+    let all = tags.index.all().into_iter();
+    all.map(|tag| {
+        let notecard = tags.notecard(tag).map_or(0, |id| id.as_u128());
+        (tags.path(tag).to_string(), tags.description(tag).to_owned(), notecard)
+    })
+    .filter(|(_, text, notecard)| !text.is_empty() || *notecard != 0)
+    .collect()
+}
+
+#[test]
+fn a_tag_is_described_in_one_short_paragraph() {
+    let mut tags = Tags::memory();
+    assign(&mut tags, &[1], "a.b");
+    let (before, revision) = (text(&tags), tags.revision());
+    let say = |text: &str| Change::Describe {
+        tag: path("a"),
+        text: text.into(),
+    };
+    describe(&mut tags, "a", "  Things\r\nI \t made,\u{0} \u{3000}mostly ");
+    assert_eq!(notes(&tags), [note(("a", "Things I made, mostly", 0))], "not the tag under it");
+    assert!(tags.revision() > revision);
+    let step = tags.apply(say("Other things")).unwrap().expect("a step");
+    // the same, as it is kept
+    assert_eq!(tags.apply(say("Other  things\n")), Ok(None));
+    let long = "é".repeat(MAX_DESCRIPTION);
+    assert_eq!(tags.apply(say(&format!("{long}é"))), Err(Refused::DescriptionTooLong));
+    let gone = Change::Describe {
+        tag: path("none"),
+        text: "x".into(),
+    };
+    assert_eq!(tags.apply(gone), Err(Refused::UnknownTag));
+    assert_eq!(tags.undo_step(step), StepUndo::Undone);
+    assert_eq!(notes(&tags), [note(("a", "Things I made, mostly", 0))]);
+    describe(&mut tags, "a", &format!(" {long} "));
+    assert_eq!(tags.description(tags.roots()[0]), long, "characters, not bytes");
+    describe(&mut tags, "a", " \n");
+    assert!(notes(&tags).is_empty());
+    assert!(tags.undo() && tags.undo() && tags.undo());
+    assert_eq!(text(&tags), before);
+}
+
+#[test]
+fn a_tag_is_linked_to_one_notecard() {
+    let mut tags = Tags::memory();
+    assign(&mut tags, &[1], "a");
+    let to = |tag: &str, notecard| Change::Link { tag: path(tag), notecard };
+    assert_eq!(tags.apply(to("a", None)), Ok(None));
+    assert_eq!(tags.apply(to("a", Some(Uuid::nil()))), Ok(None), "no notecard");
+    assert_eq!(tags.apply(to("none", Some(id(70)))), Err(Refused::UnknownTag));
+    link_to(&mut tags, "a", Some(70));
+    assert_eq!(tags.apply(to("a", Some(id(70)))), Ok(None));
+    link_to(&mut tags, "a", Some(71));
+    link_to(&mut tags, "a", None);
+    for left in [71, 70, 0] {
+        assert!(tags.undo());
+        assert_eq!(tags.notecard(tags.roots()[0]).map_or(0, |id| id.as_u128()), left);
+    }
+    // the item it was is no more: the link stays, to be seen as broken
+    link_to(&mut tags, "a", Some(1));
+    tags.forget(&[id(1)]);
+    assert_eq!(notes(&tags), [note(("a", "", 1))]);
+}
+
+#[test]
+fn notes_follow_a_rename_and_come_back_with_a_deleted_branch() {
+    let mut tags = Tags::memory();
+    assign(&mut tags, &[1], "a.b.c");
+    describe(&mut tags, "a", "top");
+    describe(&mut tags, "a.b.c", "leaf");
+    link_to(&mut tags, "a.b", Some(70));
+    link_to(&mut tags, "a.b.c", Some(71));
+    rename(&mut tags, "a", "x.y").unwrap();
+    let moved = [("x.y", "top", 0), ("x.y.b", "", 70), ("x.y.b.c", "leaf", 71)].map(note);
+    assert_eq!(notes(&tags), moved);
+    let (before, leaf) = (text(&tags), tags.find(&path("x.y.b.c")).unwrap());
+    tags.apply(Change::Delete { tag: path("x") }).unwrap();
+    assert!(tags.description(leaf).is_empty() && tags.notecard(leaf).is_none());
+    // (even for a tag whose item is gone since)
+    tags.forget(&[id(1)]);
+    assert!(tags.undo());
+    assert_eq!(notes(&tags), moved);
+    assert_ne!(text(&tags), before, "the item is not tagged again");
+    // a tag made again under that name starts without
+    tags.apply(Change::Delete { tag: path("x") }).unwrap();
+    assign(&mut tags, &[1], "x.y.b.c");
+    assert!(notes(&tags).is_empty());
+}
+
+#[test]
+fn a_merge_keeps_the_notes_of_the_tag_that_stays() {
+    let mut tags = Tags::memory();
+    assign(&mut tags, &[1], "old.both");
+    assign(&mut tags, &[2], "new.both");
+    for tag in ["old.text", "old.card", "old.made", "old.made.empty", "new.text", "new.card"] {
+        tags.apply(Change::Create { tag: path(tag) }).unwrap();
+    }
+    for tag in ["both", "text", "card", "made", "made.empty"] {
+        describe(&mut tags, &format!("old.{tag}"), &format!("old {tag}"));
+        link_to(&mut tags, &format!("old.{tag}"), Some(70));
+    }
+    describe(&mut tags, "new.both", "new both");
+    link_to(&mut tags, "new.both", Some(71));
+    describe(&mut tags, "new.text", "new text");
+    link_to(&mut tags, "new.card", Some(71));
+    let before = text(&tags);
+    tags.merge(&path("old"), &path("new")).unwrap();
+    assert_eq!(
+        notes(&tags),
+        [
+            ("new.both", "new both", 71),
+            // each of the two on its own
+            ("new.card", "old card", 71),
+            ("new.made", "old made", 70),
+            ("new.made.empty", "old made.empty", 70),
+            ("new.text", "new text", 70),
+        ]
+        .map(note)
+    );
+    assert!(tags.undo());
+    assert_eq!(text(&tags), before);
+
+    // into the tag it is under: the names it leaves are not tags that stay
+    let mut tags = Tags::memory();
+    assign(&mut tags, &[1], "demo.demo.demo");
+    describe(&mut tags, "demo.demo", "first");
+    describe(&mut tags, "demo.demo.demo", "second");
+    tags.merge(&path("demo.demo"), &path("demo")).unwrap();
+    assert_eq!(notes(&tags), [("demo", "first", 0), ("demo.demo", "second", 0)].map(note));
+}
+
 /// The writer's copy gets the changes only: whatever is done and undone, it
 /// must end as the frame's index.
 #[test]
@@ -444,7 +596,7 @@ fn the_writers_copy_stays_equal_to_the_frames() {
             assert_eq!(Some(text(&tags)), history.pop(), "step {step}: undone exactly");
             undone += 1;
         } else {
-            let change = match random(5) {
+            let change = match random(7) {
                 0 | 1 => Change::Assign {
                     items: items.map(|item| (item, named(&step.to_string()))).to_vec(),
                     tag,
@@ -456,6 +608,14 @@ fn the_writers_copy_stays_equal_to_the_frames() {
                 3 => Change::Rename {
                     tag,
                     to: path(names[random(names.len())]),
+                },
+                4 => Change::Describe {
+                    tag,
+                    text: ["", "one", " one\n", "two"][random(4)].into(),
+                },
+                5 => Change::Link {
+                    tag,
+                    notecard: [None, Some(id(70)), Some(id(71))][random(3)],
                 },
                 _ => Change::Delete { tag },
             };
@@ -766,7 +926,7 @@ fn an_entry_not_understood_costs_itself_and_a_copy_is_kept() {
 
 #[test]
 fn a_file_of_a_newer_build_is_only_read() {
-    for (file, expected) in [(r#"{"version":2,"tags":{"a.b":[]}}"#, 2), (r#"{"version":2,"labels":[]}"#, 0)] {
+    for (file, expected) in [(r#"{"version":3,"tags":{"a.b":[]}}"#, 2), (r#"{"version":3,"labels":[]}"#, 0)] {
         let folder = Folder::new();
         folder.write(file);
         let mut tags = loaded(Tags::open(folder.file()));
@@ -777,6 +937,76 @@ fn a_file_of_a_newer_build_is_only_read() {
         assert_eq!(folder.names(), [FILE]);
         assert_eq!(std::fs::read_to_string(folder.file()).unwrap(), file);
     }
+}
+
+#[test]
+fn a_file_has_its_notes_and_is_then_of_version_2() {
+    let mut tags = Tags::memory();
+    assign(&mut tags, &[1], "a.b");
+    let plain = text(&tags);
+    assert!(plain.starts_with(r#"{"version":1,"#) && !plain.contains("notes"), "{plain}");
+    describe(&mut tags, "a", "Mine");
+    link_to(&mut tags, "a", Some(70));
+    link_to(&mut tags, "a.b", Some(71));
+    let noted = text(&tags);
+    let expected = format!(
+        r#""notes":{{"a":{{"text":"Mine","notecard":"{}"}},"a.b":{{"notecard":"{}"}}}}}}"#,
+        id(70),
+        id(71)
+    );
+    assert!(noted.starts_with(r#"{"version":2,"#) && noted.ends_with(&expected), "{noted}");
+    for file in [&plain, &noted] {
+        let read = parse(file.as_bytes()).unwrap();
+        assert!(!read.damaged && !read.newer);
+        assert_eq!(encode(&read.index).unwrap(), file.as_bytes());
+    }
+    // written by the thread, and read again
+    let folder = Folder::new();
+    folder.write(&plain);
+    let mut tags = loaded(Tags::open(folder.file()));
+    describe(&mut tags, "a", "Mine");
+    drop(tags);
+    let mut tags = loaded(Tags::open(folder.file()));
+    assert!(!tags.read_only());
+    assert_eq!(notes(&tags), [note(("a", "Mine", 0))]);
+    describe(&mut tags, "a", "");
+    drop(tags);
+    assert_eq!(
+        std::fs::read_to_string(folder.file()).unwrap(),
+        plain,
+        "a build without notes edits it again"
+    );
+}
+
+#[test]
+fn a_note_not_understood_costs_itself() {
+    let read = |text: &str| {
+        let file = format!(r#"{{"version":2,"tags":{{"a":[],"b":[]}},"notes":{text}}}"#);
+        let Read { index, damaged, .. } = parse(file.as_bytes()).unwrap();
+        let mut tags = Tags::memory();
+        tags.index = index;
+        (notes(&tags), damaged)
+    };
+    let b = r#""b":{"text":"B"}"#;
+    for bad in [
+        r#""c":{"text":"no such tag"}"#,
+        r#""a//":{"text":"x"}"#,
+        r#""a":"text""#,
+        r#""a":{"text":3}"#,
+        r#""a":{"notecard":"no id"}"#,
+        r#""a":{"notecard":7}"#,
+    ] {
+        assert_eq!(read(&format!("{{{bad},{b}}}")), (vec![note(("b", "B", 0))], true), "{bad}");
+    }
+    assert_eq!(read("[]"), (Vec::new(), true));
+    let nil = Uuid::nil();
+    assert_eq!(read(&format!(r#"{{"a":{{"notecard":"{nil}"}}}}"#)), (Vec::new(), false));
+    // two spellings of a tag: the first one; a text too long: cut
+    let both = r#"{"A":{"text":"one"},"a":{"text":"two","later":1}}"#;
+    assert_eq!(read(both), (vec![note(("a", "one", 0))], false));
+    let long = "é".repeat(MAX_DESCRIPTION);
+    let cut = read(&format!(r#"{{"a":{{"text":"{long}é"}}}}"#));
+    assert_eq!(cut, (vec![note(("a", &long, 0))], false));
 }
 
 #[test]
@@ -1072,9 +1302,17 @@ fn an_item_the_server_replaces_keeps_its_tags() {
     let (mut inv, ids) = fixture();
     assign(&mut inv.tags, &[ids.shirt.as_u128()], "a.b");
     assign(&mut inv.tags, &[ids.shirt.as_u128()], "c");
+    // (a saved notecard is, and tags are linked to it)
+    for (tag, notecard) in [("a", ids.shirt), ("c", ids.shirt), ("a.b", ids.hat)] {
+        link_to(&mut inv.tags, tag, Some(notecard.as_u128()));
+    }
     let steps = inv.tags.undo.len();
     let item = copy_of(&inv, ids.shirt, 500);
     follow::replaced(&mut inv, ids.shirt, &item);
+    assert_eq!(
+        notes(&inv.tags),
+        [("a", "", 500), ("a.b", "", ids.hat.as_u128()), ("c", "", 500)].map(note)
+    );
     assert!(inv.tags.of(ids.shirt).is_empty());
     assert_eq!(paths(&inv.tags, inv.tags.of(id(500))), ["a.b", "c"]);
     assert_eq!(inv.tags.undo.len(), steps);

@@ -14,7 +14,7 @@
 
 use super::index::Index;
 use super::path::TagPath;
-use super::{Change, Snapshot};
+use super::{Change, MAX_DESCRIPTION, Snapshot, described};
 use crate::atomic_file::{self, Published};
 use crate::save_retry::Backoff;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
@@ -27,8 +27,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-/// The file format this build writes.
-pub const VERSION: u64 = 1;
+/// The newest file format this build reads and writes. A file without notes
+/// is still written as version 1, for the builds that know no others; they
+/// only read one with notes, which they would lose at their next write.
+pub const VERSION: u64 = 2;
 
 /// The waits of the thread, shorter in the tests.
 #[derive(Clone, Copy)]
@@ -270,6 +272,32 @@ struct Document<'a> {
     version: u64,
     tags: BTreeMap<&'a str, Vec<Uuid>>,
     items: BTreeMap<Uuid, &'a Snapshot>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    notes: BTreeMap<&'a str, Note<'a>>,
+}
+
+/// What a tag says of itself.
+#[derive(Serialize)]
+pub struct Note<'a> {
+    #[serde(skip_serializing_if = "str::is_empty")]
+    text: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notecard: Option<Uuid>,
+}
+
+/// The tags that have a description or a notecard, and the version of the
+/// file that holds them.
+pub fn notes(index: &Index) -> (u64, BTreeMap<&str, Note<'_>>) {
+    let notes: BTreeMap<_, _> = index
+        .all()
+        .into_iter()
+        .map(|tag| {
+            let (text, notecard) = (index.description(tag), index.notecard(tag));
+            (index.path(tag).as_str(), Note { text, notecard })
+        })
+        .filter(|(_, note)| !note.text.is_empty() || note.notecard.is_some())
+        .collect();
+    (if notes.is_empty() { 1 } else { VERSION }, notes)
 }
 
 /// Every tag with its items, both sorted.
@@ -286,10 +314,12 @@ pub fn by_path(index: &Index) -> BTreeMap<&str, Vec<Uuid>> {
 }
 
 pub fn encode(index: &Index) -> serde_json::Result<Vec<u8>> {
+    let (version, notes) = notes(index);
     serde_json::to_vec(&Document {
-        version: VERSION,
+        version,
         tags: by_path(index),
         items: index.snapshots().iter().map(|(id, snapshot)| (*id, snapshot)).collect(),
+        notes,
     })
 }
 
@@ -346,5 +376,48 @@ pub fn parse_value(root: &Value) -> Result<Read, String> {
         Value::Null => {}
         _ => read.damaged = true,
     }
+    match &root["notes"] {
+        Value::Object(notes) => {
+            for (path, note) in notes {
+                read.damaged |= !read_note(&mut read.index, path, note);
+            }
+        }
+        Value::Null => {}
+        _ => read.damaged = true,
+    }
     Ok(read)
+}
+
+/// Gives the tag at `path` its note; whether all of it was understood. Of two
+/// spellings of a tag, the first one counts.
+fn read_note(index: &mut Index, path: &str, note: &Value) -> bool {
+    let (Ok(tag), Some(note)) = (TagPath::parse(path), note.as_object()) else {
+        return false;
+    };
+    let Some(id) = index.find(&tag) else { return false };
+    let mut whole = true;
+    let mut changes = Vec::new();
+    match note.get("text") {
+        Some(Value::String(text)) if index.description(id).is_empty() => {
+            // (one too long, written by hand, is cut)
+            let text = described(text).chars().take(MAX_DESCRIPTION).collect();
+            changes.push(Change::Describe { tag: tag.clone(), text });
+        }
+        None | Some(Value::String(_)) => {}
+        Some(_) => whole = false,
+    }
+    if let Some(notecard) = note.get("notecard") {
+        match notecard.as_str().and_then(|id| Uuid::parse_str(id).ok()) {
+            Some(notecard) if index.notecard(id).is_none() => changes.push(Change::Link {
+                tag,
+                notecard: Some(notecard),
+            }),
+            Some(_) => {}
+            None => whole = false,
+        }
+    }
+    for change in changes {
+        whole &= index.apply(&change).is_ok();
+    }
+    whole
 }

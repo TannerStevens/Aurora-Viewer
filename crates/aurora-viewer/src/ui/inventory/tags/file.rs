@@ -231,6 +231,46 @@ mod tests {
     }
 
     #[test]
+    fn an_import_gives_notes_only_where_there_are_none() {
+        let mut world = world();
+        let tag = |tag: &str| TagPath::parse(tag).unwrap();
+        let notes = |text: [&str; 3], cards: [(&str, u128); 4]| {
+            let texts = ["demo", "build.script", "wishlist"].into_iter().zip(text);
+            let texts = texts.map(|(at, text)| Change::Describe {
+                tag: tag(at),
+                text: text.into(),
+            });
+            let cards = cards.into_iter().map(|(at, card)| Change::Link {
+                tag: tag(at),
+                notecard: Some(id(card)),
+            });
+            texts.chain(cards).collect::<Vec<_>>()
+        };
+        // (8100 is an object, 9999 nothing here)
+        let cards = [("demo", 8103), ("build.script", 8103), ("wishlist", 8100), ("animation", 9999)];
+        let tags = &mut world.inventory.tags;
+        tags.step(notes(["theirs", "theirs", "theirs"], cards), true).unwrap();
+        let bytes = Copy::of(tags).bytes().unwrap();
+        assert!(String::from_utf8(bytes.clone()).unwrap().contains("\"version\": 2"));
+        tags.undo();
+        let cards = [("demo", 8199), ("build.script", 0), ("wishlist", 0), ("animation", 0)];
+        tags.step(notes(["mine", "", ""], cards), true).unwrap();
+        tags.apply(Change::Delete { tag: tag("wishlist") }).unwrap();
+        let said = |world: &World, at: &str| {
+            let tags = &world.inventory.tags;
+            let found = tags.find(&tag(at)).expect("the tag");
+            (tags.description(found).to_owned(), tags.notecard(found).map(|id| id.as_u128()))
+        };
+        arrives(&world, Outcome::Read(Copy::parse(&bytes).unwrap())).poll(&mut world);
+        assert_eq!(said(&world, "demo"), ("mine".into(), Some(8199)));
+        assert_eq!(said(&world, "build.script"), ("theirs".into(), Some(8103)));
+        assert_eq!(said(&world, "wishlist"), ("theirs".into(), None));
+        assert_eq!(said(&world, "animation"), (String::new(), None));
+        assert!(world.inventory.tags.undo());
+        assert_eq!(said(&world, "build.script"), (String::new(), None), "one step");
+    }
+
+    #[test]
     fn a_file_is_added_only_to_the_account_that_asked_and_once_it_is_loaded() {
         let mut world = world();
         let copy = Copy::of(&world.inventory.tags);
@@ -261,7 +301,7 @@ mod tests {
         ] {
             assert_eq!(refused(text), Some(Unusable::Invalid), "{text}");
         }
-        let newer = r#"{"format":"aurora-inventory-tags","version":2,"tags":{"a":[]}}"#;
+        let newer = r#"{"format":"aurora-inventory-tags","version":3,"tags":{"a":[]}}"#;
         assert_eq!(refused(newer), Some(Unusable::Newer));
         // a bad entry costs itself only
         let damaged = r#"{"format":"aurora-inventory-tags","version":1,"tags":{"a":["x"],"..":[],"b":[]}}"#;

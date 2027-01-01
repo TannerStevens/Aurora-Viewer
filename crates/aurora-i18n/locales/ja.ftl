@@ -16402,6 +16402,7 @@ inventory-tags-error-character = タグに「{ $character }」は使えません
 inventory-tags-error-long = タグの各部分は{ $max }文字までです。
 inventory-tags-error-path-long = タグはドットを含めて{ $max }文字までです。
 inventory-tags-error-deep = タグは{ $max }階層までです。
+inventory-tags-error-description-long = 説明は{ $max }文字までです。
 inventory-tags-error-taken = タグ「{ $tag }」は既にあります。
 inventory-tags-error-inside = タグを自分自身の下に移動することはできません。
 inventory-tags-error-gone = このタグはもうありません。

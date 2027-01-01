@@ -3,7 +3,7 @@
 //! take the same [`Change`]s, so both stay equal without sharing anything.
 
 use super::path::{PathError, TagPath};
-use super::{Change, Refused, Snapshot, TagId};
+use super::{Change, MAX_DESCRIPTION, Refused, Snapshot, TagId, described};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use uuid::Uuid;
@@ -16,6 +16,10 @@ struct Node {
     children: Vec<TagId>,
     /// The items holding this very tag.
     items: HashSet<Uuid>,
+    /// As [`described`] gives it; empty for none.
+    description: String,
+    /// The notecard of the inventory linked to it, by its item's id.
+    notecard: Option<Uuid>,
     /// False once deleted: the node stays, empty, so that an id a window
     /// still holds names nothing instead of another tag.
     alive: bool,
@@ -27,6 +31,8 @@ static NO_NODE: LazyLock<Node> = LazyLock::new(|| Node {
     parent: None,
     children: Vec::new(),
     items: HashSet::new(),
+    description: String::new(),
+    notecard: None,
     alive: false,
 });
 
@@ -85,6 +91,14 @@ impl Index {
 
     pub fn items(&self, tag: TagId) -> &HashSet<Uuid> {
         &self.node(tag).items
+    }
+
+    pub fn description(&self, tag: TagId) -> &str {
+        &self.node(tag).description
+    }
+
+    pub fn notecard(&self, tag: TagId) -> Option<Uuid> {
+        self.node(tag).notecard
     }
 
     pub fn snapshots(&self) -> &HashMap<Uuid, Snapshot> {
@@ -149,6 +163,8 @@ impl Index {
             parent,
             children: Vec::new(),
             items: HashSet::new(),
+            description: String::new(),
+            notecard: None,
             alive: true,
         });
         self.by_path.insert(path.clone(), tag);
@@ -234,6 +250,8 @@ impl Index {
             }
             Change::Rename { tag, to } => self.rename(tag, to)?,
             Change::Delete { tag } => self.delete(tag)?,
+            Change::Describe { tag, text } => self.describe(tag, text)?,
+            Change::Link { tag, notecard } => self.link_notecard(tag, *notecard)?,
         };
         Ok(Applied { inverse })
     }
@@ -274,6 +292,53 @@ impl Index {
         Ok(vec![Change::Assign { items, tag: path.clone() }])
     }
 
+    fn describe(&mut self, path: &TagPath, text: &str) -> Result<Vec<Change>, Refused> {
+        let tag = self.find(path).ok_or(Refused::UnknownTag)?;
+        let text = described(text);
+        if text.chars().count() > MAX_DESCRIPTION {
+            return Err(Refused::DescriptionTooLong);
+        }
+        let old = std::mem::replace(&mut self.nodes[tag.0 as usize].description, text);
+        if old == self.description(tag) {
+            return Ok(Vec::new());
+        }
+        Ok(vec![Change::Describe {
+            tag: path.clone(),
+            text: old,
+        }])
+    }
+
+    fn link_notecard(&mut self, path: &TagPath, notecard: Option<Uuid>) -> Result<Vec<Change>, Refused> {
+        let tag = self.find(path).ok_or(Refused::UnknownTag)?;
+        let notecard = notecard.filter(|id| !id.is_nil());
+        let old = std::mem::replace(&mut self.nodes[tag.0 as usize].notecard, notecard);
+        if old == notecard {
+            return Ok(Vec::new());
+        }
+        Ok(vec![Change::Link {
+            tag: path.clone(),
+            notecard: old,
+        }])
+    }
+
+    /// The changes that give `to` what `tag` says of itself and `to`, when it
+    /// is a tag that stays (`there`), does not say yet.
+    fn handed(&self, tag: TagId, to: &TagPath, there: Option<TagId>) -> Vec<Change> {
+        let mut changes = Vec::new();
+        let text = self.description(tag);
+        if !text.is_empty() && there.is_none_or(|there| self.description(there).is_empty()) {
+            changes.push(Change::Describe {
+                tag: to.clone(),
+                text: text.to_owned(),
+            });
+        }
+        let notecard = self.notecard(tag);
+        if notecard.is_some() && there.is_none_or(|there| self.notecard(there).is_none()) {
+            changes.push(Change::Link { tag: to.clone(), notecard });
+        }
+        changes
+    }
+
     /// The branch of `tag`, `from`, with its paths once it is `to`.
     fn moved(&self, tag: TagId, from: &TagPath, to: &TagPath) -> Result<Vec<(TagId, TagPath)>, Refused> {
         self.subtree(tag)
@@ -288,7 +353,9 @@ impl Index {
 
     /// The changes that make `from` a part of `to`; none when they are the
     /// same. `from` goes first: `to` may be the tag it is under, with a name
-    /// of the branch left behind among the new ones.
+    /// of the branch left behind among the new ones. A tag that has a
+    /// description or a notecard keeps its own, and takes the one of the tag
+    /// that joins it otherwise.
     pub fn merged(&self, from: &TagPath, to: &TagPath) -> Result<Vec<Change>, Refused> {
         let tag = self.find(from).ok_or(Refused::UnknownTag)?;
         if from == to {
@@ -301,15 +368,17 @@ impl Index {
         // (a parent before what is under it: none is made by its child)
         for (tag, path) in self.moved(tag, from, to)? {
             let items = self.items(tag);
-            let stays = self.find(&path).is_some() && !path.is_or_under(from);
+            let there = self.find(&path).filter(|_| !path.is_or_under(from));
+            let notes = self.handed(tag, &path, there);
             if !items.is_empty() {
                 changes.push(Change::Assign {
                     items: self.with_snapshots(items.iter().copied()),
                     tag: path,
                 });
-            } else if !stays {
+            } else if there.is_none() {
                 changes.push(Change::Create { tag: path });
             }
+            changes.extend(notes);
         }
         Ok(changes)
     }
@@ -369,15 +438,17 @@ impl Index {
         // before what is under it, so each is made by its own change
         let inverse = subtree
             .iter()
-            .map(|tag| {
+            .flat_map(|tag| {
                 let tag_path = self.path(*tag).clone();
-                match self.items(*tag) {
+                let notes = self.handed(*tag, &tag_path, None);
+                let made = match self.items(*tag) {
                     items if items.is_empty() => Change::Create { tag: tag_path },
                     items => Change::Assign {
                         items: self.with_snapshots(items.iter().copied()),
                         tag: tag_path,
                     },
-                }
+                };
+                std::iter::once(made).chain(notes)
             })
             .collect();
         self.unlink(tag, self.parent(tag));
@@ -390,6 +461,8 @@ impl Index {
             node.alive = false;
             node.parent = None;
             node.children = Vec::new();
+            node.description = String::new();
+            node.notecard = None;
             let path = node.path.clone();
             self.by_path.remove(&path);
         }

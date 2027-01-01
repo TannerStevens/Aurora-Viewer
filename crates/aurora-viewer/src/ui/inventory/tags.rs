@@ -14,7 +14,7 @@ use crate::ui::scroll_area::ScrollArea;
 use crate::ui::widgets::{self, ActionKind, Floater, TagPill};
 use crate::world::inventory::tags::lost::{Found, Lost, lost};
 use crate::world::inventory::tags::{
-    Change, MAX_PATH, MAX_SEGMENT, MAX_SEGMENTS, PathError, Refused, Snapshot, TagPath, Tags, snapshot, taggable,
+    Change, MAX_DESCRIPTION, MAX_PATH, MAX_SEGMENT, MAX_SEGMENTS, PathError, Refused, Snapshot, TagPath, Tags, snapshot, taggable,
 };
 use egui::Sense;
 use std::collections::BTreeMap;
@@ -411,6 +411,7 @@ impl Editor {
         let named = match &change {
             Change::Rename { to, .. } => to.clone(),
             Change::Assign { tag, .. } | Change::Unassign { tag, .. } | Change::Create { tag } | Change::Delete { tag } => tag.clone(),
+            Change::Describe { tag, .. } | Change::Link { tag, .. } => tag.clone(),
         };
         let renames = matches!(change, Change::Rename { .. });
         match inv.tags.apply(change) {
@@ -567,6 +568,7 @@ pub(super) fn refusal(refused: Refused, tag: &TagPath) -> String {
         Refused::IntoItself => aurora_i18n::tr!("inventory-tags-error-inside").to_owned(),
         Refused::TooDeep => aurora_i18n::tr!("inventory-tags-error-deep", max = MAX_SEGMENTS),
         Refused::TooLong => aurora_i18n::tr!("inventory-tags-error-path-long", max = MAX_PATH),
+        Refused::DescriptionTooLong => aurora_i18n::tr!("inventory-tags-error-description-long", max = MAX_DESCRIPTION),
     }
 }
 
