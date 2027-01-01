@@ -662,21 +662,21 @@ fn a_description_is_written_under_its_tag() {
 fn a_tag_is_linked_to_the_one_notecard_selected() {
     // 8103 is a notecard
     let mut window = Window::new(inventory(), &[8100]);
-    window.annotate("build.script");
+    window.annotate("build.texture");
     let link = aurora_i18n::tr!("inventory-tags-notecard-link");
     window.write("kept");
     window.click(link);
-    assert_eq!(said(&window, "build.script").1, None, "an object is selected");
+    assert_eq!(said(&window, "build.texture").1, None, "an object is selected");
     window.st.selection = HashSet::from([id(8100), id(8103)]);
     window.click(link);
-    assert_eq!(said(&window, "build.script").1, None, "two items are");
+    assert_eq!(said(&window, "build.texture").1, None, "two items are");
     window.st.selection = HashSet::from([id(8103)]);
     window.click(link);
-    assert_eq!(said(&window, "build.script"), (String::new(), Some(8103)));
+    assert_eq!(said(&window, "build.texture"), (String::new(), Some(8103)));
     assert_eq!(window.editor().note.as_ref().unwrap().text, "kept");
     assert!(window.shows(&rules::name(&window.inv, id(8103))));
     window.click(aurora_i18n::tr!("inventory-tags-notecard-unlink"));
-    assert_eq!(said(&window, "build.script").1, None);
+    assert_eq!(said(&window, "build.texture").1, None);
 }
 
 #[test]
