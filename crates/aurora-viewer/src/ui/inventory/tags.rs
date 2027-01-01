@@ -501,7 +501,8 @@ impl Editor {
         match inv.tags.apply(change) {
             Ok(_) if renames => self.rename = None,
             Ok(_) if describes => self.note = None,
-            Ok(_) if links => {}
+            // (one row more or less: the buttons stay in sight)
+            Ok(_) if links => self.asked = true,
             Ok(_) => {
                 self.delete = None;
                 self.merge = None;
